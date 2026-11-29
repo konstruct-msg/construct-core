@@ -1003,6 +1003,15 @@ where
     pub fn prune_one_time_prekeys_below(&mut self, min_keep_id: u32) -> usize {
         self.key_manager.prune_one_time_prekeys_below(min_keep_id)
     }
+
+    pub(crate) fn kyber_one_time_prekey_count(&self) -> usize {
+        self.key_manager.kyber_one_time_prekey_count()
+    }
+
+    pub(crate) fn prune_kyber_one_time_prekeys_below(&mut self, min_keep_id: u32) -> usize {
+        self.key_manager
+            .prune_kyber_one_time_prekeys_below(min_keep_id)
+    }
 }
 
 /// Convenience type alias для X3DH + Double Ratchet с Classic Suite

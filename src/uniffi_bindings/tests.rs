@@ -809,6 +809,7 @@ fn kyber_prekeys_survive_export_and_restore() {
         restored.prune_kyber_one_time_prekeys_below(otpks[1].key_id),
         1
     );
+    assert_eq!(restored.kyber_one_time_prekey_count(), 1);
     assert!(
         restored
             .kyber_prekey_decapsulate(otpks[0].key_id, vec![0; 1568])
