@@ -624,6 +624,14 @@ impl<P: CryptoProvider> KeyManager<P> {
         keys.iter().map(|k| self.kyber_prekey_upload(k)).collect()
     }
 
+    pub(crate) fn kyber_one_time_prekey_count(&self) -> usize {
+        self.kyber_prekeys.otpk_count()
+    }
+
+    pub(crate) fn prune_kyber_one_time_prekeys_below(&mut self, min_keep_id: u32) -> usize {
+        self.kyber_prekeys.prune_otpks_below(min_keep_id)
+    }
+
     /// Start a Kyber SPK rotation: the record to upload. Rotate together with the classic SPK.
     pub fn begin_kyber_spk_rotation(
         &mut self,

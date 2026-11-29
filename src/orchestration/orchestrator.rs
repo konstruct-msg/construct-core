@@ -2199,19 +2199,12 @@ impl Orchestrator {
     }
 
     pub fn kyber_one_time_prekey_count(&self) -> u32 {
-        self.lifecycle
-            .client
-            .key_manager()
-            .kyber_prekeys()
-            .otpk_count() as u32
+        self.lifecycle.kyber_one_time_prekey_count() as u32
     }
 
     pub fn prune_kyber_one_time_prekeys_below(&mut self, min_keep_id: u32) -> u32 {
         self.lifecycle
-            .client
-            .key_manager_mut()
-            .kyber_prekeys_mut()
-            .prune_otpks_below(min_keep_id) as u32
+            .prune_kyber_one_time_prekeys_below(min_keep_id) as u32
     }
 
     pub fn begin_kyber_spk_rotation(

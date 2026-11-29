@@ -247,6 +247,17 @@ impl SessionLifecycleManager {
         self.client.set_local_user_id(user_id);
     }
 
+    // ── Local prekey inventory ──────────────────────────────────────────────
+
+    pub(super) fn kyber_one_time_prekey_count(&self) -> usize {
+        self.client.kyber_one_time_prekey_count()
+    }
+
+    /// Drop Kyber OTPKs with IDs below `min_keep_id` after a replace-all upload.
+    pub(super) fn prune_kyber_one_time_prekeys_below(&mut self, min_keep_id: u32) -> usize {
+        self.client.prune_kyber_one_time_prekeys_below(min_keep_id)
+    }
+
     // ── Decrypt ───────────────────────────────────────────────────────────────
 
     /// Decrypt a wire payload (`wire_payload::pack`) and return the save the platform executes.
