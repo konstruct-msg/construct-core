@@ -633,6 +633,13 @@ impl<P: CryptoProvider> KeyManager<P> {
         self.kyber_prekeys.prune_otpks_below(min_keep_id)
     }
 
+    /// Burn the named Kyber OTPK after successful responder initialization.
+    /// Returns whether the pool changed; signed prekeys are never consumed here.
+    pub(crate) fn consume_kyber_one_time_prekey(&mut self, key_id: u32) -> bool {
+        key_id >= crate::crypto::kyber_prekeys::KYBER_OTPK_ID_START
+            && self.kyber_prekeys.remove_otpk(key_id).is_some()
+    }
+
     /// Start a Kyber SPK rotation: the record to upload. Rotate together with the classic SPK.
     pub fn begin_kyber_spk_rotation(
         &mut self,

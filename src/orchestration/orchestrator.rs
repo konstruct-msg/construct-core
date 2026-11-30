@@ -1339,14 +1339,7 @@ impl Orchestrator {
         contact_id: &str,
         kyber_prekey_id: u32,
     ) {
-        if kyber_prekey_id >= crate::crypto::kyber_prekeys::KYBER_OTPK_ID_START
-            && lifecycle
-                .client
-                .key_manager_mut()
-                .kyber_prekeys_mut()
-                .remove_otpk(kyber_prekey_id)
-                .is_some()
-        {
+        if lifecycle.consume_kyber_one_time_prekey(kyber_prekey_id) {
             *kyber_prekeys_dirty = true;
         }
         if kyber_prekey_id != 0
@@ -4210,6 +4203,16 @@ mod pqxdh_v2_tests {
             "the one-time key"
         );
 
+        // Keep the handshake header valid but fail authentication of the first message.
+        let mut bad_message = msg0.clone();
+        *bad_message.last_mut().unwrap() ^= 1;
+        assert!(respond(&mut bob, &alice, "alice", &bad_message).is_err());
+        assert_eq!(bob.kyber_one_time_prekey_count(), otpks_before);
+        assert!(
+            bob.take_kyber_prekeys_to_persist().is_none(),
+            "a failed open has no burn to persist"
+        );
+
         let plaintext = respond(&mut bob, &alice, "alice", &msg0).unwrap();
         assert_eq!(plaintext, b"first");
         assert_eq!(
@@ -5743,11 +5746,7 @@ mod pqxdh_v2_tests {
             .seal_first_flight(&bob_id, &bob_identity, &m0, b"c")
             .unwrap()
             .unwrap();
-        bob.lifecycle
-            .client
-            .key_manager_mut()
-            .kyber_prekeys_mut()
-            .remove_otpk(otpk);
+        assert!(bob.lifecycle.consume_kyber_one_time_prekey(otpk));
         let err = bob.open_first_flight(&s0).unwrap_err();
         assert!(err.starts_with("FIRST_FLIGHT_KEY_UNAVAILABLE"), "{err}");
     }
@@ -6690,11 +6689,7 @@ mod pqxdh_v2_tests {
         alice
             .init_session_with_bundle(&bob_id, x3dh, kyber, false)
             .unwrap();
-        bob.lifecycle
-            .client
-            .key_manager_mut()
-            .kyber_prekeys_mut()
-            .remove_otpk(burned);
+        assert!(bob.lifecycle.consume_kyber_one_time_prekey(burned));
 
         let m0 = alice.encrypt_bytes_for(&bob_id, b"hello").unwrap();
         let answer = receive(&mut bob, &alice, &alice_id, &server, "m0", m0);
@@ -6735,11 +6730,7 @@ mod pqxdh_v2_tests {
         alice
             .init_session_with_bundle(&bob_id, x3dh.clone(), kyber.clone(), false)
             .unwrap();
-        bob.lifecycle
-            .client
-            .key_manager_mut()
-            .kyber_prekeys_mut()
-            .remove_otpk(burned);
+        assert!(bob.lifecycle.consume_kyber_one_time_prekey(burned));
         let m0 = alice.encrypt_bytes_for(&bob_id, b"hello").unwrap();
         let answer = receive(&mut bob, &alice, &alice_id, &server, "m0", m0);
         alice.handle_event(IncomingEvent::DecryptionErrorReceived {
