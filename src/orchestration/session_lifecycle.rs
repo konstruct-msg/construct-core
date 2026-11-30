@@ -247,7 +247,11 @@ impl SessionLifecycleManager {
         self.client.set_local_user_id(user_id);
     }
 
-    // ── Local Kyber prekeys ─────────────────────────────────────────────────
+    // ── Local prekeys ──────────────────────────────────────────────────────
+
+    pub(super) fn signed_prekey_count(&self) -> usize {
+        self.client.signed_prekey_count()
+    }
 
     pub(super) fn kyber_one_time_prekey_count(&self) -> usize {
         self.client.kyber_one_time_prekey_count()

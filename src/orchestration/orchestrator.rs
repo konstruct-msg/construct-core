@@ -2147,8 +2147,7 @@ impl Orchestrator {
     }
 
     pub fn prekeys_available(&self) -> u32 {
-        let old = self.lifecycle.client.key_manager().old_prekeys_count();
-        (old + 1) as u32
+        self.lifecycle.signed_prekey_count() as u32
     }
 
     /// Returns `(key_id, public_key_bytes)` pairs for the new OTPKs.
