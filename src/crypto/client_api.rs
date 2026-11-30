@@ -977,6 +977,10 @@ where
         id
     }
 
+    pub(crate) fn signed_prekey_count(&self) -> usize {
+        self.key_manager.signed_prekey_count()
+    }
+
     /// Generate new one-time prekeys and return (key_id, public_key_bytes) pairs for upload.
     pub fn generate_one_time_prekeys(&mut self, count: u32) -> Result<Vec<(u32, Vec<u8>)>, String> {
         self.key_manager

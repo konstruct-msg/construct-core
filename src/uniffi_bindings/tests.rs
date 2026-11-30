@@ -1612,8 +1612,8 @@ fn a_fetched_bundle_carries_its_stale_age_to_the_orchestrator() {
     ));
 }
 
-/// A core counts its current signed prekey and every archived one: 1 fresh, 2 after one
-/// rotation — on both cores the platforms hold.
+/// Both cores count the current signed prekey and every archived one: 1 fresh, 2 after
+/// one rotation, 3 after two.
 #[test]
 fn the_prekey_count_is_the_current_one_plus_the_archived() {
     let classic = create_crypto_core().unwrap();
@@ -1622,21 +1622,17 @@ fn the_prekey_count_is_the_current_one_plus_the_archived() {
         1,
         "a fresh core archives nothing"
     );
-    classic.rotate_signed_prekey().unwrap();
-    assert_eq!(
-        classic.prekeys_available_count(),
-        2,
-        "classic, after one rotation"
-    );
+    for expected in 2..=3 {
+        classic.rotate_signed_prekey().unwrap();
+        assert_eq!(classic.prekeys_available_count(), expected, "classic");
+    }
 
     let (orch, _) = named_core();
     assert_eq!(orch.prekeys_available_count(), 1, "orchestrator, fresh");
-    orch.rotate_signed_prekey().unwrap();
-    assert_eq!(
-        orch.prekeys_available_count(),
-        2,
-        "orchestrator, after one rotation"
-    );
+    for expected in 2..=3 {
+        orch.rotate_signed_prekey().unwrap();
+        assert_eq!(orch.prekeys_available_count(), expected, "orchestrator");
+    }
 }
 
 /// Importing keys keeps the local user id the core already had: it is bound into every

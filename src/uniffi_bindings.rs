@@ -709,9 +709,7 @@ impl ClassicCryptoCore {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let old = client.key_manager().old_prekeys_count();
-        // +1 for the current prekey (always present after initialization)
-        (old + 1) as u32
+        client.signed_prekey_count() as u32
     }
 
     /// Generate `count` fresh one-time prekeys and return (key_id, public_key_bytes) pairs.
