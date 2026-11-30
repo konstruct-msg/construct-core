@@ -1648,6 +1648,39 @@ fn x25519_otpk_export_preserves_the_snapshot_in_both_apis() {
     );
 }
 
+/// Restoring a snapshot may advance the OTPK allocation cursor even with no key records,
+/// but importing an older snapshot afterwards must not make either API reuse an ID.
+#[test]
+fn x25519_otpk_import_keeps_the_allocation_cursor_in_both_apis() {
+    use crate::cfe::{self, CfeMessageType, CfeOtpkBundleV1};
+
+    let snapshot = |next_id| {
+        cfe::encode(
+            CfeMessageType::OtpkBundle,
+            &CfeOtpkBundleV1 {
+                records: Vec::new(),
+                next_id,
+            },
+        )
+        .unwrap()
+    };
+    let next_id = 1_000_010;
+    let newer = snapshot(next_id);
+    let older = snapshot(1_000_003);
+
+    let classic = create_crypto_core().unwrap();
+    classic.import_one_time_prekeys(newer.clone()).unwrap();
+    classic.import_one_time_prekeys(older.clone()).unwrap();
+    let keys = classic.generate_one_time_prekeys(1).unwrap();
+    assert_eq!(keys[0].key_id, next_id, "classic");
+
+    let (orch, _) = named_core();
+    orch.import_one_time_prekeys(newer).unwrap();
+    orch.import_one_time_prekeys(older).unwrap();
+    let keys = orch.generate_one_time_prekeys(1).unwrap();
+    assert_eq!(keys[0].key_id, next_id, "orchestrator");
+}
+
 /// Both cores count the current signed prekey and every archived one: 1 fresh, 2 after
 /// one rotation, 3 after two.
 #[test]

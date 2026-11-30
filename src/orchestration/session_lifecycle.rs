@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::crypto::client_api::ClassicClient;
+use crate::crypto::keys::OtpkImport;
 use crate::crypto::messaging::double_ratchet::EncryptedRatchetMessage;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::orchestration::ack_store::AckStore;
@@ -255,6 +256,10 @@ impl SessionLifecycleManager {
 
     pub(super) fn export_one_time_prekeys_cfe(&self) -> Result<Vec<u8>, crate::cfe::CfeError> {
         self.client.export_one_time_prekeys_cfe()
+    }
+
+    pub(super) fn restore_one_time_prekeys(&mut self, snapshot: OtpkImport) {
+        self.client.restore_one_time_prekeys(snapshot);
     }
 
     pub(super) fn kyber_one_time_prekey_count(&self) -> usize {

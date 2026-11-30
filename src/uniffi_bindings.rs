@@ -751,25 +751,15 @@ impl ClassicCryptoCore {
 
     /// Import OTPKs from CFE bytes.
     pub fn import_one_time_prekeys(&self, data: Vec<u8>) -> Result<(), CryptoError> {
-        let bundle = crate::cfe::decode_as::<crate::cfe::CfeOtpkBundleV1>(
-            &data,
-            crate::cfe::CfeMessageType::OtpkBundle,
-        )
-        .map_err(|e| serialization_failed("classic import_one_time_prekeys/decode", e))?;
-
-        let keys: Vec<(u32, Vec<u8>, Vec<u8>)> = bundle
-            .records
-            .iter()
-            .map(|r| (r.id, r.priv_key.expose().to_vec(), r.pub_key.to_vec()))
-            .collect();
+        let snapshot = crate::crypto::keys::OtpkImport::decode(&data)
+            .map_err(|e| serialization_failed("classic import_one_time_prekeys/decode", e))?;
 
         let mut client = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        client.import_one_time_prekeys(keys);
-        client.key_manager_mut().set_next_otpk_id(bundle.next_id);
+        client.restore_one_time_prekeys(snapshot);
         Ok(())
     }
 

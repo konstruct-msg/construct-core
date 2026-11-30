@@ -50,7 +50,7 @@
 //! - UI/UX логика
 
 use crate::crypto::handshake::{KeyAgreement, X3DHProtocol};
-use crate::crypto::keys::KeyManager;
+use crate::crypto::keys::{KeyManager, OtpkImport};
 use crate::crypto::messaging::{SecureMessaging, double_ratchet::DoubleRatchetSession};
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::session_api::Session;
@@ -1005,6 +1005,10 @@ where
     /// Import previously persisted OTPKs back into the core after a Keychain restore.
     pub fn import_one_time_prekeys(&mut self, keys: Vec<(u32, Vec<u8>, Vec<u8>)>) {
         self.key_manager.import_one_time_prekeys(keys);
+    }
+
+    pub(crate) fn restore_one_time_prekeys(&mut self, snapshot: OtpkImport) {
+        snapshot.apply(&mut self.key_manager);
     }
 
     /// Prune OTPKs below `min_keep_id` after a replace-all upload converged the server set.
