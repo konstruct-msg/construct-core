@@ -1012,6 +1012,17 @@ where
         self.key_manager
             .prune_kyber_one_time_prekeys_below(min_keep_id)
     }
+
+    pub(crate) fn export_kyber_prekeys_cfe(&self) -> Result<Vec<u8>, crate::cfe::CfeError> {
+        self.key_manager.export_kyber_prekeys_cfe()
+    }
+
+    pub(crate) fn import_kyber_prekeys_cfe(
+        &mut self,
+        data: &[u8],
+    ) -> Result<(), crate::cfe::CfeError> {
+        self.key_manager.import_kyber_prekeys_cfe(data)
+    }
 }
 
 /// Convenience type alias для X3DH + Double Ratchet с Classic Suite
