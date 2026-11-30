@@ -100,6 +100,32 @@ pub struct PrekeyStore<P: CryptoProvider> {
     pub retired_at: Option<i64>,
 }
 
+/// An X25519 OTPK snapshot prepared before locking the client that will restore it.
+pub(crate) struct OtpkImport {
+    keys: Vec<(u32, Vec<u8>, Vec<u8>)>,
+    next_id: u32,
+}
+
+impl OtpkImport {
+    pub(crate) fn decode(data: &[u8]) -> std::result::Result<Self, CfeError> {
+        let bundle = cfe::decode_as::<CfeOtpkBundleV1>(data, CfeMessageType::OtpkBundle)?;
+        let keys = bundle
+            .records
+            .iter()
+            .map(|r| (r.id, r.priv_key.expose().to_vec(), r.pub_key.to_vec()))
+            .collect();
+        Ok(Self {
+            keys,
+            next_id: bundle.next_id,
+        })
+    }
+
+    pub(super) fn apply<P: CryptoProvider>(self, manager: &mut KeyManager<P>) {
+        manager.import_one_time_prekeys(self.keys);
+        manager.set_next_otpk_id(self.next_id);
+    }
+}
+
 /// Менеджер криптографических ключей
 pub struct KeyManager<P: CryptoProvider> {
     /// Identity ключ (долговременный)

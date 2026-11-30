@@ -2265,23 +2265,8 @@ impl Orchestrator {
     }
 
     pub fn import_otpks_cfe(&mut self, data: &[u8]) -> Result<(), String> {
-        let bundle = crate::cfe::decode_as::<crate::cfe::CfeOtpkBundleV1>(
-            data,
-            crate::cfe::CfeMessageType::OtpkBundle,
-        )
-        .map_err(|e| e.to_string())?;
-
-        let keys: Vec<(u32, Vec<u8>, Vec<u8>)> = bundle
-            .records
-            .iter()
-            .map(|r| (r.id, r.priv_key.expose().to_vec(), r.pub_key.to_vec()))
-            .collect();
-
-        self.lifecycle.client.import_one_time_prekeys(keys);
-        self.lifecycle
-            .client
-            .key_manager_mut()
-            .set_next_otpk_id(bundle.next_id);
+        let snapshot = crate::crypto::keys::OtpkImport::decode(data).map_err(|e| e.to_string())?;
+        self.lifecycle.restore_one_time_prekeys(snapshot);
         Ok(())
     }
 
