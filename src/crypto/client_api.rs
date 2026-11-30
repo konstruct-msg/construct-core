@@ -1013,6 +1013,10 @@ where
             .prune_kyber_one_time_prekeys_below(min_keep_id)
     }
 
+    pub(crate) fn consume_kyber_one_time_prekey(&mut self, key_id: u32) -> bool {
+        self.key_manager.consume_kyber_one_time_prekey(key_id)
+    }
+
     pub(crate) fn export_kyber_prekeys_cfe(&self) -> Result<Vec<u8>, crate::cfe::CfeError> {
         self.key_manager.export_kyber_prekeys_cfe()
     }

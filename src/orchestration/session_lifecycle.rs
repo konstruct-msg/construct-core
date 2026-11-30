@@ -258,6 +258,10 @@ impl SessionLifecycleManager {
         self.client.prune_kyber_one_time_prekeys_below(min_keep_id)
     }
 
+    pub(super) fn consume_kyber_one_time_prekey(&mut self, key_id: u32) -> bool {
+        self.client.consume_kyber_one_time_prekey(key_id)
+    }
+
     pub(super) fn export_kyber_prekeys_cfe(&self) -> Result<Vec<u8>, crate::cfe::CfeError> {
         self.client.export_kyber_prekeys_cfe()
     }
