@@ -1023,6 +1023,15 @@ where
     ) -> Result<(), crate::cfe::CfeError> {
         self.key_manager.import_kyber_prekeys_cfe(data)
     }
+
+    pub(crate) fn decapsulate_responder_kyber_prekey(
+        &self,
+        key_id: u32,
+        ciphertext: &[u8],
+    ) -> Result<Option<(Vec<u8>, crate::crypto::SecretBytes)>, String> {
+        self.key_manager
+            .decapsulate_responder_kyber_prekey(key_id, ciphertext)
+    }
 }
 
 /// Convenience type alias для X3DH + Double Ratchet с Classic Suite

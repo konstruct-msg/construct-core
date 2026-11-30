@@ -694,12 +694,27 @@ impl<P: CryptoProvider> KeyManager<P> {
         Self::decapsulate_held_kyber_prekey(self.kyber_prekeys.find(key_id), ciphertext)
     }
 
+    /// Read the public key and shared secret for the same prekey named by the PQXDH handshake.
+    /// Nothing is consumed here; `None` means that exact key is not held.
+    pub(crate) fn decapsulate_responder_kyber_prekey(
+        &self,
+        key_id: u32,
+        ciphertext: &[u8],
+    ) -> std::result::Result<Option<(Vec<u8>, crate::crypto::SecretBytes)>, String> {
+        let Some(prekey) = self.kyber_prekeys.find(key_id) else {
+            return Ok(None);
+        };
+        let public = prekey.public_key()?;
+        let shared = prekey.decapsulate(ciphertext)?;
+        Ok(Some((public, shared)))
+    }
+
     fn decapsulate_held_kyber_prekey(
         prekey: Option<&crate::crypto::kyber_prekeys::KyberPrekey>,
         ciphertext: &[u8],
     ) -> std::result::Result<Option<crate::crypto::SecretBytes>, String> {
         prekey
-            .map(|prekey| crate::crypto::pq_x3dh::mlkem1024_decapsulate(prekey.seed(), ciphertext))
+            .map(|prekey| prekey.decapsulate(ciphertext))
             .transpose()
     }
 

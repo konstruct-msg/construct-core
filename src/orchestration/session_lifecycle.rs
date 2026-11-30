@@ -269,6 +269,15 @@ impl SessionLifecycleManager {
         self.client.import_kyber_prekeys_cfe(data)
     }
 
+    pub(super) fn decapsulate_responder_kyber_prekey(
+        &self,
+        key_id: u32,
+        ciphertext: &[u8],
+    ) -> Result<Option<(Vec<u8>, crate::crypto::SecretBytes)>, String> {
+        self.client
+            .decapsulate_responder_kyber_prekey(key_id, ciphertext)
+    }
+
     // ── Decrypt ───────────────────────────────────────────────────────────────
 
     /// Decrypt a wire payload (`wire_payload::pack`) and return the save the platform executes.

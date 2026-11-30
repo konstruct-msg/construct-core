@@ -1323,16 +1323,11 @@ impl Orchestrator {
                 "PQXDH_REQUIRED: first message on suite {ratchet_suite_id}; the PQ-ratchet suite is mandatory"
             ));
         }
-        let key_manager = lifecycle.client.key_manager();
-        let prekey = key_manager
-            .kyber_prekeys()
-            .find(kyber_prekey_id)
+        lifecycle
+            .decapsulate_responder_kyber_prekey(kyber_prekey_id, kem_ciphertext)?
             .ok_or_else(|| {
                 format!("PQXDH_KEY_UNAVAILABLE: Kyber prekey {kyber_prekey_id} is not held")
-            })?;
-        let public = prekey.public_key()?;
-        let shared = crate::crypto::pq_x3dh::mlkem1024_decapsulate(prekey.seed(), kem_ciphertext)?;
-        Ok((public, shared))
+            })
     }
 
     /// After a responder init built on Kyber prekey `kyber_prekey_id`: label the session, and burn
@@ -4362,10 +4357,14 @@ mod pqxdh_v2_tests {
         let (mut alice, mut bob) = (device("alice"), device("bob"));
         open(&mut alice, &mut bob, true);
         let msg0 = alice.encrypt_bytes_for("bob", b"once").unwrap();
-        respond(&mut bob, &alice, "alice", &msg0).unwrap();
+        let key_id = crate::wire_payload::unpack(&msg0).unwrap().kyber_otpk_id;
+        assert_eq!(respond(&mut bob, &alice, "alice", &msg0).unwrap(), b"once");
         bob.lifecycle.client.remove_session("alice");
         let err = respond(&mut bob, &alice, "alice", &msg0).unwrap_err();
-        assert!(err.starts_with("PQXDH_KEY_UNAVAILABLE"), "{err}");
+        assert_eq!(
+            err,
+            format!("PQXDH_KEY_UNAVAILABLE: Kyber prekey {key_id} is not held")
+        );
     }
 
     /// A first message without the v2 handshake — what a pre-cutover build sends — is refused.
