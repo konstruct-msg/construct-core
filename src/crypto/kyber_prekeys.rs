@@ -70,6 +70,10 @@ impl KyberPrekey {
         crate::crypto::pq_x3dh::mlkem1024_public_from_seed(self.seed.expose())
     }
 
+    pub(crate) fn decapsulate(&self, ciphertext: &[u8]) -> Result<SecretBytes, String> {
+        crate::crypto::pq_x3dh::mlkem1024_decapsulate(self.seed.expose(), ciphertext)
+    }
+
     fn to_cfe(&self) -> CfeKyberPrekeyV1 {
         CfeKyberPrekeyV1 {
             key_id: self.key_id,
