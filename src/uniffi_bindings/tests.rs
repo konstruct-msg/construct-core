@@ -1612,6 +1612,42 @@ fn a_fetched_bundle_carries_its_stale_age_to_the_orchestrator() {
     ));
 }
 
+/// Both APIs export the same CFE record and keep the stored allocation cursor, even when
+/// it is ahead of the highest retained ID. A single record avoids depending on map order.
+#[test]
+fn x25519_otpk_export_preserves_the_snapshot_in_both_apis() {
+    use crate::cfe::{self, CfeMessageType, CfeOtpkBundleV1, CfeOtpkRecordV1};
+    use crate::crypto::{SecretBytes, keys::X25519KeyPair};
+
+    let pair = X25519KeyPair::generate();
+    let saved = cfe::encode(
+        CfeMessageType::OtpkBundle,
+        &CfeOtpkBundleV1 {
+            records: vec![CfeOtpkRecordV1 {
+                id: 1_000_000,
+                priv_key: SecretBytes::from(pair.private_key.to_vec()),
+                pub_key: serde_bytes::ByteBuf::from(pair.public_key.to_vec()),
+            }],
+            next_id: 1_000_010,
+        },
+    )
+    .unwrap();
+
+    let classic = create_crypto_core().unwrap();
+    classic.import_one_time_prekeys(saved.clone()).unwrap();
+    assert!(
+        classic.export_one_time_prekeys().unwrap() == saved,
+        "classic"
+    );
+
+    let (orch, _) = named_core();
+    orch.import_one_time_prekeys(saved.clone()).unwrap();
+    assert!(
+        orch.export_one_time_prekeys().unwrap() == saved,
+        "orchestrator"
+    );
+}
+
 /// Both cores count the current signed prekey and every archived one: 1 fresh, 2 after
 /// one rotation, 3 after two.
 #[test]

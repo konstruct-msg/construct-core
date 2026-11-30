@@ -998,6 +998,10 @@ where
         self.key_manager.export_one_time_prekeys()
     }
 
+    pub(crate) fn export_one_time_prekeys_cfe(&self) -> Result<Vec<u8>, crate::cfe::CfeError> {
+        self.key_manager.export_one_time_prekeys_cfe()
+    }
+
     /// Import previously persisted OTPKs back into the core after a Keychain restore.
     pub fn import_one_time_prekeys(&mut self, keys: Vec<(u32, Vec<u8>, Vec<u8>)>) {
         self.key_manager.import_one_time_prekeys(keys);

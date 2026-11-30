@@ -1,7 +1,9 @@
 // Управление ключами
 // Хранение и ротация криптографических ключей
 
-use crate::cfe::{self, CfeError, CfeKyberPrekeysV1, CfeMessageType};
+use crate::cfe::{
+    self, CfeError, CfeKyberPrekeysV1, CfeMessageType, CfeOtpkBundleV1, CfeOtpkRecordV1,
+};
 use crate::crypto::CryptoProvider;
 use crate::crypto::SuiteID;
 use crate::crypto::handshake::signing;
@@ -897,6 +899,23 @@ impl<P: CryptoProvider> KeyManager<P> {
                 (id, priv_key.as_ref().to_vec(), pub_key.as_ref().to_vec())
             })
             .collect()
+    }
+
+    pub(crate) fn export_one_time_prekeys_cfe(&self) -> std::result::Result<Vec<u8>, CfeError> {
+        let records = self
+            .export_one_time_prekeys()
+            .into_iter()
+            .map(|(id, priv_key, pub_key)| CfeOtpkRecordV1 {
+                id,
+                priv_key: crate::crypto::SecretBytes::from(priv_key),
+                pub_key: serde_bytes::ByteBuf::from(pub_key),
+            })
+            .collect();
+        let bundle = CfeOtpkBundleV1 {
+            records,
+            next_id: self.next_otpk_id,
+        };
+        cfe::encode(CfeMessageType::OtpkBundle, &bundle)
     }
 
     /// Import previously exported OTPKs back into the store (used after core restore).

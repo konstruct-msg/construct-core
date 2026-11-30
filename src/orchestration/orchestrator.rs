@@ -2259,24 +2259,8 @@ impl Orchestrator {
     }
 
     pub fn export_otpks_cfe(&self) -> Result<Vec<u8>, String> {
-        use serde_bytes::ByteBuf;
-
-        let records: Vec<crate::cfe::CfeOtpkRecordV1> = self
-            .lifecycle
-            .client
-            .export_one_time_prekeys()
-            .into_iter()
-            .map(|(id, priv_key, pub_key)| crate::cfe::CfeOtpkRecordV1 {
-                id,
-                priv_key: crate::crypto::SecretBytes::from(priv_key),
-                pub_key: ByteBuf::from(pub_key),
-            })
-            .collect();
-
-        let next_id = self.lifecycle.client.key_manager().next_otpk_id();
-        let payload = crate::cfe::CfeOtpkBundleV1 { records, next_id };
-
-        crate::cfe::encode(crate::cfe::CfeMessageType::OtpkBundle, &payload)
+        self.lifecycle
+            .export_one_time_prekeys_cfe()
             .map_err(|e| e.to_string())
     }
 

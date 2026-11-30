@@ -253,6 +253,10 @@ impl SessionLifecycleManager {
         self.client.signed_prekey_count()
     }
 
+    pub(super) fn export_one_time_prekeys_cfe(&self) -> Result<Vec<u8>, crate::cfe::CfeError> {
+        self.client.export_one_time_prekeys_cfe()
+    }
+
     pub(super) fn kyber_one_time_prekey_count(&self) -> usize {
         self.client.kyber_one_time_prekey_count()
     }

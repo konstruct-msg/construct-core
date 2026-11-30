@@ -740,27 +740,12 @@ impl ClassicCryptoCore {
 
     /// Export all locally stored OTPKs in CFE binary format.
     pub fn export_one_time_prekeys(&self) -> Result<Vec<u8>, CryptoError> {
-        use serde_bytes::ByteBuf;
-
         let client = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        let records = client
-            .export_one_time_prekeys()
-            .into_iter()
-            .map(|(id, priv_key, pub_key)| crate::cfe::CfeOtpkRecordV1 {
-                id,
-                priv_key: crate::crypto::SecretBytes::from(priv_key),
-                pub_key: ByteBuf::from(pub_key),
-            })
-            .collect();
-
-        let next_id = client.key_manager().next_otpk_id();
-        let payload = crate::cfe::CfeOtpkBundleV1 { records, next_id };
-
-        crate::cfe::encode(crate::cfe::CfeMessageType::OtpkBundle, &payload)
+        client
+            .export_one_time_prekeys_cfe()
             .map_err(|e| serialization_failed("classic export_one_time_prekeys/encode", e))
     }
 
