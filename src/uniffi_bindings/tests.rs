@@ -776,8 +776,20 @@ fn kyber_prekeys_survive_export_and_restore() {
     let kyber_blob = core.export_kyber_prekeys().unwrap();
 
     let restored = create_orchestrator_core_from_keys(private_keys, "kyber_owner".into()).unwrap();
-    restored.import_kyber_prekeys(kyber_blob).unwrap();
+    restored.import_kyber_prekeys(kyber_blob.clone()).unwrap();
     assert_eq!(restored.kyber_one_time_prekey_count(), 2);
+
+    // Even a payload that deserializes as a Kyber snapshot must have the right CFE type.
+    let wrong_type = crate::cfe::encode(
+        crate::cfe::CfeMessageType::Generic,
+        &crate::cfe::CfeKyberPrekeysV1::default(),
+    )
+    .unwrap();
+    assert!(restored.import_kyber_prekeys(wrong_type).is_err());
+    assert!(
+        restored.export_kyber_prekeys().unwrap() == kyber_blob,
+        "restoring and then refusing an import preserves the snapshot bytes"
+    );
 
     for (id, public) in [
         (otpks[0].key_id, &otpks[0].public_key),

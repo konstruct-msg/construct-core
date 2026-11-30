@@ -1,6 +1,7 @@
 // Управление ключами
 // Хранение и ротация криптографических ключей
 
+use crate::cfe::{self, CfeError, CfeKyberPrekeysV1, CfeMessageType};
 use crate::crypto::CryptoProvider;
 use crate::crypto::SuiteID;
 use crate::crypto::handshake::signing;
@@ -702,8 +703,22 @@ impl<P: CryptoProvider> KeyManager<P> {
             .transpose()
     }
 
+    pub(crate) fn export_kyber_prekeys_cfe(&self) -> std::result::Result<Vec<u8>, CfeError> {
+        let record = self.kyber_prekeys.to_cfe();
+        cfe::encode(CfeMessageType::KyberPrivateKeys, &record)
+    }
+
+    pub(crate) fn import_kyber_prekeys_cfe(
+        &mut self,
+        data: &[u8],
+    ) -> std::result::Result<(), CfeError> {
+        let record = cfe::decode_as::<CfeKyberPrekeysV1>(data, CfeMessageType::KyberPrivateKeys)?;
+        self.import_kyber_prekeys(&record);
+        Ok(())
+    }
+
     /// Replace the Kyber prekeys from a snapshot (`KyberPrivateKeys` CFE).
-    pub fn import_kyber_prekeys(&mut self, record: &crate::cfe::CfeKyberPrekeysV1) {
+    pub fn import_kyber_prekeys(&mut self, record: &CfeKyberPrekeysV1) {
         self.kyber_prekeys =
             crate::crypto::kyber_prekeys::KyberPrekeyStore::from_cfe(record, Self::now());
     }

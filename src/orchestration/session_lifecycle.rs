@@ -247,7 +247,7 @@ impl SessionLifecycleManager {
         self.client.set_local_user_id(user_id);
     }
 
-    // ── Local prekey inventory ──────────────────────────────────────────────
+    // ── Local Kyber prekeys ─────────────────────────────────────────────────
 
     pub(super) fn kyber_one_time_prekey_count(&self) -> usize {
         self.client.kyber_one_time_prekey_count()
@@ -256,6 +256,17 @@ impl SessionLifecycleManager {
     /// Drop Kyber OTPKs with IDs below `min_keep_id` after a replace-all upload.
     pub(super) fn prune_kyber_one_time_prekeys_below(&mut self, min_keep_id: u32) -> usize {
         self.client.prune_kyber_one_time_prekeys_below(min_keep_id)
+    }
+
+    pub(super) fn export_kyber_prekeys_cfe(&self) -> Result<Vec<u8>, crate::cfe::CfeError> {
+        self.client.export_kyber_prekeys_cfe()
+    }
+
+    pub(super) fn import_kyber_prekeys_cfe(
+        &mut self,
+        data: &[u8],
+    ) -> Result<(), crate::cfe::CfeError> {
+        self.client.import_kyber_prekeys_cfe(data)
     }
 
     // ── Decrypt ───────────────────────────────────────────────────────────────

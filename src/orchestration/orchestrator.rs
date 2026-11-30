@@ -2254,22 +2254,15 @@ impl Orchestrator {
     }
 
     pub fn export_kyber_prekeys_cfe(&self) -> Result<Vec<u8>, String> {
-        let record = self.lifecycle.client.key_manager().kyber_prekeys().to_cfe();
-        crate::cfe::encode(crate::cfe::CfeMessageType::KyberPrivateKeys, &record)
+        self.lifecycle
+            .export_kyber_prekeys_cfe()
             .map_err(|e| e.to_string())
     }
 
     pub fn import_kyber_prekeys_cfe(&mut self, data: &[u8]) -> Result<(), String> {
-        let record = crate::cfe::decode_as::<crate::cfe::CfeKyberPrekeysV1>(
-            data,
-            crate::cfe::CfeMessageType::KyberPrivateKeys,
-        )
-        .map_err(|e| e.to_string())?;
         self.lifecycle
-            .client
-            .key_manager_mut()
-            .import_kyber_prekeys(&record);
-        Ok(())
+            .import_kyber_prekeys_cfe(data)
+            .map_err(|e| e.to_string())
     }
 
     pub fn export_private_keys_cfe(&self) -> Result<Vec<u8>, String> {
