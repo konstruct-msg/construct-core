@@ -981,6 +981,12 @@ where
         self.key_manager.signed_prekey_count()
     }
 
+    pub(crate) fn rotate_signed_prekey_for_upload(
+        &mut self,
+    ) -> crate::utils::error::Result<(u32, Vec<u8>, Vec<u8>)> {
+        self.key_manager.rotate_signed_prekey_for_upload()
+    }
+
     /// Generate new one-time prekeys and return (key_id, public_key_bytes) pairs for upload.
     pub fn generate_one_time_prekeys(&mut self, count: u32) -> Result<Vec<(u32, Vec<u8>)>, String> {
         self.key_manager

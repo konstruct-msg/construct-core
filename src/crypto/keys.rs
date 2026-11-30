@@ -356,6 +356,14 @@ impl<P: CryptoProvider> KeyManager<P> {
         Ok(())
     }
 
+    /// Rotate the signed prekey and return its ID, public key, and signature for upload.
+    pub(crate) fn rotate_signed_prekey_for_upload(&mut self) -> Result<(u32, Vec<u8>, Vec<u8>)> {
+        self.rotate_signed_prekey()?;
+        let bundle = self.export_registration_bundle()?;
+        let key_id = self.current_signed_prekey_id().unwrap_or(1);
+        Ok((key_id, bundle.signed_prekey_public, bundle.signature))
+    }
+
     /// Получить prekey по ID
     pub fn get_prekey(&self, key_id: u32) -> Option<&PrekeyStore<P>> {
         if let Some(current) = &self.current_signed_prekey

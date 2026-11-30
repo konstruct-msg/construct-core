@@ -2295,26 +2295,8 @@ impl Orchestrator {
 
     pub fn rotate_spk(&mut self) -> Result<(u32, Vec<u8>, Vec<u8>), String> {
         self.lifecycle
-            .client
-            .key_manager_mut()
-            .rotate_signed_prekey()
-            .map_err(|e| e.to_string())?;
-
-        let bundle = self
-            .lifecycle
-            .client
-            .key_manager()
-            .export_registration_bundle()
-            .map_err(|e| e.to_string())?;
-
-        let key_id = self
-            .lifecycle
-            .client
-            .key_manager()
-            .current_signed_prekey_id()
-            .unwrap_or(1);
-
-        Ok((key_id, bundle.signed_prekey_public, bundle.signature))
+            .rotate_signed_prekey_for_upload()
+            .map_err(|e| e.to_string())
     }
 
     /// Returns `(ephemeral_public_key, message_number, content_b64, one_time_prekey_id)`.
