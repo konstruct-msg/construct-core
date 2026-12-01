@@ -263,6 +263,26 @@ impl SessionLifecycleManager {
         self.client.sign_with_device_key(message)
     }
 
+    pub(super) fn device_copy_tag(
+        &self,
+        base_message_id: &str,
+        target_device_id: &str,
+        peer_identity_public: &[u8],
+    ) -> Result<String, String> {
+        self.client
+            .device_copy_tag(base_message_id, target_device_id, peer_identity_public)
+    }
+
+    pub(super) fn device_copy_tag_matches(
+        &self,
+        tag: &str,
+        base_message_id: &str,
+        peer_identity_public: &[u8],
+    ) -> bool {
+        self.client
+            .device_copy_tag_matches(tag, base_message_id, peer_identity_public)
+    }
+
     pub(super) fn signed_prekey_count(&self) -> usize {
         self.client.signed_prekey_count()
     }

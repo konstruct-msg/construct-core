@@ -1895,15 +1895,8 @@ impl Orchestrator {
         target_device_id: &str,
         peer_identity_public: &[u8],
     ) -> Result<String, String> {
-        let km = self.lifecycle.client.key_manager();
-        let secret = km.identity_secret_key().map_err(|e| e.to_string())?;
-        crate::crypto::device_copy_tag::device_copy_tag(
-            base_message_id,
-            target_device_id,
-            <_ as AsRef<[u8]>>::as_ref(secret),
-            peer_identity_public,
-        )
-        .map_err(|e| e.to_string())
+        self.lifecycle
+            .device_copy_tag(base_message_id, target_device_id, peer_identity_public)
     }
 
     /// Whether `tag` was written for this device by the device behind `peer_identity_public`.
@@ -1915,19 +1908,8 @@ impl Orchestrator {
         base_message_id: &str,
         peer_identity_public: &[u8],
     ) -> bool {
-        let km = self.lifecycle.client.key_manager();
-        let (Ok(secret), Ok(bundle)) = (km.identity_secret_key(), km.export_registration_bundle())
-        else {
-            return false;
-        };
-        let our_device_id = crate::device_id::derive_device_id(&bundle.identity_public);
-        crate::crypto::device_copy_tag::device_copy_tag_matches(
-            tag,
-            base_message_id,
-            &our_device_id,
-            <_ as AsRef<[u8]>>::as_ref(secret),
-            peer_identity_public,
-        )
+        self.lifecycle
+            .device_copy_tag_matches(tag, base_message_id, peer_identity_public)
     }
 
     /// The MLS signer: this device's Ed25519 pair. Not in the UDL — it goes straight into an
