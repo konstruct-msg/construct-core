@@ -494,8 +494,7 @@ impl ClassicCryptoCore {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         client
-            .key_manager()
-            .sign(&bundle_data_json)
+            .sign_with_device_key(&bundle_data_json)
             .map_err(|_| CryptoError::InitializationFailed)
     }
 
@@ -915,8 +914,7 @@ pub fn sign_bundle_data_with_keys(
 ) -> Result<Vec<u8>, CryptoError> {
     let client = client_from_key_record(&keys, "sign_bundle_data_with_keys/decode")?;
     client
-        .key_manager()
-        .sign(&bundle_data_json)
+        .sign_with_device_key(&bundle_data_json)
         .map_err(|_| CryptoError::InitializationFailed)
 }
 

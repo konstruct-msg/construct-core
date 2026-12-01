@@ -1592,11 +1592,7 @@ impl Orchestrator {
     }
 
     pub fn sign_bundle_bytes(&self, data: &[u8]) -> Result<Vec<u8>, String> {
-        self.lifecycle
-            .client
-            .key_manager()
-            .sign(data)
-            .map_err(|e| e.to_string())
+        self.sign_with_device_key(data)
     }
 
     /// Suite ID for the active session with `contact_id`. Returns 0 if no session.
@@ -1876,9 +1872,7 @@ impl Orchestrator {
     /// Ed25519 over `message` with this device's signing key: device auth, invites.
     pub fn sign_with_device_key(&self, message: &[u8]) -> Result<Vec<u8>, String> {
         self.lifecycle
-            .client
-            .key_manager()
-            .sign(message)
+            .sign_with_device_key(message)
             .map_err(|e| e.to_string())
     }
 
