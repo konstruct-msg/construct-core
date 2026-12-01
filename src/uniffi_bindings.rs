@@ -796,24 +796,13 @@ impl ClassicCryptoCore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        // Rotate in Rust core — old SPK is moved to history, new one becomes current.
-        client
-            .key_manager_mut()
-            .rotate_signed_prekey()
+        let (key_id, public_key, signature) = client
+            .rotate_signed_prekey_for_upload()
             .map_err(|_| CryptoError::InitializationFailed)?;
-
-        // Export the new SPK for upload.
-        let bundle = client
-            .key_manager()
-            .export_registration_bundle()
-            .map_err(|_| CryptoError::InitializationFailed)?;
-
-        let key_id = client.key_manager().current_signed_prekey_id().unwrap_or(1);
-
         Ok(RotatedSpkBundle {
             key_id,
-            public_key: bundle.signed_prekey_public,
-            signature: bundle.signature,
+            public_key,
+            signature,
         })
     }
 }

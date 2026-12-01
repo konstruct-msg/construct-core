@@ -254,6 +254,12 @@ impl SessionLifecycleManager {
         self.client.signed_prekey_count()
     }
 
+    pub(super) fn rotate_signed_prekey_for_upload(
+        &mut self,
+    ) -> crate::utils::error::Result<(u32, Vec<u8>, Vec<u8>)> {
+        self.client.rotate_signed_prekey_for_upload()
+    }
+
     pub(super) fn export_one_time_prekeys_cfe(&self) -> Result<Vec<u8>, crate::cfe::CfeError> {
         self.client.export_one_time_prekeys_cfe()
     }

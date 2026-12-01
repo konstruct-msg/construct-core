@@ -1681,6 +1681,38 @@ fn x25519_otpk_import_keeps_the_allocation_cursor_in_both_apis() {
     assert_eq!(keys[0].key_id, next_id, "orchestrator");
 }
 
+/// Both rotation APIs hand back the new current SPK, signed by the existing device key.
+#[test]
+fn x25519_spk_rotation_returns_the_new_upload_in_both_apis() {
+    let classic = create_crypto_core().unwrap();
+    let (orch, _) = named_core();
+    for (before, rotated, after) in [
+        (
+            classic.get_registration_bundle_fields().unwrap(),
+            classic.rotate_signed_prekey().unwrap(),
+            classic.get_registration_bundle_fields().unwrap(),
+        ),
+        (
+            orch.get_registration_bundle_fields().unwrap(),
+            orch.rotate_signed_prekey().unwrap(),
+            orch.get_registration_bundle_fields().unwrap(),
+        ),
+    ] {
+        assert_eq!(rotated.key_id, 2);
+        assert_ne!(rotated.public_key, before.signed_prekey_public);
+        assert_eq!(rotated.public_key, after.signed_prekey_public);
+        assert_eq!(rotated.signature, after.signature);
+
+        let verifying_key =
+            ClassicSuiteProvider::signature_public_key_from_bytes(before.verifying_key);
+        let message = crate::crypto::handshake::signing::build_x3dh_sign_message(
+            u8::try_from(before.suite_id).unwrap(),
+            &rotated.public_key,
+        );
+        ClassicSuiteProvider::verify(&verifying_key, &message, &rotated.signature).unwrap();
+    }
+}
+
 /// Both cores count the current signed prekey and every archived one: 1 fresh, 2 after
 /// one rotation, 3 after two.
 #[test]
