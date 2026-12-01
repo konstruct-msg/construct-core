@@ -289,6 +289,13 @@ where
         self.key_manager.export_registration_bundle()
     }
 
+    pub(crate) fn sign_with_device_key(
+        &self,
+        message: &[u8],
+    ) -> crate::utils::error::Result<Vec<u8>> {
+        self.key_manager.sign(message)
+    }
+
     /// Инициировать сессию с контактом (Alice)
     ///
     /// Alice вызывает этот метод для начала разговора с Bob.

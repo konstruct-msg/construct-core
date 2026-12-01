@@ -1456,12 +1456,14 @@ fn free_key_functions_match_both_cores() {
     // `identity_key_from_keys` went 2026-09-29): the same signature below shows the three
     // hold one signing key, and the same bundle above one identity key.
     // Ed25519 is deterministic: the same key over the same bytes is the same signature.
-    let data = b"{\"bundle\":1}".to_vec();
-    let sig = sign_bundle_data_with_keys(keys.clone(), data.clone()).unwrap();
-    assert_eq!(sig, classic.sign_bundle_data(data.clone()).unwrap());
-    assert_eq!(sig, orch.sign_bundle_data(data.clone()).unwrap());
     let vk = ClassicSuiteProvider::signature_public_key_from_bytes(fields.verifying_key);
-    ClassicSuiteProvider::verify(&vk, &data, &sig).expect("verifies under the bundle's key");
+    for data in [b"{\"bundle\":1}".to_vec(), vec![0x00, 0xff, 0x80]] {
+        let sig = sign_bundle_data_with_keys(keys.clone(), data.clone()).unwrap();
+        assert_eq!(sig, classic.sign_bundle_data(data.clone()).unwrap());
+        assert_eq!(sig, orch.sign_bundle_data(data.clone()).unwrap());
+        assert_eq!(sig, orch.sign_with_device_key(data.clone()).unwrap());
+        ClassicSuiteProvider::verify(&vk, &data, &sig).expect("verifies over the original bytes");
+    }
 
     // The record a core exports is the record the functions were given.
     assert_eq!(orch.export_private_keys().unwrap(), keys);

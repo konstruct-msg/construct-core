@@ -248,12 +248,19 @@ impl SessionLifecycleManager {
         self.client.set_local_user_id(user_id);
     }
 
-    // ── Local registration bundle and prekeys ──────────────────────────────
+    // ── Local device keys ──────────────────────────────────────────────────
 
     pub(super) fn export_x3dh_registration_bundle(
         &self,
     ) -> crate::utils::error::Result<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle> {
         self.client.export_x3dh_registration_bundle()
+    }
+
+    pub(super) fn sign_with_device_key(
+        &self,
+        message: &[u8],
+    ) -> crate::utils::error::Result<Vec<u8>> {
+        self.client.sign_with_device_key(message)
     }
 
     pub(super) fn signed_prekey_count(&self) -> usize {
