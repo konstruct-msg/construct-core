@@ -248,7 +248,13 @@ impl SessionLifecycleManager {
         self.client.set_local_user_id(user_id);
     }
 
-    // ── Local prekeys ──────────────────────────────────────────────────────
+    // ── Local registration bundle and prekeys ──────────────────────────────
+
+    pub(super) fn export_x3dh_registration_bundle(
+        &self,
+    ) -> crate::utils::error::Result<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle> {
+        self.client.export_x3dh_registration_bundle()
+    }
 
     pub(super) fn signed_prekey_count(&self) -> usize {
         self.client.signed_prekey_count()

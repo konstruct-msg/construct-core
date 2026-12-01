@@ -1850,9 +1850,7 @@ impl Orchestrator {
         &self,
     ) -> Result<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle, String> {
         self.lifecycle
-            .client
-            .key_manager()
-            .export_registration_bundle()
+            .export_x3dh_registration_bundle()
             .map_err(|e| e.to_string())
     }
 

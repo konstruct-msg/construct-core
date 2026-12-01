@@ -1424,6 +1424,17 @@ fn free_key_functions_match_both_cores() {
     let orch = create_orchestrator_core_from_keys(keys.clone(), "alice".to_string()).unwrap();
 
     let fields = registration_bundle_fields_from_keys(keys.clone()).unwrap();
+    let saved = crate::cfe::decode_as::<crate::cfe::CfePrivateKeysV1>(
+        &keys,
+        crate::cfe::CfeMessageType::PrivateKeys,
+    )
+    .unwrap();
+    assert_eq!(fields.identity_public, saved.ik_pub.as_ref());
+    assert_eq!(fields.signed_prekey_public, saved.spk_pub.as_ref());
+    assert_eq!(fields.signature, saved.spk_sig.as_ref());
+    assert_eq!(fields.verifying_key, saved.vk_pub.as_ref());
+    assert_eq!(fields.suite_id, u16::from(saved.suite_id));
+
     for (name, other) in [
         ("classic", classic.get_registration_bundle_fields().unwrap()),
         (
