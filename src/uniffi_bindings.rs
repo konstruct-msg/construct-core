@@ -479,11 +479,10 @@ impl ClassicCryptoCore {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let bundle = client
-            .key_manager()
-            .export_registration_bundle()
-            .map_err(|_| CryptoError::InitializationFailed)?;
-        Ok(RegistrationBundleFields::from(bundle))
+        client
+            .export_x3dh_registration_bundle()
+            .map(RegistrationBundleFields::from)
+            .map_err(|_| CryptoError::InitializationFailed)
     }
 
     /// Sign BundleData JSON string with Ed25519 signing key
@@ -652,8 +651,7 @@ impl ClassicCryptoCore {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         let local_bundle = client
-            .key_manager()
-            .export_registration_bundle()
+            .export_x3dh_registration_bundle()
             .map_err(|_| CryptoError::InitializationFailed)?;
 
         tracing::debug!(
@@ -904,8 +902,7 @@ pub fn registration_bundle_fields_from_keys(
 ) -> Result<RegistrationBundleFields, CryptoError> {
     let client = client_from_key_record(&keys, "registration_bundle_fields_from_keys/decode")?;
     client
-        .key_manager()
-        .export_registration_bundle()
+        .export_x3dh_registration_bundle()
         .map(RegistrationBundleFields::from)
         .map_err(|_| CryptoError::InitializationFailed)
 }

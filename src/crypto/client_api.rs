@@ -282,6 +282,13 @@ where
         Ok(registration_bundle)
     }
 
+    /// Return the current X3DH public bundle directly, without the device registration wrapper.
+    pub(crate) fn export_x3dh_registration_bundle(
+        &self,
+    ) -> crate::utils::error::Result<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle> {
+        self.key_manager.export_registration_bundle()
+    }
+
     /// Инициировать сессию с контактом (Alice)
     ///
     /// Alice вызывает этот метод для начала разговора с Bob.
