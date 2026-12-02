@@ -2010,22 +2010,7 @@ impl Orchestrator {
         subject: &crate::crypto::device_certificate::DeviceKeys<'_>,
         evidence: &crate::crypto::device_certificate::LinkEvidence<'_>,
     ) -> Result<Vec<u8>, crate::crypto::device_certificate::CertError> {
-        use crate::crypto::device_certificate::{CertError, issue};
-        let km = self.lifecycle.client.key_manager();
-        let identity = km
-            .identity_public_key()
-            .map_err(|_| CertError::SigningFailed)?;
-        let hybrid = km
-            .hybrid_signature_public_key()
-            .ok_or(CertError::SigningFailed)?;
-        issue(
-            identity,
-            &hybrid,
-            subject,
-            evidence,
-            self.lifecycle.now_secs(),
-            |message| km.sign_hybrid(message).ok(),
-        )
+        self.lifecycle.issue_device_certificate(subject, evidence)
     }
 
     /// Flow A, on the new device: the answer to the secret in the old device's QR, over this
@@ -2034,15 +2019,7 @@ impl Orchestrator {
         &self,
         secret: &[u8],
     ) -> Result<[u8; 32], crate::crypto::device_certificate::CertError> {
-        use crate::crypto::device_certificate::{CertError, link_key_proof};
-        let km = self.lifecycle.client.key_manager();
-        let identity = km
-            .identity_public_key()
-            .map_err(|_| CertError::KeysMalformed)?;
-        let hybrid = km
-            .hybrid_signature_public_key()
-            .ok_or(CertError::KeysMalformed)?;
-        link_key_proof(secret, identity, &hybrid)
+        self.lifecycle.device_link_key_proof(secret)
     }
 
     /// Verdicts for the devices the server lists for one account, given the ids of the devices
@@ -7373,10 +7350,9 @@ mod pqxdh_v2_tests {
     /// The keys a device shows for linking, as the platform would pass them.
     fn link_keys(o: &Orchestrator) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
         let bundle = o.get_registration_bundle_fields().unwrap();
-        let km = o.lifecycle.client.key_manager();
-        let hybrid = km.hybrid_signature_public_key().unwrap();
-        let bind = KeyManager::<ClassicSuiteProvider>::build_hybrid_identity_bind_message(&hybrid);
-        let binding = ClassicSuiteProvider::sign(km.signing_secret_key().unwrap(), &bind).unwrap();
+        let hybrid = o.hybrid_signature_public_key().unwrap();
+        let bind = Orchestrator::build_hybrid_identity_bind_message(&hybrid);
+        let binding = o.sign_with_device_key(&bind).unwrap();
         (
             bundle.identity_public,
             bundle.verifying_key,
@@ -7392,9 +7368,18 @@ mod pqxdh_v2_tests {
     #[test]
     fn a_linked_device_is_vouched_for_by_the_device_that_linked_it() {
         use crate::crypto::device_certificate::{
-            DeviceKeys, DeviceVerdict, LinkEvidence, OfferedDevice, link_key_proof,
+            CertError, DeviceCertificate, DeviceKeys, DeviceVerdict, LinkEvidence, OfferedDevice,
+            link_key_proof,
         };
-        let (old, new, carol) = (device("old"), device("new"), device("carol"));
+        use crate::orchestration::clock::MockClock;
+
+        let issued_at_ms = 1_700_000_123_456;
+        let mut old = Orchestrator::new_with_clock(
+            ClassicClient::<ClassicSuiteProvider>::new().unwrap(),
+            "old".into(),
+            Arc::new(MockClock::new(issued_at_ms)),
+        );
+        let (new, carol) = (device("new"), device("carol"));
         let (identity, verifying, hybrid, binding) = link_keys(&new);
         let subject = DeviceKeys {
             identity_public: &identity,
@@ -7406,15 +7391,34 @@ mod pqxdh_v2_tests {
         let secret = [3u8; 32];
         let proof = new.device_link_key_proof(&secret).unwrap();
         assert_eq!(proof, link_key_proof(&secret, &identity, &hybrid).unwrap());
-        let certificate = old
-            .issue_device_certificate(
-                &subject,
-                &LinkEvidence::QrSecret {
-                    secret: &secret,
-                    proof: &proof,
-                },
-            )
-            .unwrap();
+        let evidence = LinkEvidence::QrSecret {
+            secret: &secret,
+            proof: &proof,
+        };
+        assert_eq!(
+            old.device_link_key_proof(&secret),
+            Err(CertError::KeysMalformed)
+        );
+        assert_eq!(
+            old.issue_device_certificate(&subject, &evidence),
+            Err(CertError::SigningFailed)
+        );
+        old.ensure_hybrid_signature_key().unwrap();
+
+        let wrong_evidence = LinkEvidence::QrSecret {
+            secret: &[4u8; 32],
+            proof: &proof,
+        };
+        assert_eq!(
+            old.issue_device_certificate(&subject, &wrong_evidence),
+            Err(CertError::EvidenceMismatch)
+        );
+        let certificate = old.issue_device_certificate(&subject, &evidence).unwrap();
+        assert_eq!(
+            DeviceCertificate::decode(&certificate).unwrap().issued_at,
+            issued_at_ms / 1_000,
+            "the certificate uses the orchestrator's clock in seconds"
+        );
 
         let (o_identity, o_verifying, o_hybrid, o_binding) = link_keys(&old);
         let old_id = crate::device_id::derive_device_id(&o_identity);

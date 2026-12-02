@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::crypto::client_api::ClassicClient;
+use crate::crypto::device_certificate::{CertError, DeviceKeys, LinkEvidence};
 use crate::crypto::keys::OtpkImport;
 use crate::crypto::messaging::double_ratchet::EncryptedRatchetMessage;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
@@ -273,6 +274,19 @@ impl SessionLifecycleManager {
 
     pub(super) fn sign_hybrid(&self, message: &[u8]) -> crate::utils::error::Result<Vec<u8>> {
         self.client.sign_hybrid(message)
+    }
+
+    pub(super) fn issue_device_certificate(
+        &self,
+        subject: &DeviceKeys<'_>,
+        evidence: &LinkEvidence<'_>,
+    ) -> Result<Vec<u8>, CertError> {
+        self.client
+            .issue_device_certificate(subject, evidence, || self.now_secs())
+    }
+
+    pub(super) fn device_link_key_proof(&self, secret: &[u8]) -> Result<[u8; 32], CertError> {
+        self.client.device_link_key_proof(secret)
     }
 
     pub(super) fn open_sealed_to_device(&self, sealed_box: &[u8]) -> Result<Vec<u8>, String> {
