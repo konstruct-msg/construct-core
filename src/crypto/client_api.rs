@@ -296,6 +296,18 @@ where
         self.key_manager.sign(message)
     }
 
+    pub(crate) fn ensure_hybrid_signature_key(&mut self) -> crate::utils::error::Result<Vec<u8>> {
+        self.key_manager.ensure_hybrid_signature_key()
+    }
+
+    pub(crate) fn hybrid_signature_public_key(&self) -> Option<Vec<u8>> {
+        self.key_manager.hybrid_signature_public_key()
+    }
+
+    pub(crate) fn sign_hybrid(&self, message: &[u8]) -> crate::utils::error::Result<Vec<u8>> {
+        self.key_manager.sign_hybrid(message)
+    }
+
     pub(crate) fn open_sealed_to_device(&self, sealed_box: &[u8]) -> Result<Vec<u8>, String> {
         let secret = self
             .key_manager
