@@ -193,7 +193,25 @@ fn a_box_sealed_to_this_device_opens_and_one_sealed_to_another_does_not() {
             .unwrap(),
         b"metadata"
     );
-    assert!(theirs.open_sealed_to_device(sealed).is_err());
+    let foreign = theirs.open_sealed_to_device(sealed).unwrap_err();
+    assert!(
+        matches!(
+            &foreign,
+            CryptoError::DecryptionFailed { detail }
+                if detail == "AEAD decryption failed: sealed box open failed"
+        ),
+        "unexpected foreign box error: {foreign:?}"
+    );
+
+    let short = ours.open_sealed_to_device(vec![0; 3]).unwrap_err();
+    assert!(
+        matches!(
+            &short,
+            CryptoError::DecryptionFailed { detail }
+                if detail == "Invalid input: sealed box too short: 3 bytes"
+        ),
+        "unexpected short box error: {short:?}"
+    );
 }
 
 #[test]

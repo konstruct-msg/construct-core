@@ -1879,13 +1879,7 @@ impl Orchestrator {
     /// Open a box sealed to this device's X25519 identity key — a sender certificate, a
     /// sibling's device metadata.
     pub fn open_sealed_to_device(&self, sealed_box: &[u8]) -> Result<Vec<u8>, String> {
-        let km = self.lifecycle.client.key_manager();
-        let secret = km.identity_secret_key().map_err(|e| e.to_string())?;
-        crate::crypto::sealed_sender::open_with_x25519_secret(
-            sealed_box,
-            <_ as AsRef<[u8]>>::as_ref(secret),
-        )
-        .map_err(|e| e.to_string())
+        self.lifecycle.open_sealed_to_device(sealed_box)
     }
 
     /// The tag our copy for `target_device_id` travels under (`crypto::device_copy_tag`).

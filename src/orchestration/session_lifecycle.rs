@@ -263,6 +263,10 @@ impl SessionLifecycleManager {
         self.client.sign_with_device_key(message)
     }
 
+    pub(super) fn open_sealed_to_device(&self, sealed_box: &[u8]) -> Result<Vec<u8>, String> {
+        self.client.open_sealed_to_device(sealed_box)
+    }
+
     pub(super) fn device_copy_tag(
         &self,
         base_message_id: &str,
