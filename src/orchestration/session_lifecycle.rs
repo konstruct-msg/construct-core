@@ -263,6 +263,18 @@ impl SessionLifecycleManager {
         self.client.sign_with_device_key(message)
     }
 
+    pub(super) fn ensure_hybrid_signature_key(&mut self) -> crate::utils::error::Result<Vec<u8>> {
+        self.client.ensure_hybrid_signature_key()
+    }
+
+    pub(super) fn hybrid_signature_public_key(&self) -> Option<Vec<u8>> {
+        self.client.hybrid_signature_public_key()
+    }
+
+    pub(super) fn sign_hybrid(&self, message: &[u8]) -> crate::utils::error::Result<Vec<u8>> {
+        self.client.sign_hybrid(message)
+    }
+
     pub(super) fn open_sealed_to_device(&self, sealed_box: &[u8]) -> Result<Vec<u8>, String> {
         self.client.open_sealed_to_device(sealed_box)
     }

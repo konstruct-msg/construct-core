@@ -778,6 +778,34 @@ fn forget_contact_state_is_reachable_and_outlives_remove_session() {
     );
 }
 
+#[test]
+fn hybrid_signing_requires_an_explicit_key_and_keeps_it_across_restore() {
+    let core = make_orchestrator("hybrid_signer");
+    let message = vec![0x00, 0xff, 0x80];
+    assert!(core.hybrid_signature_public_key().is_none());
+    assert!(matches!(
+        core.sign_hybrid(message.clone()),
+        Err(CryptoError::InitializationFailed)
+    ));
+    assert!(core.hybrid_signature_public_key().is_none());
+
+    let public = core.ensure_hybrid_signature_key().unwrap();
+    assert_eq!(core.ensure_hybrid_signature_key().unwrap(), public);
+    let restored = create_orchestrator_core_from_keys(
+        core.export_private_keys().unwrap(),
+        "hybrid_signer".into(),
+    )
+    .unwrap();
+    for signer in [&core, &restored] {
+        assert_eq!(signer.hybrid_signature_public_key().as_ref(), Some(&public));
+        let signature = signer.sign_hybrid(message.clone()).unwrap();
+        assert!(
+            hybrid_verify(public.clone(), message.clone(), signature).unwrap(),
+            "the hybrid signature must verify over the original bytes"
+        );
+    }
+}
+
 /// The core's Kyber prekeys survive the platform's persistence path: generate (after the
 /// hybrid key exists and the private keys were saved), export both blobs, restore into a new
 /// core, and the restored core decapsulates what was encapsulated to the uploaded keys and
