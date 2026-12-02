@@ -309,6 +309,27 @@ where
         self.key_manager.sign_hybrid(message)
     }
 
+    pub(crate) fn seal_own_recovery_bundle(
+        &self,
+        vault_key: &[u8; 32],
+        created_at: i64,
+    ) -> crate::utils::error::Result<Vec<u8>> {
+        use crate::crypto::social_recovery::{self, RecoveryBundle};
+        use zeroize::Zeroize;
+
+        let identity_public = self.export_x3dh_registration_bundle()?.identity_public;
+        let mut bundle = RecoveryBundle {
+            device_signing_key: self.key_manager.signing_secret_key_bytes()?,
+            device_identity_key: self.key_manager.identity_secret_key_bytes()?,
+            device_id: crate::device_id::derive_device_id(&identity_public),
+            created_at,
+        };
+        let sealed = social_recovery::seal_recovery_bundle(vault_key, &bundle);
+        bundle.device_signing_key.zeroize();
+        bundle.device_identity_key.zeroize();
+        sealed
+    }
+
     pub(crate) fn issue_device_certificate(
         &self,
         subject: &DeviceKeys<'_>,
