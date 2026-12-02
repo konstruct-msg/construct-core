@@ -223,6 +223,11 @@ fn a_copy_tag_is_recognised_by_the_device_it_names_and_by_no_sibling() {
     assert_eq!(tag, old);
     assert!(target.device_copy_tag_matches(tag.clone(), "m1".into(), sender_key.clone()));
     assert!(!target.device_copy_tag_matches(tag.clone(), "m2".into(), sender_key.clone()));
+    // The sender shares the same pair secret with the target, but the tag names the target.
+    assert!(
+        !sender.device_copy_tag_matches(tag.clone(), "m1".into(), target_key),
+        "the sender must not recognize its own echo as addressed to it"
+    );
     // The sibling's id is derived from its own key: a tag for the target is not its copy.
     assert!(!sibling.device_copy_tag_matches(tag, "m1".into(), sender_key));
 }

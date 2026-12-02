@@ -296,6 +296,47 @@ where
         self.key_manager.sign(message)
     }
 
+    pub(crate) fn device_copy_tag(
+        &self,
+        base_message_id: &str,
+        target_device_id: &str,
+        peer_identity_public: &[u8],
+    ) -> Result<String, String> {
+        let secret = self
+            .key_manager
+            .identity_secret_key()
+            .map_err(|e| e.to_string())?;
+        crate::crypto::device_copy_tag::device_copy_tag(
+            base_message_id,
+            target_device_id,
+            secret.as_ref(),
+            peer_identity_public,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn device_copy_tag_matches(
+        &self,
+        tag: &str,
+        base_message_id: &str,
+        peer_identity_public: &[u8],
+    ) -> bool {
+        let (Ok(secret), Ok(bundle)) = (
+            self.key_manager.identity_secret_key(),
+            self.export_x3dh_registration_bundle(),
+        ) else {
+            return false;
+        };
+        let our_device_id = crate::device_id::derive_device_id(&bundle.identity_public);
+        crate::crypto::device_copy_tag::device_copy_tag_matches(
+            tag,
+            base_message_id,
+            &our_device_id,
+            secret.as_ref(),
+            peer_identity_public,
+        )
+    }
+
     /// Инициировать сессию с контактом (Alice)
     ///
     /// Alice вызывает этот метод для начала разговора с Bob.
