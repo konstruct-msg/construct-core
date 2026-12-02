@@ -296,6 +296,15 @@ where
         self.key_manager.sign(message)
     }
 
+    pub(crate) fn open_sealed_to_device(&self, sealed_box: &[u8]) -> Result<Vec<u8>, String> {
+        let secret = self
+            .key_manager
+            .identity_secret_key()
+            .map_err(|e| e.to_string())?;
+        crate::crypto::sealed_sender::open_with_x25519_secret(sealed_box, secret.as_ref())
+            .map_err(|e| e.to_string())
+    }
+
     pub(crate) fn device_copy_tag(
         &self,
         base_message_id: &str,
