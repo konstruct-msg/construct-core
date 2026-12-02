@@ -49,6 +49,7 @@
 //! - Persistence ключей и сессий (это делает storage layer)
 //! - UI/UX логика
 
+use crate::crypto::device_certificate::{self, CertError, DeviceKeys, LinkEvidence};
 use crate::crypto::handshake::{KeyAgreement, X3DHProtocol};
 use crate::crypto::keys::{KeyManager, OtpkImport};
 use crate::crypto::messaging::{SecureMessaging, double_ratchet::DoubleRatchetSession};
@@ -306,6 +307,41 @@ where
 
     pub(crate) fn sign_hybrid(&self, message: &[u8]) -> crate::utils::error::Result<Vec<u8>> {
         self.key_manager.sign_hybrid(message)
+    }
+
+    pub(crate) fn issue_device_certificate(
+        &self,
+        subject: &DeviceKeys<'_>,
+        evidence: &LinkEvidence<'_>,
+        now_secs: impl FnOnce() -> u64,
+    ) -> Result<Vec<u8>, CertError> {
+        let identity = self
+            .key_manager
+            .identity_public_key()
+            .map_err(|_| CertError::SigningFailed)?;
+        let hybrid = self
+            .hybrid_signature_public_key()
+            .ok_or(CertError::SigningFailed)?;
+        // Sample the caller's clock only once the signing keys are available.
+        device_certificate::issue(
+            identity.as_ref(),
+            &hybrid,
+            subject,
+            evidence,
+            now_secs(),
+            |message| self.sign_hybrid(message).ok(),
+        )
+    }
+
+    pub(crate) fn device_link_key_proof(&self, secret: &[u8]) -> Result<[u8; 32], CertError> {
+        let identity = self
+            .key_manager
+            .identity_public_key()
+            .map_err(|_| CertError::KeysMalformed)?;
+        let hybrid = self
+            .hybrid_signature_public_key()
+            .ok_or(CertError::KeysMalformed)?;
+        device_certificate::link_key_proof(secret, identity.as_ref(), &hybrid)
     }
 
     pub(crate) fn open_sealed_to_device(&self, sealed_box: &[u8]) -> Result<Vec<u8>, String> {
