@@ -608,17 +608,32 @@ fn core_spk(core: &OrchestratorCore) {
 #[test]
 fn the_own_recovery_bundle_opens_to_this_devices_keys() {
     let (core, id) = named_core();
-    let vault_key = sr_generate_vault_key().unwrap();
+    let vault_key = [7u8; 32];
     let sealed = core
-        .seal_own_recovery_bundle(vault_key.clone(), 1_700_000_000)
+        .seal_own_recovery_bundle(vault_key.to_vec(), 1_700_000_000)
         .unwrap();
-    let key: [u8; 32] = vault_key.try_into().unwrap();
-    let opened = crate::crypto::social_recovery::open_recovery_bundle(&key, &sealed).unwrap();
-    assert_eq!(opened.device_signing_key, signing_secret(&core));
-    assert_eq!(opened.device_identity_key, identity_secret(&core));
+    let opened = crate::crypto::social_recovery::open_recovery_bundle(&vault_key, &sealed).unwrap();
+    assert!(
+        opened.device_signing_key == signing_secret(&core),
+        "signing key changed"
+    );
+    assert!(
+        opened.device_identity_key == identity_secret(&core),
+        "identity key changed"
+    );
     assert_eq!(opened.device_id, id);
     assert_eq!(opened.created_at, 1_700_000_000);
-    assert!(core.seal_own_recovery_bundle(vec![0; 31], 0).is_err());
+
+    let mut wrong_key = vault_key;
+    wrong_key[0] ^= 1;
+    assert!(
+        crate::crypto::social_recovery::open_recovery_bundle(&wrong_key, &sealed).is_err(),
+        "the backup must not open under another vault key"
+    );
+    assert!(matches!(
+        core.seal_own_recovery_bundle(vec![0; 31], 0),
+        Err(CryptoError::InvalidKeyData)
+    ));
 }
 
 #[test]

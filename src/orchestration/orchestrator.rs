@@ -1967,23 +1967,9 @@ impl Orchestrator {
         vault_key: &[u8; 32],
         created_at: i64,
     ) -> Result<Vec<u8>, String> {
-        use zeroize::Zeroize;
-        let km = self.lifecycle.client.key_manager();
-        let identity_public = km
-            .export_registration_bundle()
-            .map_err(|e| e.to_string())?
-            .identity_public;
-        let mut bundle = crate::crypto::social_recovery::RecoveryBundle {
-            device_signing_key: km.signing_secret_key_bytes().map_err(|e| e.to_string())?,
-            device_identity_key: km.identity_secret_key_bytes().map_err(|e| e.to_string())?,
-            device_id: crate::device_id::derive_device_id(&identity_public),
-            created_at,
-        };
-        let sealed = crate::crypto::social_recovery::seal_recovery_bundle(vault_key, &bundle)
-            .map_err(|e| e.to_string());
-        bundle.device_signing_key.zeroize();
-        bundle.device_identity_key.zeroize();
-        sealed
+        self.lifecycle
+            .seal_own_recovery_bundle(vault_key, created_at)
+            .map_err(|e| e.to_string())
     }
 
     // Hybrid signature key ownership (centralized; all crypto key material lives here)

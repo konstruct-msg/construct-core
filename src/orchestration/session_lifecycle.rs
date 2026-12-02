@@ -276,6 +276,14 @@ impl SessionLifecycleManager {
         self.client.sign_hybrid(message)
     }
 
+    pub(super) fn seal_own_recovery_bundle(
+        &self,
+        vault_key: &[u8; 32],
+        created_at: i64,
+    ) -> crate::utils::error::Result<Vec<u8>> {
+        self.client.seal_own_recovery_bundle(vault_key, created_at)
+    }
+
     pub(super) fn issue_device_certificate(
         &self,
         subject: &DeviceKeys<'_>,
