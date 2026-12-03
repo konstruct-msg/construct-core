@@ -517,7 +517,7 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
 name = "construct-core"
-version = "0.85.0"
+version = "0.86.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -558,11 +558,13 @@ dependencies = [
 
 [[package]]
 name = "construct-rules"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "unicode-properties",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -3315,6 +3317,12 @@ checksum = "5fd4f6878c9cb28d874b009da9e8d183b5abc80117c40bbd187a1fde336be6e8"
 dependencies = [
  "tinyvec",
 ]
+
+[[package]]
+name = "unicode-properties"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
 
 [[package]]
 name = "unicode-segmentation"
