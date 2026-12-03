@@ -309,6 +309,55 @@ where
         self.key_manager.sign_hybrid(message)
     }
 
+    pub(crate) fn kyber_prekey_decapsulate(
+        &self,
+        key_id: u32,
+        ciphertext: &[u8],
+    ) -> crate::utils::error::Result<crate::crypto::SecretBytes> {
+        self.key_manager
+            .decapsulate_with_kyber_prekey(key_id, ciphertext)
+    }
+
+    pub(crate) fn history_file_channel_key(
+        &self,
+        sender_eph_pub: &[u8],
+        kem_key_id: u32,
+        kem_ciphertext: &[u8],
+        snapshot_id: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        use zeroize::Zeroize;
+        const HISTORY_FILE_SALT: &[u8] = b"construct_history_file_v1";
+
+        let eph: [u8; 32] = sender_eph_pub
+            .try_into()
+            .map_err(|_| format!("sender ephemeral key is {} bytes", sender_eph_pub.len()))?;
+        let secret = self
+            .key_manager
+            .identity_secret_key()
+            .map_err(|e| e.to_string())?;
+        let mut ours: [u8; 32] = secret
+            .as_ref()
+            .try_into()
+            .map_err(|_| "identity key is not 32 bytes".to_string())?;
+        let shared = x25519_dalek::StaticSecret::from(ours)
+            .diffie_hellman(&x25519_dalek::PublicKey::from(eph));
+        ours.zeroize();
+        let kem = self
+            .kyber_prekey_decapsulate(kem_key_id, kem_ciphertext)
+            .map_err(|e| e.to_string())?;
+
+        let mut ikm = Vec::with_capacity(32 + kem.as_ref().len());
+        ikm.extend_from_slice(shared.as_bytes());
+        ikm.extend_from_slice(kem.as_ref());
+        let mut key = vec![0u8; 32];
+        let expanded = hkdf::Hkdf::<sha2::Sha256>::new(Some(HISTORY_FILE_SALT), &ikm)
+            .expand(snapshot_id, &mut key)
+            .map_err(|e| e.to_string());
+        ikm.zeroize();
+        expanded?;
+        Ok(key)
+    }
+
     pub(crate) fn seal_own_recovery_bundle(
         &self,
         vault_key: &[u8; 32],

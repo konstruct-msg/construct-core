@@ -1921,9 +1921,8 @@ impl Orchestrator {
     /// the Swift `TransferCrypto.deriveChannelKey(salt: .file)` it replaces on the receiver.
     ///
     /// Returns the channel key rather than the X25519 output on purpose: a bare agreement with the
-    /// identity key would open every box sealed to this device, which is the key's power without
-    /// its name. Until the history module lands (decisions/history-transfer-protocol-in-the-core)
-    /// this is the one piece of that schedule that needs the identity secret.
+    /// identity key would open every box sealed to this device. The device identity secret
+    /// remains with the `Client`.
     pub fn history_file_channel_key(
         &self,
         sender_eph_pub: &[u8],
@@ -1931,32 +1930,12 @@ impl Orchestrator {
         kem_ciphertext: &[u8],
         snapshot_id: &[u8],
     ) -> Result<Vec<u8>, String> {
-        use zeroize::Zeroize;
-        const HISTORY_FILE_SALT: &[u8] = b"construct_history_file_v1";
-
-        let eph: [u8; 32] = sender_eph_pub
-            .try_into()
-            .map_err(|_| format!("sender ephemeral key is {} bytes", sender_eph_pub.len()))?;
-        let km = self.lifecycle.client.key_manager();
-        let secret = km.identity_secret_key().map_err(|e| e.to_string())?;
-        let mut ours: [u8; 32] = <_ as AsRef<[u8]>>::as_ref(secret)
-            .try_into()
-            .map_err(|_| "identity key is not 32 bytes".to_string())?;
-        let shared = x25519_dalek::StaticSecret::from(ours)
-            .diffie_hellman(&x25519_dalek::PublicKey::from(eph));
-        ours.zeroize();
-        let kem = self.kyber_prekey_decapsulate(kem_key_id, kem_ciphertext)?;
-
-        let mut ikm = Vec::with_capacity(32 + kem.as_ref().len());
-        ikm.extend_from_slice(shared.as_bytes());
-        ikm.extend_from_slice(kem.as_ref());
-        let mut key = vec![0u8; 32];
-        let expanded = hkdf::Hkdf::<sha2::Sha256>::new(Some(HISTORY_FILE_SALT), &ikm)
-            .expand(snapshot_id, &mut key)
-            .map_err(|e| e.to_string());
-        ikm.zeroize();
-        expanded?;
-        Ok(key)
+        self.lifecycle.history_file_channel_key(
+            sender_eph_pub,
+            kem_key_id,
+            kem_ciphertext,
+            snapshot_id,
+        )
     }
 
     /// This device's social-recovery bundle, sealed under `vault_key`. The bundle carries the
@@ -2158,9 +2137,7 @@ impl Orchestrator {
         ciphertext: &[u8],
     ) -> Result<crate::crypto::SecretBytes, String> {
         self.lifecycle
-            .client
-            .key_manager()
-            .decapsulate_with_kyber_prekey(key_id, ciphertext)
+            .kyber_prekey_decapsulate(key_id, ciphertext)
             .map_err(|e| e.to_string())
     }
 
