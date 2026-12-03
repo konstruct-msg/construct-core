@@ -585,6 +585,24 @@ impl SessionLifecycleManager {
         self.client.open_first_flight(sealed)
     }
 
+    pub(super) fn active_contacts(&self) -> Vec<String> {
+        self.client.active_contacts()
+    }
+
+    /// Retire an unanswered current state at or past the handshake age limit.
+    pub(super) fn retire_stale_handshake(&mut self, contact_id: &str) -> bool {
+        let now = self.now_secs();
+        if !self.client.has_stale_unanswered_handshake(contact_id, now) {
+            return false;
+        }
+        tracing::info!(
+            target: "crypto::lifecycle",
+            contact_id = %contact_id,
+            "unanswered handshake past its age — retired; the next send opens a new state"
+        );
+        self.retire_current(contact_id)
+    }
+
     // ── Previous states ───────────────────────────────────────────────────────
 
     /// Decrypt `msg` on any state held with `contact_id`: the current one, then each previous
