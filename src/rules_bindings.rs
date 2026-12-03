@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use crate::device_link_qr;
 use crate::rule_state::{
     self, access_renewal, call_machine, calls, device_join, device_refusal, device_set,
-    fanout_retry, intake, mailbox_gap, names, read_sync, send_failure, stream_cursor,
+    fanout_retry, intake, mailbox_gap, names, reactions, read_sync, send_failure, stream_cursor,
     transport_route, veil_fronts,
 };
 use crate::uniffi_bindings::CryptoError;
@@ -1923,6 +1923,114 @@ impl DeviceJoinWait {
     }
 }
 
+// ── Reactions ─────────────────────────────────────────────────────────────────
+
+// The held reaction is a plain record and crosses as it is; the enums with fields are mirrored.
+pub use crate::rule_state::reactions::Row as ReactionRow;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReactionIncoming {
+    Add { emoji: String },
+    Remove,
+}
+
+impl From<reactions::Incoming> for ReactionIncoming {
+    fn from(incoming: reactions::Incoming) -> Self {
+        match incoming {
+            reactions::Incoming::Add { emoji } => Self::Add { emoji },
+            reactions::Incoming::Remove => Self::Remove,
+        }
+    }
+}
+
+impl From<ReactionIncoming> for reactions::Incoming {
+    fn from(incoming: ReactionIncoming) -> Self {
+        match incoming {
+            ReactionIncoming::Add { emoji } => Self::Add { emoji },
+            ReactionIncoming::Remove => Self::Remove,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReactionDecision {
+    Set { emoji: String, timestamp_ms: i64 },
+    Clear,
+    KeepExisting,
+    DropInvalid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactionSendPlan {
+    pub target_message_id: String,
+    pub incoming: ReactionIncoming,
+    pub timestamp_ms: i64,
+}
+
+pub fn reaction_is_valid_emoji(emoji: String) -> bool {
+    reactions::is_valid_emoji(&emoji)
+}
+
+pub fn reaction_target_id(id: String) -> Option<String> {
+    reactions::target_id(&id)
+}
+
+pub fn reaction_normalize_timestamp(payload_ms: i64, fallback_ms: i64) -> i64 {
+    reactions::normalize_timestamp(payload_ms, fallback_ms)
+}
+
+pub fn reaction_incoming(action: i32, emoji: String) -> Option<ReactionIncoming> {
+    reactions::incoming(action, &emoji).map(Into::into)
+}
+
+pub fn reaction_apply(
+    existing: Option<ReactionRow>,
+    incoming: Option<ReactionIncoming>,
+    timestamp_ms: i64,
+    target: String,
+) -> ReactionDecision {
+    let incoming = incoming.map(reactions::Incoming::from);
+    match reactions::apply(existing.as_ref(), incoming.as_ref(), timestamp_ms, &target) {
+        reactions::Decision::Set {
+            emoji,
+            timestamp_ms,
+        } => ReactionDecision::Set {
+            emoji,
+            timestamp_ms,
+        },
+        reactions::Decision::Clear => ReactionDecision::Clear,
+        reactions::Decision::KeepExisting => ReactionDecision::KeepExisting,
+        reactions::Decision::DropInvalid => ReactionDecision::DropInvalid,
+    }
+}
+
+pub fn reaction_local_toggle(current: Option<String>, tapped: String) -> Option<ReactionIncoming> {
+    reactions::local_toggle(current.as_deref(), &tapped).map(Into::into)
+}
+
+pub fn reaction_send_plan(
+    target: String,
+    current: Option<String>,
+    tapped: String,
+    now_ms: i64,
+) -> Option<ReactionSendPlan> {
+    reactions::send_plan(&target, current.as_deref(), &tapped, now_ms).map(|plan| {
+        ReactionSendPlan {
+            target_message_id: plan.target_message_id,
+            incoming: plan.incoming.into(),
+            timestamp_ms: plan.timestamp_ms,
+        }
+    })
+}
+
+pub fn reaction_evicts_orphan(target_exists: bool, received_at_ms: i64, now_ms: i64) -> bool {
+    reactions::evicts_orphan(target_exists, received_at_ms, now_ms)
+}
+
+pub fn reaction_like() -> String {
+    reactions::LIKE.to_owned()
+}
+
 // ── Transport route ───────────────────────────────────────────────────────────
 
 // The rule's plain enums and records cross as they are. UniFFI 0.30 takes no remote enum with
@@ -3191,5 +3299,66 @@ mod tests {
             judge(Some(a.clone()), held(true), true),
             V::DiffersFromAnchor
         );
+    }
+
+    /// The reaction exports carry every field and arm through. Mutations that redden it: drop the
+    /// emoji or the clock of `Set`; map `Remove` to `Add`; lose the plan's lower-case target.
+    #[test]
+    fn reactions_cross_the_bridge() {
+        let held = ReactionRow {
+            emoji: "😂".into(),
+            timestamp_ms: 100,
+        };
+        let id = "0F8FAD5B-D9CB-469F-A165-70867728950E".to_owned();
+        assert_eq!(
+            reaction_apply(
+                Some(held.clone()),
+                reaction_incoming(1, "🔥".into()),
+                101,
+                id.clone()
+            ),
+            ReactionDecision::Set {
+                emoji: "🔥".into(),
+                timestamp_ms: 101
+            }
+        );
+        assert_eq!(
+            reaction_apply(
+                Some(held.clone()),
+                Some(ReactionIncoming::Remove),
+                101,
+                id.clone()
+            ),
+            ReactionDecision::Clear
+        );
+        assert_eq!(
+            reaction_apply(Some(held), Some(ReactionIncoming::Remove), 100, id.clone()),
+            ReactionDecision::KeepExisting
+        );
+        assert_eq!(
+            reaction_apply(None, None, 1, id.clone()),
+            ReactionDecision::DropInvalid
+        );
+        assert_eq!(
+            reaction_incoming(2, String::new()),
+            Some(ReactionIncoming::Remove)
+        );
+        assert_eq!(
+            reaction_local_toggle(Some("🔥".into()), "🔥".into()),
+            Some(ReactionIncoming::Remove)
+        );
+        let plan = reaction_send_plan(id.clone(), None, reaction_like(), 7).expect("a plan");
+        assert_eq!(plan.target_message_id, id.to_lowercase());
+        assert_eq!(
+            plan.incoming,
+            ReactionIncoming::Add {
+                emoji: reaction_like()
+            }
+        );
+        assert_eq!(plan.timestamp_ms, 7);
+        assert_eq!(reaction_target_id(id.clone()), Some(id.to_lowercase()));
+        assert!(reaction_is_valid_emoji("❤️".into()) && !reaction_is_valid_emoji("H".into()));
+        assert_eq!(reaction_normalize_timestamp(0, 9), 9);
+        assert!(reaction_evicts_orphan(false, 0, 7 * 24 * 3600 * 1000));
     }
 }

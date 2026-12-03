@@ -23,6 +23,7 @@ pub mod fanout_retry;
 pub mod intake;
 pub mod mailbox_gap;
 pub mod names;
+pub mod reactions;
 pub mod read_sync;
 pub mod send_failure;
 pub mod stream_cursor;

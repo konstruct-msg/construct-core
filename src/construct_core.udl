@@ -126,6 +126,29 @@ namespace construct_core {
     /// Seconds until the next renewal after a sign-in; null when the device was erased.
     u64? access_next_renewal_in_secs(AccessSignInOutcome outcome, i64 now);
 
+    /// Reactions (construct-rules `reactions`; decisions/reactions-instagram-model.md): one
+    /// grapheme that Unicode calls emoji, at most 32 bytes. A bare digit, a letter, two emoji fail.
+    boolean reaction_is_valid_emoji(string emoji);
+    /// The message id a reaction points at, as ids are compared: trimmed, lower case; null when
+    /// empty or longer than 64 characters.
+    string? reaction_target_id(string id);
+    /// A reaction's clock: its `timestamp_ms`, or the time received when that is 0.
+    i64 reaction_normalize_timestamp(i64 payload_ms, i64 fallback_ms);
+    /// `ReactionMessage.action` and `emoji`, read: 1 adds, 2 removes, 0 with a valid emoji adds;
+    /// null when malformed.
+    ReactionIncoming? reaction_incoming(i32 action, string emoji);
+    /// What a reaction with clock `timestamp_ms` (normalized) does to the one held: the later
+    /// clock wins, a tie keeps what is there.
+    ReactionDecision reaction_apply(ReactionRow? existing, ReactionIncoming? incoming, i64 timestamp_ms, string target);
+    /// A tap: the emoji held takes it off, another replaces it; null when not an emoji.
+    ReactionIncoming? reaction_local_toggle(string? current, string tapped);
+    /// What a tap sends, with the target lower case; null when target, clock or emoji is not one.
+    ReactionSendPlan? reaction_send_plan(string target, string? current, string tapped, i64 now_ms);
+    /// Whether a reaction on a message not held, received at `received_at_ms`, is dropped now.
+    boolean reaction_evicts_orphan(boolean target_exists, i64 received_at_ms, i64 now_ms);
+    /// The double-tap reaction.
+    string reaction_like();
+
     /// Calls (construct-rules `calls`; decisions/a-call-rings-every-device.md). The values of
     /// `HangupReason` (webrtc.proto) and `SignalErrorCode` (signaling_service.proto) by number; an
     /// unknown one reads as `Unspecified`.
@@ -581,6 +604,42 @@ interface CallMachine {
 enum CallGlare {
     "KeepOurs",
     "Yield",
+};
+
+/// The reaction a reactor holds on a message.
+[Remote]
+dictionary ReactionRow {
+    string emoji;
+    i64 timestamp_ms;
+};
+
+/// A reaction, as it arrives or is sent.
+[Enum]
+interface ReactionIncoming {
+    Add(string emoji);
+    Remove();
+};
+
+/// What a reaction does to the one held.
+[Enum]
+interface ReactionDecision {
+    /// Set the reactor's reaction on the target.
+    Set(string emoji, i64 timestamp_ms);
+    /// Delete the reactor's reaction on the target.
+    Clear();
+    /// Older, a tie, or a remove of nothing.
+    KeepExisting();
+    /// Malformed: still acknowledge the envelope.
+    DropInvalid();
+};
+
+/// What a tap sends.
+dictionary ReactionSendPlan {
+    /// Lower case (`reaction_target_id`).
+    string target_message_id;
+    ReactionIncoming incoming;
+    /// Stamped into `ReactionMessage.timestamp_ms` and the reaction held here.
+    i64 timestamp_ms;
 };
 
 /// A failed call, as a platform reports it to `access_after_call_failure`.
