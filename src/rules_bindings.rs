@@ -2023,8 +2023,8 @@ pub fn reaction_send_plan(
     })
 }
 
-pub fn reaction_evicts_orphan(target_exists: bool, received_at_ms: i64, now_ms: i64) -> bool {
-    reactions::evicts_orphan(target_exists, received_at_ms, now_ms)
+pub fn reaction_orphan_cutoff(now_ms: i64) -> i64 {
+    reactions::orphan_cutoff(now_ms)
 }
 
 pub fn reaction_like() -> String {
@@ -3359,6 +3359,6 @@ mod tests {
         assert_eq!(reaction_target_id(id.clone()), Some(id.to_lowercase()));
         assert!(reaction_is_valid_emoji("❤️".into()) && !reaction_is_valid_emoji("H".into()));
         assert_eq!(reaction_normalize_timestamp(0, 9), 9);
-        assert!(reaction_evicts_orphan(false, 0, 7 * 24 * 3600 * 1000));
+        assert_eq!(reaction_orphan_cutoff(7 * 24 * 3600 * 1000 + 5), 5);
     }
 }

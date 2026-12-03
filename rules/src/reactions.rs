@@ -195,9 +195,11 @@ pub fn send_plan(
     })
 }
 
-/// Whether a reaction on a message not held, received at `received_at_ms`, is dropped at `now_ms`.
-pub fn evicts_orphan(target_exists: bool, received_at_ms: i64, now_ms: i64) -> bool {
-    !target_exists && now_ms.saturating_sub(received_at_ms) >= ORPHAN_TTL_MS
+/// The orphan sweep's cutoff at `now_ms`: a reaction on a message not held, received at or before
+/// it, is dropped. A cutoff and not a per-reaction answer, because the stores sweep with one query
+/// (`expire_reactions(cutoff)`); until 0.87.0 each client computed it from its own copy of the week.
+pub fn orphan_cutoff(now_ms: i64) -> i64 {
+    now_ms.saturating_sub(ORPHAN_TTL_MS)
 }
 
 #[cfg(test)]
@@ -341,11 +343,14 @@ mod tests {
         assert_eq!(send_plan("", None, LIKE, 42), None);
     }
 
-    /// Mutations that redden it: evict a reaction whose message is held; evict before the week.
+    /// A reaction received exactly a week ago is at the cutoff, so dropped; a millisecond later it
+    /// stays. Mutations that redden it: another week; `+` for `-`; no saturation at the bottom.
     #[test]
     fn an_orphan_goes_after_a_week() {
-        assert!(!evicts_orphan(false, 0, ORPHAN_TTL_MS - 1));
-        assert!(evicts_orphan(false, 0, ORPHAN_TTL_MS));
-        assert!(!evicts_orphan(true, 0, ORPHAN_TTL_MS * 2));
+        let now = 10 * ORPHAN_TTL_MS;
+        assert_eq!(orphan_cutoff(now), now - 7 * 24 * 60 * 60 * 1000);
+        assert!(now - ORPHAN_TTL_MS <= orphan_cutoff(now));
+        assert!(now - ORPHAN_TTL_MS + 1 > orphan_cutoff(now));
+        assert_eq!(orphan_cutoff(i64::MIN + 1), i64::MIN);
     }
 }

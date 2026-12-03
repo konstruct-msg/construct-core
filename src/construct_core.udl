@@ -144,8 +144,9 @@ namespace construct_core {
     ReactionIncoming? reaction_local_toggle(string? current, string tapped);
     /// What a tap sends, with the target lower case; null when target, clock or emoji is not one.
     ReactionSendPlan? reaction_send_plan(string target, string? current, string tapped, i64 now_ms);
-    /// Whether a reaction on a message not held, received at `received_at_ms`, is dropped now.
-    boolean reaction_evicts_orphan(boolean target_exists, i64 received_at_ms, i64 now_ms);
+    /// The orphan sweep's cutoff: a reaction on a message not held, received at or before it, is
+    /// dropped (`LocalStore.expire_reactions`).
+    i64 reaction_orphan_cutoff(i64 now_ms);
     /// The double-tap reaction.
     string reaction_like();
 
