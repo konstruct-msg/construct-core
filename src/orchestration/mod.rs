@@ -20,7 +20,12 @@
 pub mod ack_store;
 pub mod actions;
 pub mod clock;
-pub mod decryption_error;
+/// Wire payload for the `DECRYPTION_ERROR` control message.
+pub mod decryption_error {
+    pub use crate::crypto::decryption_error::{
+        DecryptionError, DecryptionErrorHint, MAX_MESSAGE_ID_LEN,
+    };
+}
 pub mod initiation_plan;
 pub mod message_router;
 pub mod orchestrator;
