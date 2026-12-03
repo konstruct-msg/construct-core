@@ -2082,8 +2082,6 @@ impl Orchestrator {
         count: u32,
     ) -> Result<Vec<crate::crypto::kyber_prekeys::KyberPrekeyUpload>, String> {
         self.lifecycle
-            .client
-            .key_manager_mut()
             .generate_kyber_one_time_prekeys(count)
             .map_err(|e| e.to_string())
     }
