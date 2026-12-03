@@ -284,16 +284,34 @@ fn the_history_file_channel_key_is_the_one_the_sender_derives() {
             eph_pub.clone(),
             spk.key_id,
             enc.ciphertext.clone(),
-            snapshot,
+            snapshot.clone(),
         )
         .unwrap();
-    assert_eq!(key, expected);
+    assert!(key == expected, "receiver must derive the sender's key");
+    let current = receiver
+        .history_file_channel_key(eph_pub.clone(), 0, enc.ciphertext.clone(), snapshot.clone())
+        .unwrap();
+    assert!(current == expected, "zero names the current Kyber SPK");
+    let missing_id = u32::MAX;
+    assert!(
+        matches!(
+            receiver.history_file_channel_key(
+                eph_pub.clone(),
+                missing_id,
+                enc.ciphertext.clone(),
+                snapshot,
+            ),
+            Err(CryptoError::DecryptionFailed { detail })
+                if detail.ends_with(&format!("Kyber prekey {missing_id} not held"))
+        ),
+        "an unknown ID must not fall back to the current SPK"
+    );
 
     let other_snapshot = receiver
         .history_file_channel_key(eph_pub, spk.key_id, enc.ciphertext, vec![8u8; 16])
         .unwrap();
-    assert_ne!(
-        other_snapshot, expected,
+    assert!(
+        other_snapshot != expected,
         "the snapshot id is bound into the key"
     );
 }

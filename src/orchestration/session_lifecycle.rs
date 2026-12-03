@@ -276,6 +276,29 @@ impl SessionLifecycleManager {
         self.client.sign_hybrid(message)
     }
 
+    pub(super) fn kyber_prekey_decapsulate(
+        &self,
+        key_id: u32,
+        ciphertext: &[u8],
+    ) -> crate::utils::error::Result<crate::crypto::SecretBytes> {
+        self.client.kyber_prekey_decapsulate(key_id, ciphertext)
+    }
+
+    pub(super) fn history_file_channel_key(
+        &self,
+        sender_eph_pub: &[u8],
+        kem_key_id: u32,
+        kem_ciphertext: &[u8],
+        snapshot_id: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        self.client.history_file_channel_key(
+            sender_eph_pub,
+            kem_key_id,
+            kem_ciphertext,
+            snapshot_id,
+        )
+    }
+
     pub(super) fn seal_own_recovery_bundle(
         &self,
         vault_key: &[u8; 32],
