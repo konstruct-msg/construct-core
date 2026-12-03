@@ -52,6 +52,7 @@
 use crate::crypto::device_certificate::{self, CertError, DeviceKeys, LinkEvidence};
 use crate::crypto::handshake::{KeyAgreement, X3DHProtocol};
 use crate::crypto::keys::{KeyManager, OtpkImport};
+use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
 use crate::crypto::messaging::{SecureMessaging, double_ratchet::DoubleRatchetSession};
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::session_api::Session;
@@ -1202,6 +1203,26 @@ where
     /// Prune OTPKs below `min_keep_id` after a replace-all upload converged the server set.
     pub fn prune_one_time_prekeys_below(&mut self, min_keep_id: u32) -> usize {
         self.key_manager.prune_one_time_prekeys_below(min_keep_id)
+    }
+
+    pub(crate) fn begin_kyber_spk_rotation(
+        &mut self,
+    ) -> crate::utils::error::Result<KyberPrekeyUpload> {
+        self.key_manager.begin_kyber_spk_rotation()
+    }
+
+    pub(crate) fn commit_kyber_spk_rotation(&mut self) -> bool {
+        self.key_manager.commit_kyber_spk_rotation()
+    }
+
+    pub(crate) fn rollback_kyber_spk_rotation(&mut self) {
+        self.key_manager.rollback_kyber_spk_rotation();
+    }
+
+    pub(crate) fn current_kyber_spk_upload(
+        &self,
+    ) -> crate::utils::error::Result<Option<KyberPrekeyUpload>> {
+        self.key_manager.current_kyber_spk_upload()
     }
 
     pub(crate) fn kyber_one_time_prekey_count(&self) -> usize {
