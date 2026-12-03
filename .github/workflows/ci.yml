@@ -219,6 +219,91 @@ jobs:
         working-directory: construct-core
         run: cargo check --features mac
 
+      # ── Apple libraries: what an Apple checkout links ─────────────────────────
+      # So nobody needs Rust to build the app: construct-apple's `construct-core.lock` names a
+      # build, and its `scripts/check_core_pin.py fetch` downloads these slices with that build's
+      # Swift bindings, as Android's fetch_core.sh downloads the .so files. Built only where a
+      # release follows; a pull request keeps the checks above.
+      #
+      # The commands of construct-apple's `build_crypto_lib.sh --all --dist`: `cargo rustc
+      # --crate-type staticlib`, because with the manifest's three crate types cargo drops the
+      # profile's LTO (checked: one `-C lto=thin` per target); deployment floors, because C
+      # dependencies otherwise build for the runner's SDK; a fat simulator slice; and a universal
+      # macOS slice, which the Intel Desktop DMG thins (`build_desktop_dmg.sh` reads its archs).
+      - name: Build Apple static libraries
+        if: github.event_name != 'pull_request'
+        working-directory: construct-core
+        run: |
+          set -euo pipefail
+          build() {  # target features deployment-env
+            local target="$1" features="$2" floor="$3" log="../apple-$1.log"
+            touch src/lib.rs
+            env "$floor" cargo rustc --lib --crate-type staticlib --release \
+              --target "$target" --features "$features" -v > "$log" 2>&1 \
+              || { tail -n 60 "$log"; exit 1; }
+            grep -q -e '--crate-name construct_core .*-C lto=thin' "$log" \
+              || { echo "::error::$target was linked without LTO"; exit 1; }
+          }
+          build aarch64-apple-ios      ios IPHONEOS_DEPLOYMENT_TARGET=18.0
+          build aarch64-apple-ios-sim  ios IPHONEOS_DEPLOYMENT_TARGET=18.0
+          build x86_64-apple-ios       ios IPHONEOS_DEPLOYMENT_TARGET=18.0
+          build aarch64-apple-darwin   mac MACOSX_DEPLOYMENT_TARGET=15.0
+          build x86_64-apple-darwin    mac MACOSX_DEPLOYMENT_TARGET=15.0
+          out=../apple-out
+          mkdir -p "$out/ios-arm64" "$out/ios-arm64_x86_64-simulator" "$out/macos-arm64"
+          cp target/aarch64-apple-ios/release/libconstruct_core.a "$out/ios-arm64/libconstruct_core.a"
+          lipo -create target/aarch64-apple-ios-sim/release/libconstruct_core.a \
+                       target/x86_64-apple-ios/release/libconstruct_core.a \
+               -output "$out/ios-arm64_x86_64-simulator/libconstruct_core_sim.a"
+          lipo -create target/aarch64-apple-darwin/release/libconstruct_core.a \
+                       target/x86_64-apple-darwin/release/libconstruct_core.a \
+               -output "$out/macos-arm64/libconstruct_core_mac.a"
+
+      # What construct-apple checks after a local build, checked here on what ships: every
+      # architecture of every slice carries this build's stamp (the lock and the bindings are
+      # matched by it), exports VEIL (an app without it has no relay), and macOS objects are
+      # for the app's floor, not the runner's SDK (2026-11-25 an Intel slice came out "macOS 27.0").
+      - name: Every Apple slice is this build, with VEIL, for the app's floors
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          version=$(grep -m1 '^version' construct-core/Cargo.toml | cut -d'"' -f2)
+          expected="CONSTRUCT_CORE_VERSION=${version}+$(echo "$GITHUB_SHA" | cut -c1-12)"
+          want() { case "$1" in
+            ios-arm64) echo "arm64" ;;
+            *) echo "arm64 x86_64" ;;
+          esac; }
+          for lib in apple-out/*/*.a; do
+            slice=$(basename "$(dirname "$lib")")
+            archs=$(lipo -archs "$lib" | tr ' ' '\n' | sort | xargs)
+            [ "$archs" = "$(want "$slice")" ] \
+              || { echo "::error::$slice has [$archs], wants [$(want "$slice")]"; exit 1; }
+            for arch in $archs; do
+              thin=$(mktemp)
+              if lipo -info "$lib" | grep -q 'Non-fat'; then cp "$lib" "$thin"; else lipo "$lib" -thin "$arch" -output "$thin"; fi
+              stamp=$(strings -a "$thin" | grep -o -m1 'CONSTRUCT_CORE_VERSION=.*') || true
+              [ "$stamp" = "$expected" ] \
+                || { echo "::error::$slice/$arch stamp is not this build (got '$stamp', want '$expected')"; exit 1; }
+              for sym in _veil_start _veil_stop _veil_front_ferry_fd; do
+                LC_ALL=C grep -qa "$sym" "$thin" || { echo "::error::$slice/$arch lacks $sym"; exit 1; }
+              done
+              if [ "$slice" = macos-arm64 ]; then
+                newer=$(otool -l "$thin" | awk '/LC_BUILD_VERSION/{b=1} b&&/minos/{b=0; if ($2+0 > 15.0) print $2}' | sort -u | xargs)
+                [ -z "$newer" ] || { echo "::error::$slice/$arch has objects for macOS $newer, above the 15.0 floor"; exit 1; }
+              fi
+              rm -f "$thin"
+              echo "$slice/$arch: $stamp"
+            done
+          done
+
+      - name: Upload Apple libraries
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-libs-${{ github.sha }}
+          path: apple-out/
+          retention-days: 7
+
       # UDL gate: generate Swift bindings and detect drift.
       # If this diff is non-empty, a developer changed the UDL without
       # regenerating construct_core.swift in construct-veil clients.
@@ -527,6 +612,13 @@ jobs:
           name: android-${{ github.sha }}
           path: release/android/
 
+      # The slices of ConstructCore.xcframework, laid out as its directories, so an Apple
+      # checkout unpacks them over the xcframework whose Info.plist it keeps in git.
+      - uses: actions/download-artifact@v4
+        with:
+          name: apple-libs-${{ github.sha }}
+          path: release/apple/
+
       # Into the Android archive, beside the linux host library: one download,
       # one stamp, everything an Android checkout needs to build and test.
       - uses: actions/download-artifact@v4
@@ -539,6 +631,7 @@ jobs:
           cd release
           tar -czf construct-core-ios-bindings.tar.gz ios/
           tar -czf construct-core-android.tar.gz android/
+          tar -czf construct-core-apple.tar.gz apple/
 
       # Compute release params depending on trigger.
       #   * release event   → use the human-supplied tag, full release.
@@ -568,6 +661,7 @@ jobs:
           | Platform | File | Stable URL |
           |---|---|---|
           | iOS | \`construct-core-ios-bindings.tar.gz\` | <https://github.com/${{ github.repository }}/releases/download/${{ steps.relinfo.outputs.tag_name }}/construct-core-ios-bindings.tar.gz> |
+          | Apple libraries | \`construct-core-apple.tar.gz\` | <https://github.com/${{ github.repository }}/releases/download/${{ steps.relinfo.outputs.tag_name }}/construct-core-apple.tar.gz> |
           | Android | \`construct-core-android.tar.gz\` | <https://github.com/${{ github.repository }}/releases/download/${{ steps.relinfo.outputs.tag_name }}/construct-core-android.tar.gz> |
 
           ### Android drop-in
@@ -601,6 +695,7 @@ jobs:
           files: |
             release/construct-core-ios-bindings.tar.gz
             release/construct-core-android.tar.gz
+            release/construct-core-apple.tar.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -650,5 +745,6 @@ jobs:
           files: |
             release/construct-core-ios-bindings.tar.gz
             release/construct-core-android.tar.gz
+            release/construct-core-apple.tar.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
