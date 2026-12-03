@@ -1357,6 +1357,24 @@ where
 /// Convenience type alias для X3DH + Double Ratchet с Classic Suite
 pub type ClassicClient<P> = Client<P, X3DHProtocol<P>, DoubleRatchetSession<P>>;
 
+impl ClassicClient<crate::crypto::suites::classic::ClassicSuiteProvider> {
+    /// Whether the current session still has an unanswered handshake at or past its age limit.
+    pub(crate) fn has_stale_unanswered_handshake(&self, contact_id: &str, now_secs: u64) -> bool {
+        use crate::limits::MAX_UNANSWERED_HANDSHAKE_AGE_SECS;
+
+        self.get_session(contact_id).is_some_and(|session| {
+            session.messaging_session().prekey_header().is_some()
+                && self
+                    .envelopes
+                    .first_flight_of_session(session.session_id())
+                    .is_some_and(|filed| {
+                        now_secs.saturating_sub(filed.handshake_at)
+                            >= MAX_UNANSWERED_HANDSHAKE_AGE_SECS
+                    })
+        })
+    }
+}
+
 /// The one mapping between a client's long-term keys and `CfePrivateKeysV1`, both ways.
 ///
 /// It was written out five times — `export_private_keys` on `ClassicCryptoCore` and on the

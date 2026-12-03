@@ -619,39 +619,8 @@ impl Orchestrator {
     /// it. The platform then opens a new state from a fresh bundle, as for any missing session;
     /// the retired one still reads a late answer.
     pub fn has_session_for_sending(&mut self, contact_id: &str) -> bool {
-        self.retire_stale_handshake(contact_id);
+        self.lifecycle.retire_stale_handshake(contact_id);
         self.lifecycle.has_active_session(contact_id)
-    }
-
-    /// Retire the current state with `contact_id` if it is an unanswered handshake older than
-    /// `MAX_UNANSWERED_HANDSHAKE_AGE_SECS`. True when it did.
-    fn retire_stale_handshake(&mut self, contact_id: &str) -> bool {
-        use crate::crypto::keys::MAX_UNANSWERED_HANDSHAKE_AGE_SECS;
-        let now = self.lifecycle.now_secs();
-        let stale = self
-            .lifecycle
-            .client
-            .get_session(contact_id)
-            .is_some_and(|session| {
-                session.messaging_session().prekey_header().is_some()
-                    && self
-                        .lifecycle
-                        .client
-                        .envelopes()
-                        .first_flight_of_session(session.session_id())
-                        .is_some_and(|f| {
-                            now.saturating_sub(f.handshake_at) >= MAX_UNANSWERED_HANDSHAKE_AGE_SECS
-                        })
-            });
-        if !stale {
-            return false;
-        }
-        tracing::info!(
-            target: "crypto::lifecycle",
-            contact_id = %contact_id,
-            "unanswered handshake past its age — retired; the next send opens a new state"
-        );
-        self.lifecycle.retire_current(contact_id)
     }
 
     /// `retire_stale_handshake` for every device with a current state (the GC sweep), and the
@@ -659,8 +628,8 @@ impl Orchestrator {
     /// current state after a restart.
     fn retire_stale_handshakes(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
-        for contact_id in self.lifecycle.client.active_contacts() {
-            if self.retire_stale_handshake(&contact_id)
+        for contact_id in self.lifecycle.active_contacts() {
+            if self.lifecycle.retire_stale_handshake(&contact_id)
                 && let Ok(bytes) = self.lifecycle.export_session_bytes_for(&contact_id)
             {
                 actions.push(Action::SaveToSecureStore {
@@ -742,7 +711,7 @@ impl Orchestrator {
     // ── Session-crypto delegates ──────────────────────────────────────────────
 
     pub fn get_all_session_contact_ids(&self) -> Vec<String> {
-        self.lifecycle.client.active_contacts()
+        self.lifecycle.active_contacts()
     }
 
     /// Open a session to `contact_id` from its fetched bundle — PQXDH v2.
@@ -5537,7 +5506,7 @@ mod pqxdh_v2_tests {
         clock.advance_ms((MAX_UNANSWERED_HANDSHAKE_AGE_SECS - 1) * 1000);
         assert!(
             alice.has_session_for_sending(&bob_id),
-            "a day short of the limit"
+            "one second short of the limit"
         );
 
         clock.advance_ms(1000);
@@ -5556,10 +5525,19 @@ mod pqxdh_v2_tests {
             .init_session_with_bundle(&bob_id, x3dh, kyber, false)
             .unwrap();
         clock.advance_ms(MAX_UNANSWERED_HANDSHAKE_AGE_SECS * 1000);
-        alice.handle_event(IncomingEvent::TimerFired {
+        let actions = alice.handle_event(IncomingEvent::TimerFired {
             timer_id: "gc_sweep".to_string(),
         });
         assert!(!alice.has_active_session(&bob_id));
+        let retired = alice.lifecycle.export_session_bytes_for(&bob_id).unwrap();
+        assert!(
+            actions.iter().any(|a| matches!(
+                a,
+                Action::SaveToSecureStore { slot: SecureStoreSlot::Session { contact_id }, data }
+                    if contact_id == &bob_id && data.as_ref() == retired.as_slice()
+            )),
+            "the sweep must save the record after retirement"
+        );
     }
 
     /// An answered session has no handshake to age: it is never retired for it.
