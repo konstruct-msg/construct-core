@@ -49,6 +49,7 @@
 //! - Persistence ключей и сессий (это делает storage layer)
 //! - UI/UX логика
 
+use crate::crypto::decryption_error::{BoxOpenError, DecryptionError};
 use crate::crypto::device_certificate::{self, CertError, DeviceKeys, LinkEvidence};
 use crate::crypto::handshake::{KeyAgreement, X3DHProtocol};
 use crate::crypto::keys::{KeyManager, OtpkImport};
@@ -448,6 +449,17 @@ where
             .map_err(|e| e.to_string())?;
         crate::crypto::sealed_sender::open_with_x25519_secret(sealed_box, secret.as_ref())
             .map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn open_decryption_error(
+        &self,
+        payload: &[u8],
+    ) -> Result<DecryptionError, BoxOpenError> {
+        let secret = self
+            .key_manager
+            .identity_secret_key()
+            .map_err(BoxOpenError::IdentityUnavailable)?;
+        DecryptionError::open(payload, secret.as_ref()).map_err(BoxOpenError::Unreadable)
     }
 
     pub(crate) fn device_copy_tag(

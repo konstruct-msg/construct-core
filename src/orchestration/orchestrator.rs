@@ -445,24 +445,18 @@ impl Orchestrator {
         contact_id: &str,
         payload: &[u8],
     ) -> Result<DecryptionError, Vec<Action>> {
-        let secret = match self
-            .lifecycle
-            .client
-            .key_manager()
-            .identity_secret_key_bytes()
-        {
-            Ok(secret) => secret,
-            Err(e) => {
-                return Err(vec![Action::NotifyError {
-                    code: "DECRYPTION_ERROR_UNREADABLE".to_string(),
-                    message: format!("no identity key to open it with: {e:?}"),
-                }]);
-            }
-        };
-        DecryptionError::open(payload, &secret).map_err(|e| {
+        use crate::crypto::decryption_error::BoxOpenError;
+
+        self.lifecycle.open_decryption_error(payload).map_err(|e| {
+            let message = match e {
+                BoxOpenError::IdentityUnavailable(e) => {
+                    format!("no identity key to open it with: {e:?}")
+                }
+                BoxOpenError::Unreadable(e) => format!("{e} (from {contact_id})"),
+            };
             vec![Action::NotifyError {
                 code: "DECRYPTION_ERROR_UNREADABLE".to_string(),
-                message: format!("{e} (from {contact_id})"),
+                message,
             }]
         })
     }
@@ -6299,6 +6293,40 @@ mod pqxdh_v2_tests {
         let server = trusting_server(&mut peer);
         converged(alice, alice_id, &mut peer, &peer_id, &server);
         (peer, peer_id)
+    }
+
+    #[test]
+    fn a_decryption_error_in_the_certificate_domain_is_rejected() {
+        let ((mut alice, alice_id), (mut bob, bob_id)) = named_pair();
+        let server = trusting_server(&mut bob);
+        converged(&mut alice, &alice_id, &mut bob, &bob_id, &server);
+        let held = alice.lifecycle.active_session_id(&bob_id);
+        let identity = alice
+            .get_registration_bundle_fields()
+            .unwrap()
+            .identity_public;
+        let error = DecryptionError {
+            ratchet_key: sending_key(&alice, &bob_id),
+            message_id: "lost".to_string(),
+            hint: DecryptionErrorHint::None,
+        };
+        let wrong_domain = crate::crypto::sealed_sender::seal_to_x25519_public(
+            &error.encode().unwrap(),
+            &identity,
+        )
+        .unwrap();
+        let actions = boxed(&mut alice, &bob_id, wrong_domain);
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [Action::NotifyError { code, message }]
+                    if code == "DECRYPTION_ERROR_UNREADABLE"
+                        && message.starts_with("DECRYPTION_ERROR: open failed:")
+                        && message.ends_with(&format!("(from {bob_id})"))
+            ),
+            "wrong-domain box must report an open failure without retire or resend: {actions:?}"
+        );
+        assert_eq!(alice.lifecycle.active_session_id(&bob_id), held);
     }
 
     /// The right ratchet key, filed under another device — one Alice also holds a state with, or

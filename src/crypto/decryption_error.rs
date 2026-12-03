@@ -63,6 +63,13 @@ pub struct DecryptionError {
     pub hint: DecryptionErrorHint,
 }
 
+/// Failure to open a box with this device's identity, before any session decision.
+#[derive(Debug)]
+pub(crate) enum BoxOpenError {
+    IdentityUnavailable(crate::utils::error::ConstructError),
+    Unreadable(String),
+}
+
 impl DecryptionError {
     pub(crate) fn encode(&self) -> Result<Vec<u8>, String> {
         if self.ratchet_key.len() != RATCHET_KEY_LEN {

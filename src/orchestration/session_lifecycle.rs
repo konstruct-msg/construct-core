@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::crypto::client_api::ClassicClient;
+use crate::crypto::decryption_error::{BoxOpenError, DecryptionError};
 use crate::crypto::device_certificate::{CertError, DeviceKeys, LinkEvidence};
 use crate::crypto::keys::OtpkImport;
 use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
@@ -342,6 +343,13 @@ impl SessionLifecycleManager {
 
     pub(super) fn open_sealed_to_device(&self, sealed_box: &[u8]) -> Result<Vec<u8>, String> {
         self.client.open_sealed_to_device(sealed_box)
+    }
+
+    pub(super) fn open_decryption_error(
+        &self,
+        payload: &[u8],
+    ) -> Result<DecryptionError, BoxOpenError> {
+        self.client.open_decryption_error(payload)
     }
 
     pub(super) fn device_copy_tag(
