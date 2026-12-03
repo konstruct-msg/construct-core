@@ -383,6 +383,13 @@ impl SessionLifecycleManager {
         self.client.current_kyber_spk_upload()
     }
 
+    pub(super) fn generate_kyber_one_time_prekeys(
+        &mut self,
+        count: u32,
+    ) -> crate::utils::error::Result<Vec<KyberPrekeyUpload>> {
+        self.client.generate_kyber_one_time_prekeys(count)
+    }
+
     pub(super) fn kyber_one_time_prekey_count(&self) -> usize {
         self.client.kyber_one_time_prekey_count()
     }

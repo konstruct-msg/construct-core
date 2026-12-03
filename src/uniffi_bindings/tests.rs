@@ -845,15 +845,51 @@ fn hybrid_signing_requires_an_explicit_key_and_keeps_it_across_restore() {
 /// re-signs the current SPK with the same hybrid key.
 #[test]
 fn kyber_prekeys_survive_export_and_restore() {
+    use crate::crypto::kyber_prekey_auth::{
+        KyberPrekeySignature, check_kyber_prekey_hybrid_signature, check_kyber_prekey_signature_v2,
+    };
+
     let core = make_orchestrator("kyber_owner");
+    let before = core.export_kyber_prekeys().unwrap();
     assert!(
-        core.generate_kyber_one_time_prekeys(1).is_err(),
+        matches!(
+            core.generate_kyber_one_time_prekeys(1),
+            Err(CryptoError::InitializationFailed)
+        ),
         "no hybrid identity key yet: generation is refused, not silently keyed"
+    );
+    assert!(
+        core.export_kyber_prekeys().unwrap() == before,
+        "refusal must preserve the pool and ID cursor"
     );
     let hybrid_public = core.ensure_hybrid_signature_key().unwrap();
     let private_keys = core.export_private_keys().unwrap();
+    let verifying_key = core.get_registration_bundle_fields().unwrap().verifying_key;
 
     let otpks = core.generate_kyber_one_time_prekeys(2).unwrap();
+    assert_eq!(otpks.len(), 2);
+    for prekey in &otpks {
+        assert_eq!(
+            check_kyber_prekey_signature_v2(
+                &verifying_key,
+                &prekey.public_key,
+                prekey.created_at,
+                Some(&prekey.signature)
+            ),
+            KyberPrekeySignature::Valid,
+            "Ed25519 must cover the uploaded OTPK and timestamp"
+        );
+        assert_eq!(
+            check_kyber_prekey_hybrid_signature(
+                &hybrid_public,
+                &prekey.public_key,
+                prekey.created_at,
+                Some(&prekey.hybrid_signature)
+            ),
+            KyberPrekeySignature::Valid,
+            "hybrid signature must cover the uploaded OTPK and timestamp"
+        );
+    }
     let spk = core.begin_kyber_spk_rotation().unwrap();
     assert!(core.commit_kyber_spk_rotation());
     assert_eq!(core.kyber_one_time_prekey_count(), 2);
@@ -891,13 +927,13 @@ fn kyber_prekeys_survive_export_and_restore() {
     assert_eq!(again.public_key, spk.public_key);
     assert_eq!(again.created_at, spk.created_at);
     assert_eq!(
-        crate::crypto::kyber_prekey_auth::check_kyber_prekey_hybrid_signature(
+        check_kyber_prekey_hybrid_signature(
             &hybrid_public,
             &again.public_key,
             again.created_at,
             Some(&again.hybrid_signature)
         ),
-        crate::crypto::kyber_prekey_auth::KyberPrekeySignature::Valid,
+        KyberPrekeySignature::Valid,
         "re-signed with the persisted hybrid key"
     );
 

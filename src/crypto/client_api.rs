@@ -1225,6 +1225,13 @@ where
         self.key_manager.current_kyber_spk_upload()
     }
 
+    pub(crate) fn generate_kyber_one_time_prekeys(
+        &mut self,
+        count: u32,
+    ) -> crate::utils::error::Result<Vec<KyberPrekeyUpload>> {
+        self.key_manager.generate_kyber_one_time_prekeys(count)
+    }
+
     pub(crate) fn kyber_one_time_prekey_count(&self) -> usize {
         self.key_manager.kyber_one_time_prekey_count()
     }
