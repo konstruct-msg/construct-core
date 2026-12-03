@@ -2101,32 +2101,22 @@ impl Orchestrator {
         &mut self,
     ) -> Result<crate::crypto::kyber_prekeys::KyberPrekeyUpload, String> {
         self.lifecycle
-            .client
-            .key_manager_mut()
             .begin_kyber_spk_rotation()
             .map_err(|e| e.to_string())
     }
 
     pub fn commit_kyber_spk_rotation(&mut self) -> bool {
-        self.lifecycle
-            .client
-            .key_manager_mut()
-            .commit_kyber_spk_rotation()
+        self.lifecycle.commit_kyber_spk_rotation()
     }
 
     pub fn rollback_kyber_spk_rotation(&mut self) {
-        self.lifecycle
-            .client
-            .key_manager_mut()
-            .rollback_kyber_spk_rotation();
+        self.lifecycle.rollback_kyber_spk_rotation();
     }
 
     pub fn current_kyber_spk_upload(
         &self,
     ) -> Result<Option<crate::crypto::kyber_prekeys::KyberPrekeyUpload>, String> {
         self.lifecycle
-            .client
-            .key_manager()
             .current_kyber_spk_upload()
             .map_err(|e| e.to_string())
     }
@@ -7238,12 +7228,38 @@ mod pqxdh_v2_tests {
         let served = o.current_kyber_spk_upload().unwrap().unwrap().key_id;
         let pending = o.begin_kyber_spk_rotation().unwrap();
         assert_ne!(pending.key_id, served);
+        assert_eq!(
+            o.current_kyber_spk_upload().unwrap().unwrap().key_id,
+            served,
+            "begin must not publish the pending key"
+        );
+        let repeated = o.begin_kyber_spk_rotation().unwrap();
+        assert_eq!(
+            repeated.key_id, pending.key_id,
+            "begin reuses a pending key"
+        );
+        assert_eq!(repeated.public_key, pending.public_key);
         o.rollback_kyber_spk_rotation();
         assert!(!o.commit_kyber_spk_rotation(), "nothing pending");
         assert_eq!(
             o.current_kyber_spk_upload().unwrap().unwrap().key_id,
             served
         );
+
+        let next = o.begin_kyber_spk_rotation().unwrap();
+        assert!(
+            next.key_id > pending.key_id,
+            "rollback does not reuse an ID"
+        );
+        assert!(o.commit_kyber_spk_rotation());
+        assert!(
+            !o.commit_kyber_spk_rotation(),
+            "commit consumes the pending key"
+        );
+        let current = o.current_kyber_spk_upload().unwrap().unwrap();
+        assert_eq!(current.key_id, next.key_id);
+        assert_eq!(current.public_key, next.public_key);
+        assert_eq!(current.created_at, next.created_at);
     }
 
     /// A history transfer names the Kyber prekey the device serves now. Mutation: the

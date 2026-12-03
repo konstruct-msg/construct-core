@@ -14,6 +14,7 @@ use std::sync::Arc;
 use crate::crypto::client_api::ClassicClient;
 use crate::crypto::device_certificate::{CertError, DeviceKeys, LinkEvidence};
 use crate::crypto::keys::OtpkImport;
+use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
 use crate::crypto::messaging::double_ratchet::EncryptedRatchetMessage;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::orchestration::ack_store::AckStore;
@@ -360,6 +361,26 @@ impl SessionLifecycleManager {
 
     pub(super) fn restore_one_time_prekeys(&mut self, snapshot: OtpkImport) {
         self.client.restore_one_time_prekeys(snapshot);
+    }
+
+    pub(super) fn begin_kyber_spk_rotation(
+        &mut self,
+    ) -> crate::utils::error::Result<KyberPrekeyUpload> {
+        self.client.begin_kyber_spk_rotation()
+    }
+
+    pub(super) fn commit_kyber_spk_rotation(&mut self) -> bool {
+        self.client.commit_kyber_spk_rotation()
+    }
+
+    pub(super) fn rollback_kyber_spk_rotation(&mut self) {
+        self.client.rollback_kyber_spk_rotation();
+    }
+
+    pub(super) fn current_kyber_spk_upload(
+        &self,
+    ) -> crate::utils::error::Result<Option<KyberPrekeyUpload>> {
+        self.client.current_kyber_spk_upload()
     }
 
     pub(super) fn kyber_one_time_prekey_count(&self) -> usize {
