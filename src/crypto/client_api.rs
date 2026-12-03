@@ -292,6 +292,21 @@ where
         self.key_manager.export_registration_bundle()
     }
 
+    // Raw key exports for the existing Rust compatibility API and MLS signer construction.
+    pub(crate) fn signing_secret_key_bytes(&self) -> crate::utils::error::Result<Vec<u8>> {
+        self.key_manager.signing_secret_key_bytes()
+    }
+
+    pub(crate) fn identity_secret_key_bytes(&self) -> crate::utils::error::Result<Vec<u8>> {
+        self.key_manager.identity_secret_key_bytes()
+    }
+
+    pub(crate) fn mls_signer(&self) -> crate::utils::error::Result<(Vec<u8>, Vec<u8>)> {
+        let bundle = self.export_x3dh_registration_bundle()?;
+        let private = self.signing_secret_key_bytes()?;
+        Ok((private, bundle.verifying_key))
+    }
+
     pub(crate) fn sign_with_device_key(
         &self,
         message: &[u8],

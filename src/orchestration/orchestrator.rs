@@ -1844,16 +1844,16 @@ impl Orchestrator {
 
     /// Raw Ed25519 signing secret key bytes.
     pub fn get_signing_key_bytes(&self) -> Result<Vec<u8>, String> {
-        let km = self.lifecycle.client.key_manager();
-        let secret = km.signing_secret_key().map_err(|e| e.to_string())?;
-        Ok(<_ as AsRef<[u8]>>::as_ref(secret).to_vec())
+        self.lifecycle
+            .signing_secret_key_bytes()
+            .map_err(|e| e.to_string())
     }
 
     /// Raw X25519 identity secret key bytes.
     pub fn get_identity_key_bytes(&self) -> Result<Vec<u8>, String> {
-        let km = self.lifecycle.client.key_manager();
-        let secret = km.identity_secret_key().map_err(|e| e.to_string())?;
-        Ok(<_ as AsRef<[u8]>>::as_ref(secret).to_vec())
+        self.lifecycle
+            .identity_secret_key_bytes()
+            .map_err(|e| e.to_string())
     }
 
     // ── Operations with this device's own keys ────────────────────────────────
@@ -1901,10 +1901,7 @@ impl Orchestrator {
     /// The MLS signer: this device's Ed25519 pair. Not in the UDL — it goes straight into an
     /// `MlsStore`, which holds it for the store's lifetime and never returns it.
     pub fn mls_signer(&self) -> Result<(Vec<u8>, Vec<u8>), String> {
-        let km = self.lifecycle.client.key_manager();
-        let bundle = km.export_registration_bundle().map_err(|e| e.to_string())?;
-        let private = km.signing_secret_key_bytes().map_err(|e| e.to_string())?;
-        Ok((private, bundle.verifying_key))
+        self.lifecycle.mls_signer().map_err(|e| e.to_string())
     }
 
     /// The history-file (CTHF) channel key on the receiving side:
