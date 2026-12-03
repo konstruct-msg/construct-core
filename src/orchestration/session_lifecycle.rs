@@ -292,6 +292,10 @@ impl SessionLifecycleManager {
         self.client.import_hybrid_signature_private_key(priv_bytes)
     }
 
+    pub(super) fn kem_identity_public(&self) -> crate::utils::error::Result<Vec<u8>> {
+        self.client.kem_identity_public()
+    }
+
     pub(super) fn kyber_prekey_decapsulate(
         &self,
         key_id: u32,
@@ -719,7 +723,6 @@ impl SessionLifecycleManager {
             .as_deref()
             .map(|ct| {
                 self.client
-                    .key_manager()
                     .kem_identity_decapsulate(ct)
                     .map_err(|e| e.to_string())
             })

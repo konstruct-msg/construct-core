@@ -885,8 +885,6 @@ impl Orchestrator {
             let enc = crate::crypto::pq_x3dh::mlkem1024_encapsulate(&choice.kyber_public)
                 .map_err(|e| format!("PQXDH_ENCAPSULATION_FAILED: {e}"))?;
             let kem_identity = lifecycle
-                .client
-                .key_manager()
                 .kem_identity_public()
                 .map_err(|e| format!("KEM_IDENTITY_UNAVAILABLE: {e}"))?;
             let pq = PqxdhInput {
@@ -3842,21 +3840,30 @@ mod pqxdh_v2_tests {
     #[test]
     fn an_initiator_without_the_kem_identity_key_cannot_read_the_answer() {
         let (mut alice, mut bob) = (device("alice"), device("bob"));
+        let original = crate::crypto::SecretBytes::new(another_hybrid_key());
+        alice
+            .import_hybrid_signature_private_key(original.expose().to_vec())
+            .unwrap();
         open(&mut alice, &mut bob, false);
         let msg0 = alice.encrypt_bytes_for("bob", b"first").unwrap();
         respond(&mut bob, &alice, "alice", &msg0).unwrap();
         let reply = bob.encrypt_bytes_for("alice", b"reply").unwrap();
 
         alice
-            .lifecycle
-            .client
-            .key_manager_mut()
-            .set_hybrid_signature_private(another_hybrid_key())
+            .import_hybrid_signature_private_key(another_hybrid_key())
             .unwrap();
         assert!(alice.decrypt_bytes_for("bob", &reply).is_err());
         assert_eq!(
             bob.get_session_health("alice").unwrap().pq_authentication,
             PqAuthentication::Received
+        );
+        alice
+            .import_hybrid_signature_private_key(original.expose().to_vec())
+            .unwrap();
+        assert_eq!(
+            alice.decrypt_bytes_for("bob", &reply).unwrap(),
+            b"reply",
+            "a refusal must not consume the reply"
         );
     }
 
