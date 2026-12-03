@@ -579,13 +579,9 @@ impl Orchestrator {
         let sealed = match &route {
             // Back along the pair the message came by — post-quantum, and still possible when the
             // state it was written on is gone here (the pair is kept, retired).
-            ReplyRoute::Envelope(session_id) => error.encode().and_then(|plain| {
-                self.lifecycle
-                    .client
-                    .envelopes()
-                    .seal_reply(session_id, &plain)
-                    .map_err(|e| e.to_string())
-            }),
+            ReplyRoute::Envelope(session_id) => self
+                .lifecycle
+                .seal_decryption_error_reply(session_id, &error),
             ReplyRoute::Identity(writer_identity) => error.seal(writer_identity),
         };
         match sealed {
@@ -6010,11 +6006,20 @@ mod pqxdh_v2_tests {
         let server = trusting_server(&mut bob);
         converged(&mut alice, &alice_id, &mut bob, &bob_id, &server);
         bob.forget_contact_state(&alice_id);
+        let writer_session = alice.lifecycle.active_session_id(&bob_id).unwrap();
+        let (x3dh, kyber) = bundle_of(&mut alice, false);
+        bob.init_session_with_bundle(&alice_id, x3dh, kyber, false)
+            .unwrap();
+        let new_reader_session = bob.lifecycle.active_session_id(&alice_id).unwrap();
 
         let lost = alice.encrypt_bytes_for(&bob_id, b"lost").unwrap();
         let envelope = alice.seal_envelope(&bob_id, &lost).unwrap();
         let (opened, actions) = deliver_envelope(&mut bob, "lost", &envelope);
         assert!(opened.retired);
+        assert_ne!(
+            opened.session_id, new_reader_session,
+            "the current reader state is not the original pair"
+        );
         let (reply, enveloped) = actions
             .iter()
             .find_map(|a| match a {
@@ -6037,6 +6042,10 @@ mod pqxdh_v2_tests {
             .expect("the writer finds the answer by tag");
         assert_eq!(back.kind, EnvelopeKind::DecryptionError);
         assert_eq!(back.device, bob_id);
+        assert_eq!(
+            back.session_id, writer_session,
+            "the error must return on the original pair"
+        );
         let answer = alice.handle_event(IncomingEvent::DecryptionErrorReceived {
             contact_id: back.device,
             payload: back.body,

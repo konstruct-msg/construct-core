@@ -357,6 +357,14 @@ impl SessionLifecycleManager {
         self.client.open_sealed_to_device(sealed_box)
     }
 
+    pub(super) fn seal_decryption_error_reply(
+        &self,
+        session_id: &str,
+        error: &DecryptionError,
+    ) -> Result<Vec<u8>, String> {
+        self.client.seal_decryption_error_reply(session_id, error)
+    }
+
     pub(super) fn open_decryption_error(
         &self,
         payload: &[u8],
