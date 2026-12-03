@@ -466,6 +466,18 @@ where
             .map_err(|e| e.to_string())
     }
 
+    /// Reply on the envelope pair that carried the unread message, even if it is retired.
+    pub(crate) fn seal_decryption_error_reply(
+        &self,
+        session_id: &str,
+        error: &DecryptionError,
+    ) -> Result<Vec<u8>, String> {
+        let plain = error.encode()?;
+        self.envelopes
+            .seal_reply(session_id, &plain)
+            .map_err(|e| e.to_string())
+    }
+
     pub(crate) fn open_decryption_error(
         &self,
         payload: &[u8],
