@@ -277,6 +277,21 @@ impl SessionLifecycleManager {
         self.client.sign_hybrid(message)
     }
 
+    pub(super) fn sign_hybrid_prekey(
+        &mut self,
+        suite_id: u8,
+        public_key: &[u8],
+    ) -> crate::utils::error::Result<Vec<u8>> {
+        self.client.sign_hybrid_prekey(suite_id, public_key)
+    }
+
+    pub(super) fn import_hybrid_signature_private_key(
+        &mut self,
+        priv_bytes: Vec<u8>,
+    ) -> crate::utils::error::Result<()> {
+        self.client.import_hybrid_signature_private_key(priv_bytes)
+    }
+
     pub(super) fn kyber_prekey_decapsulate(
         &self,
         key_id: u32,

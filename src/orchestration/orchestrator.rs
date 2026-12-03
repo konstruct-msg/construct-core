@@ -2026,8 +2026,6 @@ impl Orchestrator {
         public_key: &[u8],
     ) -> Result<Vec<u8>, String> {
         self.lifecycle
-            .client
-            .key_manager_mut()
             .sign_hybrid_prekey(suite_id, public_key)
             .map_err(|e| e.to_string())
     }
@@ -2039,9 +2037,7 @@ impl Orchestrator {
         priv_bytes: Vec<u8>,
     ) -> Result<(), String> {
         self.lifecycle
-            .client
-            .key_manager_mut()
-            .set_hybrid_signature_private(priv_bytes)
+            .import_hybrid_signature_private_key(priv_bytes)
             .map_err(|e| e.to_string())
     }
 
@@ -7296,16 +7292,33 @@ mod pqxdh_v2_tests {
     #[test]
     fn the_hybrid_key_signs_prekeys_and_an_imported_one_replaces_it() {
         use crate::crypto::suites::hybrid::HybridSuiteProvider;
-        let mut o = device("alice");
+        let mut o = Orchestrator::new(
+            ClassicClient::<ClassicSuiteProvider>::new().unwrap(),
+            "alice".into(),
+        );
+        assert!(o.hybrid_signature_public_key().is_none());
         let prekey = [0x5a; 32];
         let sig = o.sign_hybrid_prekey(0x01, &prekey).unwrap();
         let public = o.hybrid_signature_public_key().unwrap();
         let message = Orchestrator::build_x3dh_sign_message(0x01, &prekey);
         assert!(HybridSuiteProvider::verify(&public, &message, &sig).is_ok());
 
-        o.import_hybrid_signature_private_key(another_hybrid_key())
+        let replacement = crate::crypto::SecretBytes::new(another_hybrid_key());
+        let expected = HybridSuiteProvider::from_signature_private_to_public(&replacement).unwrap();
+        o.import_hybrid_signature_private_key(replacement.expose().to_vec())
             .unwrap();
-        assert_ne!(o.hybrid_signature_public_key().unwrap(), public);
+        assert_ne!(expected, public);
+        assert_eq!(o.hybrid_signature_public_key().as_ref(), Some(&expected));
+        assert!(
+            o.import_hybrid_signature_private_key(vec![0; 1]).is_err(),
+            "malformed import must be refused"
+        );
+        assert_eq!(o.hybrid_signature_public_key().as_ref(), Some(&expected));
+        let sig = o.sign_hybrid_prekey(0x01, &prekey).unwrap();
+        assert!(
+            HybridSuiteProvider::verify(&expected, &message, &sig).is_ok(),
+            "signing must use the imported key"
+        );
     }
 
     /// Ten minutes between sweeps after the first; the timer tests count from the constant.
