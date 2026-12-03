@@ -150,6 +150,77 @@ namespace construct_core {
     /// The double-tap reaction.
     string reaction_like();
 
+    /// Contact invites, v5 in `CIv1` (core `invite`; knst_invite.json). A client fetches the
+    /// inviter's keys; the format, its checks and the verdict are here.
+    /// `CIv1` bytes, as a QR in byte mode carries them: every check but the clock and the signature.
+    [Throws=InviteError]
+    Invite invite_decode(bytes data);
+    /// A link (`https://…/add?invite=…`, `konstruct://add?invite=…`, `…/add/<code>`) or the code
+    /// alone, base64url or base64.
+    [Throws=InviteError]
+    Invite invite_parse(string text);
+    /// An unsigned invite from this device with a fresh `jti`. Sign `invite_canonical` with
+    /// `OrchestratorCore.sign_with_device_key`, then `invite_signed`.
+    [Throws=InviteError]
+    Invite invite_draft(string user_id, string device_id, string server, string? username, u32 ttl, bytes addr, i64 now_s);
+    /// The string the issuing device signs.
+    [Throws=InviteError]
+    string invite_canonical(Invite invite);
+    /// The draft with `signature`, once it verifies under `verifying_key`.
+    [Throws=InviteError]
+    Invite invite_signed(Invite draft, bytes signature, bytes verifying_key);
+    [Throws=InviteError]
+    bytes invite_encode(Invite invite);
+    /// base64url of `invite_encode`: what a QR shows as text.
+    [Throws=InviteError]
+    string invite_text(Invite invite);
+    /// `https://<server>/add?invite=<text>`: the link a person shares.
+    [Throws=InviteError]
+    string invite_link(Invite invite);
+    /// Unix seconds after which it is worth nothing: `ts + min(ttl, invite_link_ttl_seconds())`.
+    i64 invite_expires_at(Invite invite);
+    /// Not minted ahead of the skew, not expired.
+    [Throws=InviteError]
+    void invite_check_time(Invite invite, i64 now_s);
+    /// What a redeemer checks before trusting it: its life, that `identity_public` (from the
+    /// inviter's bundle) derives the invite's device id, and the signature under `verifying_key`.
+    [Throws=InviteError]
+    void invite_verify(Invite invite, bytes verifying_key, bytes identity_public, i64 now_s);
+    /// The life a QR invite is minted with.
+    u32 invite_qr_ttl_seconds();
+    /// The life a link is minted with, and the most any invite is worth (the server's maximum).
+    u32 invite_link_ttl_seconds();
+
+    /// Content type 27 (core `contact_card`; knst_contact_card.json). Null when the payload is
+    /// neither a bare 32-byte intake key nor a card.
+    ContactCard? contact_card_read(bytes payload);
+    bytes contact_card_encode(ContactCard card);
+
+    /// Content type 29 (core `profile_share`; knst_profile_share.json). Null when the payload is
+    /// not a `ProfileShare`.
+    SharedProfile? shared_profile_read(bytes payload);
+    bytes shared_profile_encode(SharedProfile profile);
+    /// What to do with the avatar if the profile applies; null to ignore it whole (not newer than
+    /// `held_edited_at_ms`, which is 0 when nothing typed is held).
+    AvatarAction? shared_profile_decision(SharedProfile profile, i64 held_edited_at_ms);
+    /// The name the sender chose: null when empty or generated from `sender_id`.
+    string? shared_profile_chosen_name(SharedProfile profile, string sender_id);
+    /// An avatar reference as a contact row keeps it; null when it is not one or its key is not
+    /// 32 bytes.
+    AvatarRef? avatar_ref_read(bytes stored);
+    bytes avatar_ref_encode(AvatarRef avatar);
+
+    /// Account addresses (construct-rules `account_address`;
+    /// decisions/invite-carries-the-account-address.md). `ed25519:<hex>`; null unless 32 bytes.
+    string? account_address_wire(bytes key);
+    /// What names `account_id` as a recipient: its address when known, the id otherwise.
+    string account_address_recipient(string account_id, bytes? address);
+    /// The address held as our own, judged by the fingerprint `GetRecoveryStatus` reports.
+    OwnAddressVerdict account_address_own_verdict(bytes? stored, string? server_fingerprint);
+    /// A contact's address arriving over the one held: an address never changes.
+    AddressPin account_address_pin(bytes? held, bytes incoming, AddressSource source);
+    boolean address_pin_is_security_event(AddressPin pin);
+
     /// Calls (construct-rules `calls`; decisions/a-call-rings-every-device.md). The values of
     /// `HangupReason` (webrtc.proto) and `SignalErrorCode` (signaling_service.proto) by number; an
     /// unknown one reads as `Unspecified`.
@@ -632,6 +703,106 @@ interface ReactionDecision {
     KeepExisting();
     /// Malformed: still acknowledge the envelope.
     DropInvalid();
+};
+
+/// A contact invite, v5 (`invite_decode`). `sig` is empty in a draft.
+dictionary Invite {
+    u8 v;
+    string jti;
+    /// The issuing account (`ServerUserId`).
+    string uuid;
+    /// The issuing device (`CryptoDeviceId`, 32 lower-case hex).
+    string device_id;
+    string server;
+    /// Unix seconds when it was minted.
+    i64 ts;
+    bytes sig;
+    string? un;
+    u32 ttl;
+    /// The issuing account's address, 32 bytes.
+    bytes addr;
+};
+
+/// Why an invite was refused, by what a person can do about it.
+[Error]
+enum InviteError {
+    /// Made by a newer app: updating this one is the fix.
+    "NewerVersion",
+    /// Not an invite, cut short, a field that cannot be, or minted in the future.
+    "Malformed",
+    "Expired",
+    /// The device the server names for the inviter is not the one in the invite.
+    "DeviceMismatch",
+    "BadSignature",
+};
+
+/// Content type 27. A field of the wrong length reads as null.
+dictionary ContactCard {
+    bytes? intake_key;
+    bytes? account_address;
+    /// 0 for a card from before generations, or a bare key.
+    u32 intake_generation;
+};
+
+/// An avatar in the media store and the 32-byte key that opens it.
+dictionary AvatarRef {
+    string media_id;
+    string media_url;
+    bytes media_key;
+    string mime_type;
+};
+
+[Enum]
+interface ProfileAvatar {
+    /// Download this and replace the avatar.
+    Set(AvatarRef avatar);
+    /// The sender has no avatar now: clear it.
+    Removed();
+    /// Not changed, or the sender could not upload it: keep what is held.
+    Unchanged();
+};
+
+/// What a receiver does with the avatar it holds once a profile applies.
+[Enum]
+interface AvatarAction {
+    Download(AvatarRef avatar);
+    Clear();
+    Keep();
+};
+
+/// Content type 29: a person's name and avatar for one contact, at a version.
+dictionary SharedProfile {
+    string display_name;
+    /// When the sender last changed its name or avatar, Unix ms. Not the send time.
+    u64 edited_at_ms;
+    ProfileAvatar avatar;
+};
+
+enum OwnAddressVerdict {
+    /// Nothing stored.
+    "Absent",
+    /// The server's key begins with it: hand it out.
+    "Confirmed",
+    /// Another account's: delete it.
+    "Foreign",
+    /// No key to compare with: keep it, do not hand it out.
+    "Unconfirmed",
+};
+
+enum AddressSource {
+    /// A signed invite, checked by the server against the recovery key.
+    "Invite",
+    /// A contact card over the session.
+    "Card",
+};
+
+enum AddressPin {
+    "Pinned",
+    "Unchanged",
+    /// A different one from a card: the held one stays.
+    "ConflictKept",
+    /// A different one from an invite: it replaces the held one.
+    "ConflictReplaced",
 };
 
 /// What a tap sends.
