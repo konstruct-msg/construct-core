@@ -5431,11 +5431,22 @@ mod pqxdh_v2_tests {
             "a key that does not derive to the device is refused"
         );
 
+        let held_otpks = bob.kyber_one_time_prekey_count();
         let o0 = bob.open_first_flight(&s0).unwrap();
         assert_eq!(o0.certificate, b"certificate");
         assert_eq!(o0.wire_payload, m0);
+        assert_eq!(
+            bob.kyber_one_time_prekey_count(),
+            held_otpks,
+            "opening the box does not burn the prekey"
+        );
         let actions = receive(&mut bob, &alice, &alice_id, &server, "m0", o0.wire_payload);
         assert!(!reports_unreadable(&actions), "{actions:?}");
+        assert_eq!(
+            bob.kyber_one_time_prekey_count() + 1,
+            held_otpks,
+            "accepting the first message burns the named prekey"
+        );
 
         let o1 = bob
             .open_first_flight(&s1)
