@@ -259,6 +259,18 @@ impl SessionLifecycleManager {
         self.client.export_x3dh_registration_bundle()
     }
 
+    pub(super) fn signing_secret_key_bytes(&self) -> crate::utils::error::Result<Vec<u8>> {
+        self.client.signing_secret_key_bytes()
+    }
+
+    pub(super) fn identity_secret_key_bytes(&self) -> crate::utils::error::Result<Vec<u8>> {
+        self.client.identity_secret_key_bytes()
+    }
+
+    pub(super) fn mls_signer(&self) -> crate::utils::error::Result<(Vec<u8>, Vec<u8>)> {
+        self.client.mls_signer()
+    }
+
     pub(super) fn sign_with_device_key(
         &self,
         message: &[u8],

@@ -656,7 +656,29 @@ fn the_own_recovery_bundle_opens_to_this_devices_keys() {
 
 #[test]
 fn an_mls_store_from_the_core_survives_export_and_import() {
+    use zeroize::Zeroizing;
+
     let (core, _) = named_core();
+    let keys: crate::cfe::CfePrivateKeysV1 = crate::cfe::decode_as(
+        &Zeroizing::new(core.export_private_keys().unwrap()),
+        crate::cfe::CfeMessageType::PrivateKeys,
+    )
+    .unwrap();
+    assert!(
+        Zeroizing::new(signing_secret(&core)).as_slice() == keys.sk_priv.expose(),
+        "legacy signing export must agree with CFE"
+    );
+    assert!(
+        Zeroizing::new(identity_secret(&core)).as_slice() == keys.ik_priv.expose(),
+        "legacy identity export must agree with CFE"
+    );
+    let (private, public) = core.inner.lock().unwrap().mls_signer().unwrap();
+    assert!(
+        Zeroizing::new(private).as_slice() == keys.sk_priv.expose(),
+        "MLS must receive the device's signing secret"
+    );
+    assert_eq!(public.as_slice(), keys.vk_pub.as_ref());
+
     let store = core.new_mls_store().unwrap();
     let group = store.create_group().unwrap();
     let blob = store.export_cfe().unwrap();
