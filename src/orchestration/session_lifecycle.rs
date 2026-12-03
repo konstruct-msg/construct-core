@@ -582,33 +582,7 @@ impl SessionLifecycleManager {
         &self,
         sealed: &[u8],
     ) -> Result<crate::crypto::sealed_sender::first_flight::OpenedFirstFlight, String> {
-        use crate::crypto::sealed_sender::first_flight::{self, FirstFlightKey};
-        let handshake = first_flight::handshake_of_box(sealed).map_err(|e| e.to_string())?;
-        let km = self.client.key_manager();
-        let key = match self
-            .client
-            .envelopes()
-            .first_flight_by_handshake(&handshake.ciphertext_hash())
-        {
-            Some(key) => key.clone(),
-            None => {
-                let shared = km
-                    .decapsulate_named_kyber_prekey(
-                        handshake.kyber_prekey_id,
-                        handshake.kem_ciphertext,
-                    )?
-                    .ok_or_else(|| {
-                        format!(
-                            "FIRST_FLIGHT_KEY_UNAVAILABLE: Kyber prekey {} is not held",
-                            handshake.kyber_prekey_id
-                        )
-                    })?;
-                FirstFlightKey::from_kem_secret(shared.expose())
-            }
-        };
-        let secret = km.identity_secret_key().map_err(|e| e.to_string())?;
-        first_flight::open(&key, <_ as AsRef<[u8]>>::as_ref(secret), sealed)
-            .map_err(|e| e.to_string())
+        self.client.open_first_flight(sealed)
     }
 
     // ── Previous states ───────────────────────────────────────────────────────
