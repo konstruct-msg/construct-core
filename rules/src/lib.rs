@@ -13,6 +13,7 @@
 //! the core's one UniFFI component; a Rust client through `construct_core::rule_state`, which
 //! re-exports the rule and writes its state, so no client depends on two versions of it.
 
+pub mod access_renewal;
 pub mod call_machine;
 pub mod calls;
 pub mod device_join;

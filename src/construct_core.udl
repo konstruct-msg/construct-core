@@ -113,6 +113,19 @@ namespace construct_core {
     /// status says the path failed (CANCELLED, DEADLINE_EXCEEDED, UNAVAILABLE), failed otherwise.
     MessageAfterSendFailure after_send_failure(SendFailureKind failure);
 
+    /// Access renewal (construct-rules `access_renewal`): seconds until the held token is renewed,
+    /// five minutes before it expires, now when that is past or the expiry is unknown.
+    u64 access_renew_in_secs(i64? expires_at, i64 now);
+    /// Whether a renewal timer set for `timer_expires_at` is for the token held now.
+    boolean access_timer_is_for_held_token(i64 timer_expires_at, i64? held_expires_at);
+    /// The least time between two sign-ins on one route, and the wait after a failed one.
+    i64 access_retry_secs();
+    /// What a failed call does about its token: renew and call once more only when the server
+    /// refused the token it carried, once, and never for the sign-in itself.
+    AccessAfterCallFailure access_after_call_failure(AccessCallFailure failure);
+    /// Seconds until the next renewal after a sign-in; null when the device was erased.
+    u64? access_next_renewal_in_secs(AccessSignInOutcome outcome, i64 now);
+
     /// Calls (construct-rules `calls`; decisions/a-call-rings-every-device.md). The values of
     /// `HangupReason` (webrtc.proto) and `SignalErrorCode` (signaling_service.proto) by number; an
     /// unknown one reads as `Unspecified`.
@@ -568,6 +581,60 @@ interface CallMachine {
 enum CallGlare {
     "KeepOurs",
     "Yield",
+};
+
+/// A failed call, as a platform reports it to `access_after_call_failure`.
+dictionary AccessCallFailure {
+    /// The gRPC status answered; null when no answer came.
+    u32? status;
+    /// The call carried an access token.
+    boolean carried_token;
+    /// The call is `AuthenticateDevice`, the sign-in itself.
+    boolean is_sign_in;
+    /// The call already went once more after a sign-in.
+    boolean retried;
+};
+
+/// What a failed call does about its token.
+enum AccessAfterCallFailure {
+    /// The failure is the caller's, as it came.
+    "Return",
+    /// Renew the token (`AccessRenewal.ask`), then call once more.
+    "RenewThenRetry",
+};
+
+/// What asking for a renewal comes to.
+enum AccessRenewalAsk {
+    /// A sign-in replaced the refused token meanwhile: call again with the one held now.
+    "AlreadyReplaced",
+    /// Start the sign-in; report it with `landed`.
+    "Start",
+    /// A sign-in is running: wait for it.
+    "Join",
+    /// One was made on this route less than `access_retry_secs` ago: the failure stands.
+    "Hold",
+};
+
+/// How a device-key sign-in ended.
+[Enum]
+interface AccessSignInOutcome {
+    /// A new token, expiring at this Unix second.
+    Renewed(i64 expires_at);
+    /// The server removed this device (`refusal_erases_device`).
+    Erased();
+    /// No answer, or a refusal that does not erase: the tokens held stay.
+    Failed();
+};
+
+/// One device-key sign-in at a time, at most one a minute on a route. In memory only.
+interface AccessRenewal {
+    constructor();
+    /// A renewal is wanted. `held_is_the_refused`: the token held now is the one refused (or the
+    /// one the timer was set for). `route`: the platform's route generation.
+    AccessRenewalAsk ask(boolean held_is_the_refused, i64 now_ms, u64 route);
+    /// The sign-in `Start` began has landed, whatever its outcome.
+    void landed();
+    boolean is_running();
 };
 
 /// A failed send, as a platform reports it to `after_send_failure`.

@@ -6,8 +6,9 @@ use std::sync::Mutex;
 
 use crate::device_link_qr;
 use crate::rule_state::{
-    self, call_machine, calls, device_join, device_refusal, device_set, fanout_retry, intake,
-    mailbox_gap, names, read_sync, send_failure, stream_cursor, transport_route, veil_fronts,
+    self, access_renewal, call_machine, calls, device_join, device_refusal, device_set,
+    fanout_retry, intake, mailbox_gap, names, read_sync, send_failure, stream_cursor,
+    transport_route, veil_fronts,
 };
 use crate::uniffi_bindings::CryptoError;
 
@@ -71,6 +72,111 @@ impl MailboxGapState {
                 detail: format!("mailbox-gap notice: {e:?}"),
             }
         })
+    }
+}
+
+// ── Access renewal ────────────────────────────────────────────────────────────
+
+/// A failed call, as a platform reports it to `access_after_call_failure`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccessCallFailure {
+    pub status: Option<u32>,
+    pub carried_token: bool,
+    pub is_sign_in: bool,
+    pub retried: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessAfterCallFailure {
+    Return,
+    RenewThenRetry,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessRenewalAsk {
+    AlreadyReplaced,
+    Start,
+    Join,
+    Hold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessSignInOutcome {
+    Renewed { expires_at: i64 },
+    Erased,
+    Failed,
+}
+
+impl From<AccessSignInOutcome> for access_renewal::SignInOutcome {
+    fn from(outcome: AccessSignInOutcome) -> Self {
+        match outcome {
+            AccessSignInOutcome::Renewed { expires_at } => Self::Renewed { expires_at },
+            AccessSignInOutcome::Erased => Self::Erased,
+            AccessSignInOutcome::Failed => Self::Failed,
+        }
+    }
+}
+
+pub fn access_renew_in_secs(expires_at: Option<i64>, now: i64) -> u64 {
+    access_renewal::renew_in_secs(expires_at, now)
+}
+
+pub fn access_timer_is_for_held_token(timer_expires_at: i64, held_expires_at: Option<i64>) -> bool {
+    access_renewal::timer_is_for_held_token(timer_expires_at, held_expires_at)
+}
+
+pub fn access_retry_secs() -> i64 {
+    access_renewal::RETRY_SECS
+}
+
+pub fn access_after_call_failure(failure: AccessCallFailure) -> AccessAfterCallFailure {
+    let failure = access_renewal::CallFailure {
+        status: failure.status,
+        carried_token: failure.carried_token,
+        is_sign_in: failure.is_sign_in,
+        retried: failure.retried,
+    };
+    match access_renewal::after_call_failure(failure) {
+        access_renewal::AfterCallFailure::Return => AccessAfterCallFailure::Return,
+        access_renewal::AfterCallFailure::RenewThenRetry => AccessAfterCallFailure::RenewThenRetry,
+    }
+}
+
+pub fn access_next_renewal_in_secs(outcome: AccessSignInOutcome, now: i64) -> Option<u64> {
+    access_renewal::next_renewal_in_secs(outcome.into(), now)
+}
+
+/// One device-key sign-in at a time, at most one a minute on a route
+/// (`construct_rules::access_renewal`). In memory only.
+#[derive(Default)]
+pub struct AccessRenewal {
+    renewal: Mutex<access_renewal::Renewal>,
+}
+
+impl AccessRenewal {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn renewal(&self) -> std::sync::MutexGuard<'_, access_renewal::Renewal> {
+        self.renewal.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn ask(&self, held_is_the_refused: bool, now_ms: i64, route: u64) -> AccessRenewalAsk {
+        match self.renewal().ask(held_is_the_refused, now_ms, route) {
+            access_renewal::Ask::AlreadyReplaced => AccessRenewalAsk::AlreadyReplaced,
+            access_renewal::Ask::Start => AccessRenewalAsk::Start,
+            access_renewal::Ask::Join => AccessRenewalAsk::Join,
+            access_renewal::Ask::Hold => AccessRenewalAsk::Hold,
+        }
+    }
+
+    pub fn landed(&self) {
+        self.renewal().landed();
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.renewal().is_running()
     }
 }
 
@@ -2064,6 +2170,67 @@ pub fn judge_front_pin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The access-renewal exports carry every field and arm through. Mutations that redden it:
+    /// swap two arms of a conversion; drop a field of the failure; route `landed` nowhere.
+    #[test]
+    fn access_renewal_crosses_the_bridge() {
+        let refused = AccessCallFailure {
+            status: Some(16),
+            carried_token: true,
+            is_sign_in: false,
+            retried: false,
+        };
+        assert_eq!(
+            access_after_call_failure(refused),
+            AccessAfterCallFailure::RenewThenRetry
+        );
+        for failure in [
+            AccessCallFailure {
+                status: Some(14),
+                ..refused
+            },
+            AccessCallFailure {
+                carried_token: false,
+                ..refused
+            },
+            AccessCallFailure {
+                is_sign_in: true,
+                ..refused
+            },
+            AccessCallFailure {
+                retried: true,
+                ..refused
+            },
+        ] {
+            assert_eq!(
+                access_after_call_failure(failure),
+                AccessAfterCallFailure::Return
+            );
+        }
+
+        let renewal = AccessRenewal::new();
+        assert_eq!(renewal.ask(false, 0, 1), AccessRenewalAsk::AlreadyReplaced);
+        assert_eq!(renewal.ask(true, 0, 1), AccessRenewalAsk::Start);
+        assert!(renewal.is_running());
+        assert_eq!(renewal.ask(true, 1, 1), AccessRenewalAsk::Join);
+        renewal.landed();
+        assert!(!renewal.is_running());
+        assert_eq!(renewal.ask(true, 2, 1), AccessRenewalAsk::Hold);
+
+        assert_eq!(access_renew_in_secs(Some(1_000), 0), 700);
+        assert_eq!(access_renew_in_secs(None, 0), 0);
+        assert!(access_timer_is_for_held_token(5, Some(5)));
+        assert!(!access_timer_is_for_held_token(5, Some(6)));
+        assert_eq!(access_retry_secs(), 60);
+        let next = |o| access_next_renewal_in_secs(o, 0);
+        assert_eq!(
+            next(AccessSignInOutcome::Renewed { expires_at: 1_000 }),
+            Some(700)
+        );
+        assert_eq!(next(AccessSignInOutcome::Failed), Some(60));
+        assert_eq!(next(AccessSignInOutcome::Erased), None);
+    }
 
     /// The link exports carry every field through. Mutations that redden it: swap two fields or
     /// two arms of a conversion; accept a short key.
