@@ -325,6 +325,17 @@ where
         self.key_manager.set_hybrid_signature_private(priv_bytes)
     }
 
+    pub(crate) fn kem_identity_public(&self) -> crate::utils::error::Result<Vec<u8>> {
+        self.key_manager.kem_identity_public()
+    }
+
+    pub(crate) fn kem_identity_decapsulate(
+        &self,
+        ciphertext: &[u8],
+    ) -> crate::utils::error::Result<crate::crypto::SecretBytes> {
+        self.key_manager.kem_identity_decapsulate(ciphertext)
+    }
+
     pub(crate) fn kyber_prekey_decapsulate(
         &self,
         key_id: u32,
