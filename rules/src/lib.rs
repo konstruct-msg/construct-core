@@ -14,6 +14,7 @@
 //! re-exports the rule and writes its state, so no client depends on two versions of it.
 
 pub mod access_renewal;
+pub mod account_address;
 pub mod call_machine;
 pub mod calls;
 pub mod device_join;

@@ -47,17 +47,20 @@ pub static CONSTRUCT_CORE_VERSION: &str = concat!(
 // Core modules (platform-independent)
 pub mod cfe;
 pub mod config;
+pub mod contact_card;
 pub mod crypto;
 pub mod device_id;
 pub mod device_link_qr;
 pub mod error;
 pub mod history;
 pub mod intake;
+pub mod invite;
 pub mod knst;
 mod limits;
 pub mod media;
 pub mod orchestration;
 pub mod pow;
+pub mod profile_share;
 mod protobuf_wire;
 pub mod rule_state;
 pub mod session_token;
@@ -101,6 +104,12 @@ pub use local_store_bindings::*;
 mod rules_bindings;
 #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
 pub use rules_bindings::*;
+
+// Invites, contact cards, shared profiles and account addresses in the same component (0.88).
+#[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
+mod contact_bindings;
+#[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
+pub use contact_bindings::*;
 
 // Include UniFFI generated scaffolding when a binding feature is enabled.
 // Without `android` in this list, the Android cdylib contains none of the

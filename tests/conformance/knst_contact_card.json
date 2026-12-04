@@ -1,0 +1,45 @@
+{
+  "_doc": "CONTENT_TYPE_CONTACT_CARD (27) payloads. 32 bytes exactly = a bare intake key from a build before the card; anything else is a ContactCard proto. A field of the wrong length is ignored, not an error. intake_generation absent = 0, a key from before generations; a holder replaces its key only with a higher generation (construct-core intake_offer). Checked by check_contact_card.py. Decisions: construct-docs decisions/contact-card-carries-the-address-back.md, decisions/intake-key-is-the-accounts-not-the-devices.md.",
+  "cases": [
+    {
+      "name": "key_and_address",
+      "payload": "0a20101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f1220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "reads_as": "card",
+      "intake_key": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+      "account_address": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "intake_generation": 0
+    },
+    {
+      "name": "key_address_generation",
+      "payload": "0a20101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f1220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf18ac02",
+      "reads_as": "card",
+      "intake_key": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+      "account_address": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "intake_generation": 300
+    },
+    {
+      "name": "address_only",
+      "payload": "1220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "reads_as": "card",
+      "intake_key": null,
+      "account_address": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "intake_generation": 0
+    },
+    {
+      "name": "key_only",
+      "payload": "0a20101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+      "reads_as": "card",
+      "intake_key": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+      "account_address": null,
+      "intake_generation": 0
+    },
+    {
+      "name": "legacy_bare_key",
+      "payload": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+      "reads_as": "legacy_intake_key",
+      "intake_key": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+      "account_address": null,
+      "intake_generation": 0
+    }
+  ]
+}
