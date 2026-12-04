@@ -2745,6 +2745,26 @@ namespace construct_core {
         bytes server_encryption_key
     );
 
+    /// Privacy Pass issuance and payment (construct-rules `privacy_pass`; todo 378 B2). What a
+    /// failed `IssueTokens` was, from its gRPC status (null: no answer) and message.
+    PrivacyPassOutcome privacy_pass_outcome_of_status(u32? status, string message);
+    /// The label of the server's refusal of an envelope's payment (`privacy_pass:<label>` under
+    /// FAILED_PRECONDITION), or null for any other failure. Answered by paying, once.
+    string? privacy_pass_refusal_label(u32? status, string message);
+    /// What a sealed envelope pays with: a refusal always pays; then the recipient's credential;
+    /// then a unit another envelope of the message already paid; else a token.
+    PrivacyPassPayment privacy_pass_payment(boolean has_credential, boolean unit_paid, boolean after_refusal);
+    /// Whether a unit paid at `paid_at_ms` still covers an envelope sent at `now_ms` (90 minutes).
+    boolean privacy_pass_unit_covers(i64 paid_at_ms, i64 now_ms);
+    /// Whether a cold fill goes on after a batch took the wallet from `before` to `after`.
+    boolean privacy_pass_cold_fill_continues(u32 before, u32 after);
+    /// Points to ask for, holding `balance`: a batch, or the room below the bank; never zero.
+    u32 privacy_pass_batch_size(u32 balance);
+    /// How long a send with an empty wallet waits for a batch on its way.
+    i64 privacy_pass_token_wait_ms();
+    /// The depth the wallet is filled toward.
+    u32 privacy_pass_bank();
+
     // ── ConstructSEALED (sealed sender, stealth-sealed-sender-v2 Phase 5) ────
 
     /// Seal serialized SenderCertificate bytes to the recipient's X25519
@@ -3625,4 +3645,116 @@ namespace construct_core {
     bytes history_export_reaction(LocalReaction reaction);
     bytes history_export_peer_device(LocalPeerDevice device);
     bytes history_export_call(LocalCall call);
+};
+
+// ── Privacy Pass wallet and issuance (todo 378 B2) ───────────────────────────
+
+/// A batch `TokenWallet.deposit_batch` does not finalize; the rule reads it as `Rejected`.
+[Error]
+interface TokenBatchError {
+    Refused(string reason);
+};
+
+/// A token spent: the nonce as it is, the token sealed to the server's key.
+dictionary SpentToken {
+    bytes nonce;
+    bytes sealed_token;
+};
+
+/// The blinded half of one `IssueTokens` call. Single use: `deposit_batch` takes it.
+interface TokenBatch {
+    /// `count` fresh nonces, blinded; at least 1, at most 20.
+    constructor(u32 count);
+    /// The points `IssueTokensRequest.blinded_points` carries.
+    sequence<bytes> blinded_points();
+};
+
+/// The Privacy Pass tokens held. The token never leaves the core: a client sends the blinded
+/// points, and a spend hands out the nonce and the token sealed to the server.
+interface TokenWallet {
+    constructor();
+    /// The wallet kept as `to_bytes` (CFE `PrivacyPassWallet`); empty when the bytes are not one.
+    [Name=from_bytes]
+    constructor(bytes kept);
+    [Throws=CryptoError]
+    bytes to_bytes();
+    u32 balance();
+    /// An earlier build's tokens, 64 bytes each, nonce then token. Read until 2027-03-01.
+    u32 import_earlier(bytes packed);
+    /// Drop every token: the account is gone from this device.
+    void forget();
+    /// Finalize `batch` from `IssueTokensResponse` — checked against the issuer key pinned in the
+    /// core — and keep the tokens. Returns how many were finalized.
+    [Throws=TokenBatchError]
+    u32 deposit_batch(TokenBatch batch, sequence<bytes> evaluated, bytes server_pubkey, bytes dleq_proof, u32 key_version);
+    /// The oldest token sealed to `server_token_key`; null when empty. A failed seal keeps the
+    /// token and throws: an unsealed token is never handed out.
+    [Throws=CryptoError]
+    SpentToken? spend(bytes server_token_key);
+};
+
+/// How an issuance ended.
+[Enum]
+interface PrivacyPassOutcome {
+    Issued(u32 count);
+    /// The hourly cap: the next UTC hour.
+    RateLimited();
+    /// Issuance not configured on the server.
+    Disabled();
+    Unauthenticated();
+    /// The batch did not verify, or cannot be finalized (`TokenBatchError`).
+    Rejected();
+    Transport();
+};
+
+/// What a client may do about the wallet right now.
+enum PrivacyPassGate {
+    /// Start a batch of `privacy_pass_batch_size`.
+    "Start",
+    /// One is on its way: a send that needs a token waits for it, up to `privacy_pass_token_wait_ms`.
+    "WaitForInFlight",
+    /// The issuer refused: asking cannot succeed, waiting only adds delay.
+    "BlockedByBackoff",
+    /// Low, not empty, and pacing successful batches.
+    "BlockedByPacing",
+    /// The wallet holds the bank or more.
+    "Banked",
+};
+
+/// What an app trigger does about the wallet.
+[Enum]
+interface PrivacyPassBootstrap {
+    Skip();
+    /// Fill now, up to `batches`, each after `TokenIssuance.cold_batch`; stop when
+    /// `privacy_pass_cold_fill_continues` says so.
+    ColdStart(u32 batches);
+    /// One batch at the usual pace (`TokenIssuance.claim`).
+    Bank();
+};
+
+/// What a sealed envelope pays with.
+enum PrivacyPassPayment {
+    /// The recipient's intake credential: no token.
+    "Credential",
+    /// A token, with the message's spend id; without one it goes without.
+    "Token",
+    /// Another envelope of the message to that account paid: the spend id alone.
+    "Covered",
+};
+
+/// The issuer as this device last heard from it (construct-rules `privacy_pass::Issuance`). In
+/// memory only.
+interface TokenIssuance {
+    constructor();
+    PrivacyPassGate gate(u32 balance, i64 now_ms);
+    /// `gate`, and on `Start` the batch is marked started in the same step.
+    PrivacyPassGate claim(u32 balance, i64 now_ms);
+    PrivacyPassBootstrap bootstrap(u32 balance, i64 now_ms);
+    /// A batch of a cold fill starts: our pacing is skipped, the batch is on its way.
+    void cold_batch();
+    /// The batch that `claim` or `cold_batch` started ended so.
+    void ended(PrivacyPassOutcome outcome, i64 now_ms);
+    /// The server refused an envelope's payment: pacing and back-off are stale.
+    void force();
+    boolean is_in_flight();
 };

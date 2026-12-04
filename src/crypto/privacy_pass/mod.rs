@@ -31,6 +31,8 @@ use sha2::{Digest, Sha512};
 
 use crate::error::CryptoError;
 
+pub mod wallet;
+
 const HKDF_INFO: &[u8] = b"ConstructPP-v1";
 const TOKEN_SEAL_INFO: &[u8] = b"construct-token-seal-v1";
 

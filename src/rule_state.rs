@@ -11,8 +11,8 @@
 
 pub use construct_rules::{
     access_renewal, account_address, call_machine, calls, device_join, device_refusal, device_set,
-    fanout_retry, intake, mailbox_gap, names, reactions, read_sync, send_failure, stream_cursor,
-    transport_route, veil_fronts,
+    fanout_retry, intake, mailbox_gap, names, privacy_pass, reactions, read_sync, send_failure,
+    stream_cursor, transport_route, veil_fronts,
 };
 
 use crate::cfe::{self, CfeError, CfeMessageType};
