@@ -10,9 +10,9 @@
 //! nobody can show; refusing to start over it would only keep the person from seeing the next one.
 
 pub use construct_rules::{
-    access_renewal, account_address, call_machine, calls, device_join, device_refusal, device_set,
-    fanout_retry, intake, mailbox_gap, names, privacy_pass, reactions, read_sync, send_failure,
-    stream_cursor, transport_route, veil_fronts,
+    access_renewal, account_address, block_sync, call_machine, calls, device_join, device_refusal,
+    device_set, fanout_retry, intake, mailbox_gap, names, privacy_pass, reactions, read_sync,
+    send_failure, stream_cursor, transport_route, veil_fronts,
 };
 
 use crate::cfe::{self, CfeError, CfeMessageType};
@@ -73,6 +73,21 @@ pub fn decode_intake_published(kept: &[u8]) -> Option<intake::Published> {
         .ok()
 }
 
+/// The block wishes as bytes to keep (CFE `ClientBlockWishes`, the type construct-client kept them
+/// under before the rule was the core's).
+pub fn encode_block_wishes(wishes: &block_sync::Wishes) -> Result<Vec<u8>, CfeError> {
+    cfe::encode(CfeMessageType::ClientBlockWishes, wishes)
+}
+
+/// The block wishes that were kept, or none when the bytes are not that list. A wish lost so is a
+/// row the server may still hold: the read-back after the next pass shows it.
+pub fn decode_block_wishes(kept: &[u8]) -> block_sync::Wishes {
+    cfe::decode_as(kept, CfeMessageType::ClientBlockWishes).unwrap_or_else(|e| {
+        tracing::warn!(target: "rules", "kept block wishes do not read, starting empty: {e}");
+        block_sync::Wishes::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +119,29 @@ mod tests {
             cfe::decode(&kept).unwrap().msg_type,
             CfeMessageType::MailboxGapNotice
         );
+    }
+
+    /// What construct-client kept before the rule was the core's — a `HashMap<String, Intent>`
+    /// under `ClientBlockWishes` — reads as the rule's wishes, and the rule's read back the same.
+    /// Mutations that redden it: another type; the wishes wrapped in a struct.
+    #[test]
+    fn the_block_wishes_construct_client_kept_read_as_they_are() {
+        let mut earlier = std::collections::HashMap::new();
+        earlier.insert(
+            "bob".to_owned(),
+            block_sync::Intent {
+                blocked: false,
+                reason: None,
+            },
+        );
+        let kept = cfe::encode(CfeMessageType::ClientBlockWishes, &earlier).unwrap();
+        let wishes = decode_block_wishes(&kept);
+        assert_eq!(wishes.get("bob").map(|i| i.blocked), Some(false));
+        assert_eq!(wishes.len(), 1);
+
+        let again = encode_block_wishes(&wishes).unwrap();
+        assert_eq!(decode_block_wishes(&again), wishes);
+        assert!(decode_block_wishes(&encode_mailbox_gap(&Notice::default()).unwrap()).is_empty());
     }
 
     /// Each state reads back as it was kept, under its own type; anything else starts empty.
