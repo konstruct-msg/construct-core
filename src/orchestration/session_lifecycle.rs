@@ -418,6 +418,21 @@ impl SessionLifecycleManager {
         self.client.rotate_signed_prekey_for_upload()
     }
 
+    pub(super) fn generate_one_time_prekeys(
+        &mut self,
+        count: u32,
+    ) -> Result<Vec<(u32, Vec<u8>)>, String> {
+        self.client.generate_one_time_prekeys(count)
+    }
+
+    pub(super) fn one_time_prekey_count(&self) -> usize {
+        self.client.one_time_prekey_count()
+    }
+
+    pub(super) fn prune_one_time_prekeys_below(&mut self, min_keep_id: u32) -> usize {
+        self.client.prune_one_time_prekeys_below(min_keep_id)
+    }
+
     pub(super) fn export_one_time_prekeys_cfe(&self) -> Result<Vec<u8>, crate::cfe::CfeError> {
         self.client.export_one_time_prekeys_cfe()
     }

@@ -1982,21 +1982,16 @@ impl Orchestrator {
 
     /// Returns `(key_id, public_key_bytes)` pairs for the new OTPKs.
     pub fn generate_otpks(&mut self, count: u32) -> Result<Vec<(u32, Vec<u8>)>, String> {
-        self.lifecycle
-            .client
-            .generate_one_time_prekeys(count)
-            .map_err(|e| e.to_string())
+        self.lifecycle.generate_one_time_prekeys(count)
     }
 
     pub fn otpk_count(&self) -> u32 {
-        self.lifecycle.client.one_time_prekey_count() as u32
+        self.lifecycle.one_time_prekey_count() as u32
     }
 
     /// Prune OTPKs below `min_keep_id` after a replace-all upload converged the server set.
     pub fn prune_otpks_below(&mut self, min_keep_id: u32) -> u32 {
-        self.lifecycle
-            .client
-            .prune_one_time_prekeys_below(min_keep_id) as u32
+        self.lifecycle.prune_one_time_prekeys_below(min_keep_id) as u32
     }
 
     // ── Kyber prekeys (ML-KEM-1024, PQXDH v2) ─────────────────────────────────
@@ -7238,16 +7233,41 @@ mod pqxdh_v2_tests {
     fn the_prekey_counts_follow_the_keys() {
         let mut o = device("alice");
         let base = o.otpk_count();
-        let ids: Vec<u32> = o
-            .generate_otpks(4)
+        let generated = o.generate_otpks(4).unwrap();
+        assert_eq!(generated.len(), 4);
+        let snapshot = |o: &Orchestrator| {
+            let bytes = crate::crypto::SecretBytes::new(o.export_otpks_cfe().unwrap());
+            crate::cfe::decode_as::<crate::cfe::CfeOtpkBundleV1>(
+                bytes.expose(),
+                crate::cfe::CfeMessageType::OtpkBundle,
+            )
             .unwrap()
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
+        };
+        let before = snapshot(&o);
         assert_eq!(o.otpk_count(), base + 4);
-        assert_eq!(o.prune_otpks_below(ids[2]), base + 2);
+        let cutoff = generated[2].0;
+        assert_eq!(o.prune_otpks_below(cutoff), base + 2);
         assert_eq!(o.otpk_count(), 2);
-        assert_eq!(o.prune_otpks_below(ids[2]), 0);
+        assert_eq!(o.prune_otpks_below(cutoff), 0);
+        let after = snapshot(&o);
+        let mut kept: Vec<_> = after
+            .records
+            .iter()
+            .map(|r| (r.id, r.pub_key.as_ref()))
+            .collect();
+        kept.sort_by_key(|&(id, _)| id);
+        assert_eq!(
+            kept,
+            vec![
+                (cutoff, generated[2].1.as_slice()),
+                (generated[3].0, generated[3].1.as_slice())
+            ]
+        );
+        assert_eq!(
+            after.next_id, before.next_id,
+            "pruning must not rewind the ID cursor"
+        );
+        assert_eq!(o.generate_otpks(1).unwrap()[0].0, before.next_id);
 
         assert_eq!(o.prekeys_available(), 1, "the current SPK alone");
         o.rotate_spk().unwrap();
