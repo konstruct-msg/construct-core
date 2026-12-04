@@ -17,6 +17,7 @@ use crate::crypto::device_certificate::{CertError, DeviceKeys, LinkEvidence};
 use crate::crypto::keys::OtpkImport;
 use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
 use crate::crypto::messaging::double_ratchet::EncryptedRatchetMessage;
+use crate::crypto::sealed_sender::first_flight::{self, FiledFirstFlightKey, FirstFlightKey};
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::orchestration::ack_store::AckStore;
 use crate::orchestration::actions::{Action, SecureStoreSlot};
@@ -584,6 +585,31 @@ impl SessionLifecycleManager {
         first_flight::seal(&filed.key, recipient_identity, wire_payload, certificate)
             .map(Some)
             .map_err(|e| e.to_string())
+    }
+
+    pub(super) fn file_initiator_first_flight(
+        &mut self,
+        contact_id: &str,
+        filed: FiledFirstFlightKey,
+    ) {
+        self.client.file_first_flight(contact_id, || filed);
+    }
+
+    pub(super) fn file_responder_first_flight(
+        &mut self,
+        contact_id: &str,
+        kem_ciphertext: &[u8],
+        shared_secret: &[u8],
+    ) {
+        let clock = &self.clock;
+        self.client.file_first_flight(contact_id, || {
+            let handshake_at = clock.now_secs();
+            FiledFirstFlightKey {
+                ciphertext_hash: first_flight::ciphertext_hash(kem_ciphertext),
+                key: FirstFlightKey::from_kem_secret(shared_secret),
+                handshake_at,
+            }
+        });
     }
 
     pub(super) fn open_first_flight(
