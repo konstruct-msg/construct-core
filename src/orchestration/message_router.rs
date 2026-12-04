@@ -202,7 +202,7 @@ impl MessageRouter {
     ) -> RoutingDecision {
         // ── 1. ACK deduplication ──────────────────────────────────────────────
         use crate::orchestration::ack_store::AckCheckResult;
-        match lifecycle.ack_store.is_processed(&msg.message_id) {
+        match lifecycle.ack_is_processed(&msg.message_id) {
             AckCheckResult::InCache => {
                 return RoutingDecision::Duplicate {
                     message_id: msg.message_id.clone(),
@@ -378,7 +378,7 @@ impl MessageRouter {
         // ── 4. Decrypt on any state held ──────────────────────────────────────
         match lifecycle.decrypt_wire_payload(&msg.contact_id, &msg.wire_payload) {
             Ok(result) => {
-                let mut actions = lifecycle.ack_store.mark_processed(&msg.message_id);
+                let mut actions = lifecycle.ack_mark_processed(&msg.message_id);
                 actions.extend(result.actions);
                 RoutingDecision::Decrypted {
                     contact_id: msg.contact_id.clone(),
@@ -401,7 +401,7 @@ impl MessageRouter {
                 );
                 // Recorded in both ACK stores: the platform's too, or after a restart the same
                 // copy would take the DB round trip again (TODO 195).
-                let actions = lifecycle.ack_store.mark_processed(&msg.message_id);
+                let actions = lifecycle.ack_mark_processed(&msg.message_id);
                 RoutingDecision::Duplicate {
                     message_id: msg.message_id.clone(),
                     actions,

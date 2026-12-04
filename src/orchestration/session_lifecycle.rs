@@ -19,7 +19,7 @@ use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
 use crate::crypto::messaging::double_ratchet::EncryptedRatchetMessage;
 use crate::crypto::sealed_sender::first_flight::{self, FiledFirstFlightKey, FirstFlightKey};
 use crate::crypto::suites::classic::ClassicSuiteProvider;
-use crate::orchestration::ack_store::AckStore;
+use crate::orchestration::ack_store::{AckCheckResult, AckStore};
 use crate::orchestration::actions::{Action, SecureStoreSlot};
 use crate::orchestration::clock::{Clock, system_clock};
 
@@ -82,6 +82,7 @@ pub struct DecryptResult {
 
 pub struct SessionLifecycleManager {
     pub(crate) client: ClassicClient<ClassicSuiteProvider>,
+    /// Kept public for Rust compatibility. Orchestration uses lifecycle ACK operations.
     pub ack_store: AckStore,
     /// Device → the states its current one replaced, newest first. Part of the device's session
     /// record: saved and loaded with the current state (`export_session_bytes_for`).
@@ -250,6 +251,20 @@ impl SessionLifecycleManager {
     pub fn set_my_user_id(&mut self, user_id: String) {
         self.my_user_id = user_id.clone();
         self.client.set_local_user_id(user_id);
+    }
+
+    // ── ACK deduplication ──────────────────────────────────────────────────
+
+    pub(super) fn ack_is_processed(&self, message_id: &str) -> AckCheckResult {
+        self.ack_store.is_processed(message_id)
+    }
+
+    pub(super) fn ack_mark_processed(&mut self, message_id: &str) -> Vec<Action> {
+        self.ack_store.mark_processed(message_id)
+    }
+
+    pub(super) fn prune_expired_acks(&self) -> Vec<Action> {
+        self.ack_store.prune_expired()
     }
 
     // ── Local device keys ──────────────────────────────────────────────────
