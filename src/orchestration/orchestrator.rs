@@ -902,18 +902,8 @@ impl Orchestrator {
             ratchet.set_prekey_header(header);
         }
         // The key every first flight of this session is sealed with, until the peer answers.
-        if let Some(filed) = first_flight
-            && let Some(session_id) = lifecycle
-                .client
-                .get_session(contact_id)
-                .map(|s| s.session_id().to_string())
-        {
-            lifecycle.client.envelopes_mut().set_first_flight(
-                &session_id,
-                filed.ciphertext_hash,
-                filed.key,
-                filed.handshake_at,
-            );
+        if let Some(filed) = first_flight {
+            lifecycle.file_initiator_first_flight(contact_id, filed);
         }
         lifecycle.note_spk_epoch(contact_id, spk_epoch);
         open_without_one_time_prekey.remove(contact_id);
@@ -1472,20 +1462,7 @@ impl Orchestrator {
             Self::after_responder_init(lifecycle, kyber_prekeys_dirty, contact_id, kyber_prekey_id);
             // The later first flights of this handshake name a one-time prekey just burned: they
             // open with this, until the initiator proves itself.
-            if let Some(session_id) = lifecycle
-                .client
-                .get_session(contact_id)
-                .map(|s| s.session_id().to_string())
-            {
-                use crate::crypto::sealed_sender::first_flight::{FirstFlightKey, ciphertext_hash};
-                let now = lifecycle.now_secs();
-                lifecycle.client.envelopes_mut().set_first_flight(
-                    &session_id,
-                    ciphertext_hash(kem_ciphertext),
-                    FirstFlightKey::from_kem_secret(shared.expose()),
-                    now,
-                );
-            }
+            lifecycle.file_responder_first_flight(contact_id, kem_ciphertext, shared.expose());
         }
         Ok(plaintext)
     }
@@ -5362,7 +5339,11 @@ mod pqxdh_v2_tests {
     #[test]
     fn first_flights_are_sealed_whole_and_the_later_ones_open_after_the_prekey_burns() {
         use crate::crypto::sealed_sender::first_flight::{ciphertext_hash, handshake_of_wire};
-        let ((mut alice, alice_id), (mut bob, bob_id)) = named_pair();
+        use crate::orchestration::clock::MockClock;
+
+        let (mut alice, alice_id) = named_device();
+        let bob_clock = Arc::new(MockClock::new(u64::try_from(now_secs()).unwrap() * 1_000));
+        let (mut bob, bob_id) = clocked_device(bob_clock.clone());
         let server = trusting_server(&mut bob);
         let (x3dh, kyber) = bundle_of(&mut bob, true);
         let bob_identity = x3dh.identity_public.clone();
@@ -5405,8 +5386,25 @@ mod pqxdh_v2_tests {
             held_otpks,
             "opening the box does not burn the prekey"
         );
+        bob_clock.advance_ms(2_000);
         let actions = receive(&mut bob, &alice, &alice_id, &server, "m0", o0.wire_payload);
         assert!(!reports_unreadable(&actions), "{actions:?}");
+        let responder_session = bob.lifecycle.active_session_id(&alice_id).unwrap();
+        let filed = bob
+            .lifecycle
+            .client
+            .envelopes()
+            .first_flight_of_session(&responder_session)
+            .unwrap();
+        assert_eq!(
+            filed.handshake_at,
+            bob_clock.now_secs(),
+            "the responder files the key at session acceptance, not at box open"
+        );
+        assert_eq!(
+            filed.ciphertext_hash,
+            handshake_of_wire(&m0).unwrap().ciphertext_hash()
+        );
         assert_eq!(
             bob.kyber_one_time_prekey_count() + 1,
             held_otpks,

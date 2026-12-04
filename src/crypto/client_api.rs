@@ -1077,6 +1077,24 @@ where
             .map(|s| s.session_id().to_string())
     }
 
+    /// File the handshake key on the current session, if one is held.
+    pub(crate) fn file_first_flight(
+        &mut self,
+        contact_id: &str,
+        filed: impl FnOnce() -> crate::crypto::sealed_sender::first_flight::FiledFirstFlightKey,
+    ) {
+        let Some(session) = self.sessions.get(contact_id) else {
+            return;
+        };
+        let filed = filed();
+        self.envelopes.set_first_flight(
+            session.session_id(),
+            filed.ciphertext_hash,
+            filed.key,
+            filed.handshake_at,
+        );
+    }
+
     /// Open a first-flight box with the filed handshake key or its exact Kyber prekey.
     pub(crate) fn open_first_flight(
         &self,
