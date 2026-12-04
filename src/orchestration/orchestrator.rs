@@ -677,11 +677,11 @@ impl Orchestrator {
     }
 
     pub fn ack_is_processed(&self, message_id: &str) -> crate::orchestration::AckCheckResult {
-        self.lifecycle.ack_store.is_processed(message_id)
+        self.lifecycle.ack_is_processed(message_id)
     }
 
     pub fn ack_mark_processed(&mut self, message_id: &str) -> Vec<crate::orchestration::Action> {
-        self.lifecycle.ack_store.mark_processed(message_id)
+        self.lifecycle.ack_mark_processed(message_id)
     }
 
     /// Export the full orchestrator coordination state as a CFE binary blob.
@@ -1188,7 +1188,7 @@ impl Orchestrator {
                 hint,
             ));
             // Given up is answered: a redelivery is a duplicate, not a second open or error.
-            actions.extend(self.lifecycle.ack_store.mark_processed(&message.message_id));
+            actions.extend(self.lifecycle.ack_mark_processed(&message.message_id));
         }
         let dropped = given_up
             .into_iter()
@@ -1218,7 +1218,7 @@ impl Orchestrator {
 
         // The opener is a message like any other from here on: recorded as processed, and
         // answered with what a live decrypt of it would be answered with.
-        let processed = self.lifecycle.ack_store.mark_processed(&opener.message_id);
+        let processed = self.lifecycle.ack_mark_processed(&opener.message_id);
         actions.extend(self.decide_actions(
             RoutingDecision::Decrypted {
                 contact_id: device.to_string(),
@@ -2641,7 +2641,7 @@ impl Orchestrator {
     fn handle_timer_fired(&mut self, timer_id: String) -> Vec<Action> {
         match timer_id.as_str() {
             "gc_sweep" => {
-                let mut actions = self.lifecycle.ack_store.prune_expired();
+                let mut actions = self.lifecycle.prune_expired_acks();
                 self.sessions.prune_expired();
                 actions.extend(self.retire_stale_handshakes());
                 // Re-armed here: until 2026-10-20 the sweep ran once per launch or reconnect
@@ -2777,7 +2777,7 @@ impl Orchestrator {
                     DecryptionErrorHint::None,
                 ) {
                     Some(error) => {
-                        let mut actions = self.lifecycle.ack_store.mark_processed(&message_id);
+                        let mut actions = self.lifecycle.ack_mark_processed(&message_id);
                         actions.push(error);
                         actions
                     }
@@ -7132,6 +7132,14 @@ mod pqxdh_v2_tests {
             vec![("m2".to_string(), b"second".to_vec())]
         );
         assert!(saves_state(&read), "{read:?}");
+        assert!(
+            matches!(read.first(), Some(Action::PersistAck { message_id, .. }) if message_id == "m2"),
+            "the resumed read persists its ACK before the other effects: {read:?}"
+        );
+        assert!(matches!(
+            bob.ack_is_processed("m2"),
+            crate::orchestration::AckCheckResult::InCache
+        ));
         // The platform's view of the counts is the lifecycle's. Mutation: `reorder_stats`
         // returns the default.
         assert!(bob.reorder_stats().decrypted > 0);
@@ -7146,6 +7154,10 @@ mod pqxdh_v2_tests {
             )
         );
         assert!(!saves_state(&dup), "{dup:?}");
+        assert!(
+            !dup.iter().any(|a| matches!(a, Action::PersistAck { .. })),
+            "a durable duplicate must not be persisted again: {dup:?}"
+        );
     }
 
     /// Retiring saves the record, which now holds the retired state; with no current state there
