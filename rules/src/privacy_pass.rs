@@ -372,6 +372,14 @@ mod tests {
         issuance.ended(Outcome::Issued(20), NOW + 120_000);
         assert!(!issuance.is_in_flight());
         assert_eq!(issuance.gate(25, NOW + 120_001), Gate::BlockedByPacing);
+
+        // A batch that lands inside a back-off (one started before the refusal was heard, or a
+        // cold fill) clears it.
+        issuance.started();
+        issuance.ended(Outcome::Disabled, NOW);
+        issuance.started();
+        issuance.ended(Outcome::Issued(20), NOW + 1);
+        assert_eq!(issuance.gate(25, NOW + 2), Gate::BlockedByPacing);
     }
 
     /// Mutations that redden it: force keeps either deadline.
@@ -475,6 +483,11 @@ mod tests {
         assert!(unit_covers(NOW, NOW + UNIT_COVERS_MS - 1));
         assert!(!unit_covers(NOW, NOW + UNIT_COVERS_MS));
         assert!(!unit_covers(NOW, NOW + 2 * HOUR_MS));
+        assert!(unit_covers(NOW, NOW + 89 * 60_000));
+        assert!(
+            !unit_covers(NOW, NOW + 90 * 60_000),
+            "half an hour inside the server's 2 h"
+        );
         assert!(!unit_covers(NOW + 1, NOW));
     }
 }

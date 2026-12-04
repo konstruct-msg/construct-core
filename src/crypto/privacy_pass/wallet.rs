@@ -311,7 +311,10 @@ mod tests {
         answer.evaluated.push(answer.evaluated[0].clone());
         assert!(finish(&batch, &answer, &[]).is_err(), "more than asked");
         answer.evaluated.clear();
-        assert!(finish(&batch, &answer, &[]).is_err(), "nothing");
+        assert!(
+            matches!(finish(&batch, &answer, &[]), Err(BatchRefused(r)) if r == "issued 0 of 2"),
+            "nothing"
+        );
         answer.evaluated = vec![vec![0xFF; 32], vec![1; 31]];
         assert!(finish(&batch, &answer, &[]).is_err(), "no point finalizes");
     }
@@ -372,7 +375,7 @@ mod tests {
             ..clone(&good)
         };
         assert!(
-            finish(&batch, &no_proof, &pins).is_err(),
+            matches!(finish(&batch, &no_proof, &pins), Err(BatchRefused(r)) if r.contains("no DLEQ proof")),
             "pinned, no proof"
         );
         let mut tampered = clone(&good);
