@@ -31,6 +31,8 @@ pub enum CfeMessageType {
     ReadSyncState = 0x62,
     /// What the last intake publish covered (`construct_rules::intake::Published`).
     IntakePublished = 0x63,
+    /// The Privacy Pass wallet: finalized tokens, oldest first (`privacy_pass::wallet::Wallet`).
+    PrivacyPassWallet = 0x64,
 
     // One client's own state, 0x68–0x6F: what a single client keeps and no other reads. Listed
     // here so every persisted format has one registry (rule 6, `rules-from-the-first-year`).
@@ -63,6 +65,7 @@ impl CfeMessageType {
             0x61 => Self::FanoutRetryQueue,
             0x62 => Self::ReadSyncState,
             0x63 => Self::IntakePublished,
+            0x64 => Self::PrivacyPassWallet,
             0x68 => Self::ClientAuthSession,
             0x69 => Self::ClientBlockWishes,
             0x6A => Self::ClientStickerState,
@@ -687,7 +690,7 @@ mod tests {
     /// writes it. Mutation: drop a type's arm, or map a byte to another type.
     #[test]
     fn every_type_byte_reads_back_as_its_type() {
-        let registry: [(u8, CfeMessageType); 17] = [
+        let registry: [(u8, CfeMessageType); 18] = [
             (0x01, PrivateKeys),
             (0x02, SessionState),
             (0x03, OtpkBundle),
@@ -699,6 +702,7 @@ mod tests {
             (0x61, FanoutRetryQueue),
             (0x62, ReadSyncState),
             (0x63, IntakePublished),
+            (0x64, PrivacyPassWallet),
             (0x68, ClientAuthSession),
             (0x69, ClientBlockWishes),
             (0x6A, ClientStickerState),

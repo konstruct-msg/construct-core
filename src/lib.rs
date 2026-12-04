@@ -111,6 +111,12 @@ mod contact_bindings;
 #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
 pub use contact_bindings::*;
 
+// Privacy Pass: the wallet and its issuance rule (todo 378 B2).
+#[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
+mod privacy_pass_bindings;
+#[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
+pub use privacy_pass_bindings::*;
+
 // Include UniFFI generated scaffolding when a binding feature is enabled.
 // Without `android` in this list, the Android cdylib contains none of the
 // uniffi_construct_core_* symbols and linker GC strips ~everything as
