@@ -2108,11 +2108,6 @@ impl Orchestrator {
             .map_err(|e| e.to_string())
     }
 
-    /// Returns `(ephemeral_public_key, message_number, content_b64, one_time_prekey_id)`.
-    /// Returns `(ephemeral_public_key, message_number, sealed_box, one_time_prekey_id, suite_id,
-    /// pq_message_epoch, pq_ratchet_field)`. The last three carry the DR message's negotiated
-    /// suite + PQ-ratchet section so the responder can reconstruct the exact AEAD associated data
-    /// (task #12); they are `(1/2, 0, None)`-equivalent for non-PQ_RATCHET suites.
     /// Encrypt for `contact_id`: the ratchet message, its sealed box, and the handshake header it
     /// must carry (the initiator's first flight, until the peer answers).
     pub fn encrypt_message_for(
@@ -2120,19 +2115,12 @@ impl Orchestrator {
         contact_id: &str,
         plaintext: &[u8],
     ) -> Result<OutgoingEncrypted, String> {
-        let message = self
+        let (message, header) = self
             .lifecycle
-            .client
-            .encrypt_message(contact_id, plaintext)
-            .map_err(|e| e.to_string())?;
+            .encrypt_with_prekey_header(contact_id, plaintext)?;
         let mut sealed_box = Vec::with_capacity(message.nonce.len() + message.ciphertext.len());
         sealed_box.extend_from_slice(&message.nonce);
         sealed_box.extend_from_slice(&message.ciphertext);
-        let header = self
-            .lifecycle
-            .client
-            .get_session(contact_id)
-            .and_then(|s| s.messaging_session().prekey_header().cloned());
         Ok(OutgoingEncrypted {
             message,
             sealed_box,
@@ -4013,10 +4001,18 @@ mod pqxdh_v2_tests {
     fn the_first_flight_repeats_the_header_until_the_peer_answers() {
         let (mut alice, mut bob) = (device("alice"), device("bob"));
         open(&mut alice, &mut bob, false);
-        let _lost = alice.encrypt_bytes_for("bob", b"lost").unwrap();
+        let lost = alice.encrypt_bytes_for("bob", b"lost").unwrap();
+        let wire0 = crate::wire_payload::unpack(&lost).unwrap();
         let msg1 = alice.encrypt_bytes_for("bob", b"second").unwrap();
         let wire1 = crate::wire_payload::unpack(&msg1).unwrap();
         assert!(wire1.pqxdh_v2 && wire1.kem_ciphertext.is_some());
+        assert!(wire0.pqxdh_v2 && wire0.kem_identity.is_some());
+        assert_eq!(
+            wire1.kyber_otpk_id, wire0.kyber_otpk_id,
+            "same Kyber prekey throughout the first flight"
+        );
+        assert_eq!(wire1.kem_ciphertext, wire0.kem_ciphertext);
+        assert_eq!(wire1.kem_identity, wire0.kem_identity);
         assert!(
             wire1.kyber_otpk_id < crate::crypto::kyber_prekeys::KYBER_OTPK_ID_START,
             "no one-time key: the SPK"

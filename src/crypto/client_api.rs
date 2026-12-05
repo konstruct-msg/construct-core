@@ -54,7 +54,10 @@ use crate::crypto::device_certificate::{self, CertError, DeviceKeys, LinkEvidenc
 use crate::crypto::handshake::{KeyAgreement, X3DHProtocol};
 use crate::crypto::keys::{KeyManager, OtpkImport};
 use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
-use crate::crypto::messaging::{SecureMessaging, double_ratchet::DoubleRatchetSession};
+use crate::crypto::messaging::SecureMessaging;
+use crate::crypto::messaging::double_ratchet::{
+    DoubleRatchetSession, EncryptedRatchetMessage, PrekeyHeader,
+};
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::session_api::Session;
 use std::collections::HashMap;
@@ -1388,6 +1391,19 @@ where
 pub type ClassicClient<P> = Client<P, X3DHProtocol<P>, DoubleRatchetSession<P>>;
 
 impl ClassicClient<crate::crypto::suites::classic::ClassicSuiteProvider> {
+    /// Encrypt and read the header that the resulting ratchet state still carries.
+    pub(crate) fn encrypt_with_prekey_header(
+        &mut self,
+        contact_id: &str,
+        plaintext: &[u8],
+    ) -> Result<(EncryptedRatchetMessage, Option<PrekeyHeader>), String> {
+        let message = self.encrypt_message(contact_id, plaintext)?;
+        let header = self
+            .get_session(contact_id)
+            .and_then(|session| session.messaging_session().prekey_header().cloned());
+        Ok((message, header))
+    }
+
     /// Whether the current session still has an unanswered handshake at or past its age limit.
     pub(crate) fn has_stale_unanswered_handshake(&self, contact_id: &str, now_secs: u64) -> bool {
         use crate::limits::MAX_UNANSWERED_HANDSHAKE_AGE_SECS;

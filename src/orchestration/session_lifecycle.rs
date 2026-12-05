@@ -16,7 +16,7 @@ use crate::crypto::decryption_error::{BoxOpenError, DecryptionError};
 use crate::crypto::device_certificate::{CertError, DeviceKeys, LinkEvidence};
 use crate::crypto::keys::OtpkImport;
 use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
-use crate::crypto::messaging::double_ratchet::EncryptedRatchetMessage;
+use crate::crypto::messaging::double_ratchet::{EncryptedRatchetMessage, PrekeyHeader};
 use crate::crypto::sealed_sender::first_flight::{self, FiledFirstFlightKey, FirstFlightKey};
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::orchestration::ack_store::{AckCheckResult, AckStore};
@@ -581,6 +581,15 @@ impl SessionLifecycleManager {
         envelope: &[u8],
     ) -> Option<crate::crypto::sealed_sender::book::OpenedEnvelope> {
         self.client.envelopes().open(envelope)
+    }
+
+    pub(super) fn encrypt_with_prekey_header(
+        &mut self,
+        contact_id: &str,
+        plaintext: &[u8],
+    ) -> Result<(EncryptedRatchetMessage, Option<PrekeyHeader>), String> {
+        self.client
+            .encrypt_with_prekey_header(contact_id, plaintext)
     }
 
     pub(super) fn seal_first_flight(
