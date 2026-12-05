@@ -113,6 +113,13 @@ namespace construct_core {
     /// status says the path failed (CANCELLED, DEADLINE_EXCEEDED, UNAVAILABLE), failed otherwise.
     MessageAfterSendFailure after_send_failure(SendFailureKind failure);
 
+    /// Block sync (construct-rules `block_sync`): a wish whose send failed is kept when no answer
+    /// came or the status is the path's (1, 2, 4, 8, 10, 14, 16), dropped on the server's refusal.
+    /// A platform maps a failure it cannot name to `NoAnswer`.
+    BlockSyncDisposition block_sync_disposition(SendFailureKind failure);
+    /// The wait after failed attempt `attempt` (from 0) of a pass, or null: the pass ends.
+    i64? block_sync_backoff_ms(u32 attempt);
+
     /// Access renewal (construct-rules `access_renewal`): seconds until the held token is renewed,
     /// five minutes before it expires, now when that is past or the expiry is unknown.
     u64 access_renew_in_secs(i64? expires_at, i64 now);
@@ -190,6 +197,9 @@ namespace construct_core {
     u32 invite_qr_ttl_seconds();
     /// The life a link is minted with, and the most any invite is worth (the server's maximum).
     u32 invite_link_ttl_seconds();
+    /// What an invite stated to live `ttl` seconds is worth: `min(ttl, invite_link_ttl_seconds())`.
+    /// For a record that keeps the stated ttl, not the invite.
+    u32 invite_effective_ttl(u32 ttl);
 
     /// Content type 27 (core `contact_card`; knst_contact_card.json). Null when the payload is
     /// neither a bare 32-byte intake key nor a card.
@@ -1951,6 +1961,38 @@ interface MailboxGapState {
     MailboxGapInterval? interval();
 
     /// The notice to keep.
+    [Throws=CryptoError]
+    bytes to_bytes();
+};
+
+/// A block the person wants the server to hold, or to lift, not yet answered (construct-rules
+/// `block_sync`).
+dictionary BlockWish {
+    string account_id;
+    boolean blocked;
+    string? reason;
+};
+
+enum BlockSyncDisposition {
+    "Retry",
+    "Drop",
+};
+
+/// The block wishes waiting for the server, per account: the latest replaces one waiting.
+/// Persist `to_bytes` after every change.
+interface BlockWishes {
+    constructor();
+    /// The wishes as they were kept; bytes that are not them start empty.
+    [Name=from_bytes]
+    constructor(bytes kept);
+    void record(string account_id, boolean blocked, string? reason);
+    /// The server answered for `sent`, or refused it: it leaves unless a newer wish came in.
+    void settled(BlockWish sent);
+    sequence<BlockWish> pending();
+    boolean is_empty();
+    /// Of the server's list, the accounts to show as blocked here: not shown already
+    /// (`blocked_here`), no wish waiting, no empty id, once each.
+    sequence<string> to_adopt(sequence<string> server_blocked, sequence<string> blocked_here);
     [Throws=CryptoError]
     bytes to_bytes();
 };

@@ -87,6 +87,12 @@ pub fn invite_link_ttl_seconds() -> u32 {
     crate::invite::LINK_TTL_SECONDS
 }
 
+/// How long an invite stated to live `ttl` seconds is worth: the server clamps it. For a record
+/// that keeps the stated ttl and not the invite (iOS `InviteJournal`).
+pub fn invite_effective_ttl(ttl: u32) -> u32 {
+    crate::invite::effective_ttl(ttl)
+}
+
 // ── Contact card ─────────────────────────────────────────────────────────────────────────────────
 
 pub fn contact_card_read(payload: Vec<u8>) -> Option<ContactCard> {
@@ -249,5 +255,7 @@ mod tests {
     fn the_ttls_are_the_servers() {
         assert_eq!(invite_qr_ttl_seconds(), 300);
         assert_eq!(invite_link_ttl_seconds(), 43_200);
+        assert_eq!(invite_effective_ttl(60), 60);
+        assert_eq!(invite_effective_ttl(100_000), 43_200);
     }
 }

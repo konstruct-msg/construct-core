@@ -15,6 +15,7 @@
 
 pub mod access_renewal;
 pub mod account_address;
+pub mod block_sync;
 pub mod call_machine;
 pub mod calls;
 pub mod device_join;
