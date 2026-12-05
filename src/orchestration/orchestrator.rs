@@ -2064,9 +2064,7 @@ impl Orchestrator {
     }
 
     pub fn export_private_keys_cfe(&self) -> Result<Vec<u8>, String> {
-        let payload = self.lifecycle.client.to_private_keys_cfe()?;
-        crate::cfe::encode(crate::cfe::CfeMessageType::PrivateKeys, &payload)
-            .map_err(|e| e.to_string())
+        self.lifecycle.export_private_keys_cfe()
     }
 
     pub fn export_otpks_cfe(&self) -> Result<Vec<u8>, String> {

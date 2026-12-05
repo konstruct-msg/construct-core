@@ -433,6 +433,12 @@ impl SessionLifecycleManager {
         self.client.prune_one_time_prekeys_below(min_keep_id)
     }
 
+    pub(super) fn export_private_keys_cfe(&self) -> Result<Vec<u8>, String> {
+        let payload = self.client.to_private_keys_cfe()?;
+        crate::cfe::encode(crate::cfe::CfeMessageType::PrivateKeys, &payload)
+            .map_err(|e| e.to_string())
+    }
+
     pub(super) fn export_one_time_prekeys_cfe(&self) -> Result<Vec<u8>, crate::cfe::CfeError> {
         self.client.export_one_time_prekeys_cfe()
     }

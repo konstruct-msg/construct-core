@@ -1632,12 +1632,12 @@ fn generate_private_keys_makes_new_keys_and_bad_records_are_rejected() {
 #[test]
 fn restoring_from_the_key_record_keeps_old_spks() {
     let mut client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+    client.ensure_hybrid_signature_key().unwrap();
+    client.rotate_prekey().unwrap();
     client.rotate_prekey().unwrap();
     let record = client.to_private_keys_cfe().unwrap();
-    assert!(
-        !record.old_spks.is_empty(),
-        "the premise: a rotation leaves history"
-    );
+    assert_eq!(record.old_spks.len(), 2, "both rotations leave history");
+    assert!(record.hybrid_sig_priv.is_some());
     let blob = crate::cfe::encode(crate::cfe::CfeMessageType::PrivateKeys, &record).unwrap();
 
     let decode = |bytes: Vec<u8>| {
@@ -1649,10 +1649,10 @@ fn restoring_from_the_key_record_keeps_old_spks() {
     };
 
     let orch = create_orchestrator_core_from_keys(blob.clone(), "alice".to_string()).unwrap();
-    assert_eq!(
-        decode(orch.export_private_keys().unwrap()),
-        record,
-        "create_orchestrator_core_from_keys"
+    let exported = zeroize::Zeroizing::new(orch.export_private_keys().unwrap());
+    assert!(
+        exported.as_slice() == blob.as_slice(),
+        "the orchestrator must re-export the same CFE bytes, including archived SPKs and the hybrid key"
     );
 
     let core = create_crypto_core_from_keys(blob.clone()).unwrap();
