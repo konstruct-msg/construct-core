@@ -1391,6 +1391,11 @@ where
 pub type ClassicClient<P> = Client<P, X3DHProtocol<P>, DoubleRatchetSession<P>>;
 
 impl ClassicClient<crate::crypto::suites::classic::ClassicSuiteProvider> {
+    pub(crate) fn session_suite(&self, contact_id: &str) -> Option<crate::crypto::SuiteID> {
+        self.get_session(contact_id)
+            .map(|session| session.messaging_session().suite_id())
+    }
+
     /// Encrypt and read the header that the resulting ratchet state still carries.
     pub(crate) fn encrypt_with_prekey_header(
         &mut self,

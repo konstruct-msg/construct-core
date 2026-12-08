@@ -71,6 +71,10 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         self.cleanup_old_skipped_keys(limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS);
     }
 
+    pub(crate) fn suite_id(&self) -> SuiteID {
+        self.suite_id
+    }
+
     /// Return a read-only health snapshot of this session. Does not mutate state.
     pub fn health_snapshot(&self) -> DrHealthSnapshot {
         DrHealthSnapshot {
