@@ -1525,6 +1525,19 @@ impl ClassicClient<crate::crypto::suites::classic::ClassicSuiteProvider> {
 
         Ok(client)
     }
+
+    /// Replace the client with one built from the key record, preserving only its local ID.
+    /// A record that cannot initialize a client leaves the existing state untouched.
+    #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
+    pub(crate) fn replace_from_private_keys_cfe(
+        &mut self,
+        keys: crate::cfe::CfePrivateKeysV1,
+    ) -> Result<(), String> {
+        let mut replacement = Self::from_private_keys_cfe(keys)?;
+        replacement.local_user_id = std::mem::take(&mut self.local_user_id);
+        *self = replacement;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
