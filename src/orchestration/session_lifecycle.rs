@@ -878,6 +878,12 @@ impl SessionLifecycleManager {
         self.prune_previous(contact_id);
     }
 
+    /// Drop only the current ratchet, without archiving it. Its retired envelope pair and
+    /// all other contact state stay in place.
+    pub(super) fn remove_current(&mut self, contact_id: &str) -> bool {
+        self.client.remove_session(contact_id)
+    }
+
     /// Retire the current state because the peer could not read it: it becomes the newest
     /// previous state, held back from promotion, and the device has no current state until the
     /// next send opens one. True when there was a current state to retire.

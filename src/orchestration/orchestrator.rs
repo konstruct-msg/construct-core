@@ -1521,8 +1521,9 @@ impl Orchestrator {
         Ok((device, plaintext))
     }
 
+    /// Drop the current ratchet locally, leaving its retired envelope pair and other state.
     pub fn remove_session_by_contact(&mut self, contact_id: &str) -> bool {
-        self.lifecycle.client.remove_session(contact_id)
+        self.lifecycle.remove_current(contact_id)
     }
 
     pub fn sign_bundle_bytes(&self, data: &[u8]) -> Result<Vec<u8>, String> {
@@ -6029,6 +6030,35 @@ mod pqxdh_v2_tests {
             .unwrap();
         let m0 = alice.encrypt_bytes_for(&bob_id, b"hello").unwrap();
         assert!(alice.seal_envelope(&bob_id, &m0).is_none());
+    }
+
+    #[test]
+    fn local_removal_drops_the_ratchet_but_retires_its_envelope_pair() {
+        let ((mut alice, alice_id), (mut bob, bob_id)) = named_pair();
+        let server = trusting_server(&mut bob);
+        converged(&mut alice, &alice_id, &mut bob, &bob_id, &server);
+        let session_id = bob.lifecycle.active_session_id(&alice_id).unwrap();
+        let previous_count = bob.lifecycle.previous_state_count(&alice_id);
+        let wire = alice.encrypt_bytes_for(&bob_id, b"late").unwrap();
+        let envelope = alice.seal_envelope(&bob_id, &wire).unwrap();
+        assert!(!bob.open_envelope(&envelope).unwrap().retired);
+
+        assert!(bob.remove_session_by_contact(&alice_id));
+        assert!(bob.get_session_health(&alice_id).is_none());
+        assert_eq!(
+            bob.lifecycle.previous_state_count(&alice_id),
+            previous_count,
+            "local removal does not archive the ratchet"
+        );
+        assert!(!bob.remove_session_by_contact(&alice_id));
+
+        let opened = bob
+            .open_envelope(&envelope)
+            .expect("the pair still names its writer");
+        assert!(opened.retired, "the pair outlives the ratchet as retired");
+        assert_eq!(opened.device, alice_id);
+        assert_eq!(opened.session_id, session_id);
+        assert_eq!(opened.body, wire);
     }
 
     /// A reset is local and sends nothing, so the writer goes on writing on the state the reader
