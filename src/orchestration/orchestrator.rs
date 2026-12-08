@@ -1253,27 +1253,6 @@ impl Orchestrator {
             })
     }
 
-    /// After a responder init built on Kyber prekey `kyber_prekey_id`: label the session, and burn
-    /// the key if it was one-time. The burn marks the prekeys dirty
-    /// (`take_kyber_prekeys_to_persist`).
-    fn after_responder_init(
-        lifecycle: &mut SessionLifecycleManager,
-        kyber_prekeys_dirty: &mut bool,
-        contact_id: &str,
-        kyber_prekey_id: u32,
-    ) {
-        if lifecycle.consume_kyber_one_time_prekey(kyber_prekey_id) {
-            *kyber_prekeys_dirty = true;
-        }
-        if kyber_prekey_id != 0
-            && let Some(session) = lifecycle.client.get_session_mut(contact_id)
-        {
-            session
-                .messaging_session_mut()
-                .mark_pqxdh_v2(crate::crypto::kyber_prekey_auth::PqAuthentication::Received);
-        }
-    }
-
     /// The Kyber prekeys to persist (`export_kyber_prekeys_cfe`) if a responder init burned a
     /// one-time key since the last call; `None` otherwise.
     pub fn take_kyber_prekeys_to_persist(&mut self) -> Option<Vec<u8>> {
@@ -1396,12 +1375,12 @@ impl Orchestrator {
         )?;
         let (kem_identity, answer) =
             Self::admit_kem_identity(lifecycle, contact_id, first_message.kem_identity.as_deref())?;
-        let pq = Some(crate::crypto::handshake::PqxdhInput {
+        let pq = crate::crypto::handshake::PqxdhInput {
             shared_secret: shared.expose(),
             kyber_public: &kyber_public,
             kem_ciphertext,
             initiator_kem_identity: kem_identity,
-        });
+        };
 
         let (_session_id, plaintext) = lifecycle
             .client
@@ -1411,35 +1390,16 @@ impl Orchestrator {
                 &remote_ephemeral,
                 &encrypted_first_message,
                 first_message.one_time_prekey_id,
-                pq.as_ref(),
+                Some(&pq),
             )
             .map_err(|e| e.to_string())?;
-        {
-            let answered = lifecycle
-                .client
-                .get_session_mut(contact_id)
-                .ok_or_else(|| "responder init left no session".to_string())
-                .and_then(|session| {
-                    session.messaging_session_mut().answer_initiator_identity(
-                        answer.shared_secret.expose(),
-                        answer.ciphertext.clone(),
-                    )
-                });
-            if let Err(e) = answered {
-                lifecycle.client.remove_session(contact_id);
-                return Err(format!("KEM_IDENTITY_ANSWER_FAILED: {e}"));
-            }
-            // The first message decrypted under a root key bound to this key: only now is it
-            // worth pinning — as the initiator pins a hybrid key only after X3DH verified it.
-            lifecycle.pin_kem_identity(
-                contact_id,
-                crate::orchestration::pq_prekey_plan::kem_identity_fingerprint(kem_identity),
-            );
-            Self::after_responder_init(lifecycle, kyber_prekeys_dirty, contact_id, kyber_prekey_id);
-            // The later first flights of this handshake name a one-time prekey just burned: they
-            // open with this, until the initiator proves itself.
-            lifecycle.file_responder_first_flight(contact_id, kem_ciphertext, shared.expose());
-        }
+        lifecycle.finish_responder_open(
+            contact_id,
+            &pq,
+            &answer,
+            kyber_prekey_id,
+            kyber_prekeys_dirty,
+        )?;
         Ok(plaintext)
     }
 
@@ -3938,6 +3898,10 @@ mod pqxdh_v2_tests {
         let mut bad_message = msg0.clone();
         *bad_message.last_mut().unwrap() ^= 1;
         assert!(respond(&mut bob, &alice, "alice", &bad_message).is_err());
+        assert!(
+            bob.lifecycle.pinned_kem_identity("alice").is_none(),
+            "a failed open does not pin the initiator's KEM identity"
+        );
         assert_eq!(bob.kyber_one_time_prekey_count(), otpks_before);
         assert!(
             bob.take_kyber_prekeys_to_persist().is_none(),
@@ -3946,6 +3910,13 @@ mod pqxdh_v2_tests {
 
         let plaintext = respond(&mut bob, &alice, "alice", &msg0).unwrap();
         assert_eq!(plaintext, b"first");
+        let identity = wire.kem_identity.as_deref().unwrap();
+        let fingerprint = crate::orchestration::pq_prekey_plan::kem_identity_fingerprint(identity);
+        assert_eq!(
+            bob.lifecycle.pinned_kem_identity("alice"),
+            Some(&fingerprint),
+            "the successful open pins the KEM identity from the first flight"
+        );
         assert_eq!(
             bob.kyber_one_time_prekey_count(),
             otpks_before - 1,
@@ -5351,7 +5322,7 @@ mod pqxdh_v2_tests {
     /// after the first has burned the one-time Kyber prekey it names, and the key is dropped on
     /// both sides once the first flights are over.
     ///
-    /// Mutation: skip `set_first_flight` in `init_responder_session` — the second open reddens.
+    /// Mutation: skip filing the key in `finish_responder_open` — this reddens.
     #[test]
     fn first_flights_are_sealed_whole_and_the_later_ones_open_after_the_prekey_burns() {
         use crate::crypto::sealed_sender::first_flight::{ciphertext_hash, handshake_of_wire};

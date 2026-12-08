@@ -14,11 +14,13 @@ use std::sync::Arc;
 use crate::crypto::client_api::ClassicClient;
 use crate::crypto::decryption_error::{BoxOpenError, DecryptionError};
 use crate::crypto::device_certificate::{CertError, DeviceKeys, LinkEvidence};
+use crate::crypto::handshake::PqxdhInput;
 use crate::crypto::keys::OtpkImport;
 use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
 use crate::crypto::messaging::double_ratchet::{
     DrHealthSnapshot, EncryptedRatchetMessage, PrekeyHeader,
 };
+use crate::crypto::pq_x3dh::MLKEMEncapsulation;
 use crate::crypto::sealed_sender::first_flight::{self, FiledFirstFlightKey, FirstFlightKey};
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::orchestration::ack_store::{AckCheckResult, AckStore};
@@ -666,21 +668,57 @@ impl SessionLifecycleManager {
         self.note_spk_epoch(contact_id, spk_epoch);
     }
 
-    pub(super) fn file_responder_first_flight(
+    /// Finish a responder open after the first message has decrypted. An answer failure drops
+    /// the new ratchet without pinning the identity or consuming a one-time Kyber prekey.
+    pub(super) fn finish_responder_open(
         &mut self,
         contact_id: &str,
-        kem_ciphertext: &[u8],
-        shared_secret: &[u8],
-    ) {
+        pq: &PqxdhInput<'_>,
+        answer: &MLKEMEncapsulation,
+        kyber_prekey_id: u32,
+        kyber_prekeys_dirty: &mut bool,
+    ) -> Result<(), String> {
+        let answered = self
+            .client
+            .get_session_mut(contact_id)
+            .ok_or_else(|| "responder init left no session".to_string())
+            .and_then(|session| {
+                session.messaging_session_mut().answer_initiator_identity(
+                    answer.shared_secret.expose(),
+                    answer.ciphertext.clone(),
+                )
+            });
+        if let Err(e) = answered {
+            self.remove_current(contact_id);
+            return Err(format!("KEM_IDENTITY_ANSWER_FAILED: {e}"));
+        }
+        // The first message decrypted under a root key bound to this key: only now is it
+        // worth pinning — as the initiator pins a hybrid key only after X3DH verified it.
+        self.pin_kem_identity(
+            contact_id,
+            super::pq_prekey_plan::kem_identity_fingerprint(pq.initiator_kem_identity),
+        );
+        if self.consume_kyber_one_time_prekey(kyber_prekey_id) {
+            *kyber_prekeys_dirty = true;
+        }
+        if kyber_prekey_id != 0
+            && let Some(session) = self.client.get_session_mut(contact_id)
+        {
+            session
+                .messaging_session_mut()
+                .mark_pqxdh_v2(crate::crypto::kyber_prekey_auth::PqAuthentication::Received);
+        }
+        // Later first flights open with this key, even if they name the prekey just burned.
         let clock = &self.clock;
         self.client.file_first_flight(contact_id, || {
             let handshake_at = clock.now_secs();
             FiledFirstFlightKey {
-                ciphertext_hash: first_flight::ciphertext_hash(kem_ciphertext),
-                key: FirstFlightKey::from_kem_secret(shared_secret),
+                ciphertext_hash: first_flight::ciphertext_hash(pq.kem_ciphertext),
+                key: FirstFlightKey::from_kem_secret(pq.shared_secret),
                 handshake_at,
             }
         });
+        Ok(())
     }
 
     pub(super) fn open_first_flight(
