@@ -15,7 +15,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::crypto::client_api::ClassicClient;
-use crate::crypto::provider::CryptoProvider;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::history::{HistoryFailure, session::DeviceKeys};
 use crate::orchestration::actions::{Action, IncomingEvent, SecureStoreSlot};
@@ -762,8 +761,6 @@ impl Orchestrator {
             return Err(regressed.to_string().into());
         }
 
-        let remote_identity =
-            ClassicSuiteProvider::kem_public_key_from_bytes(public_bundle.identity_public.clone());
         let one_time_prekey_id = public_bundle.one_time_prekey_id.unwrap_or(0);
 
         let (header, hybrid_pin, first_flight) = {
@@ -852,17 +849,13 @@ impl Orchestrator {
                 kem_ciphertext: &enc.ciphertext,
                 initiator_kem_identity: &kem_identity,
             };
-            lifecycle
-                .client
-                .init_session_with_pq(
-                    contact_id,
-                    &public_bundle,
-                    &remote_identity,
-                    one_time_prekey_id,
-                    allow_stale,
-                    Some(&pq),
-                )
-                .map_err(|e| e.to_string())?;
+            lifecycle.init_pqxdh_initiator(
+                contact_id,
+                &public_bundle,
+                one_time_prekey_id,
+                allow_stale,
+                &pq,
+            )?;
             let first_flight = crate::crypto::sealed_sender::first_flight::FiledFirstFlightKey {
                 ciphertext_hash: crate::crypto::sealed_sender::first_flight::ciphertext_hash(
                     &enc.ciphertext,
@@ -1358,12 +1351,6 @@ impl Orchestrator {
             ad_version: first_message.ad_version,
         };
 
-        let remote_identity =
-            ClassicSuiteProvider::kem_public_key_from_bytes(remote_identity.to_vec());
-        let remote_ephemeral = ClassicSuiteProvider::kem_public_key_from_bytes(
-            first_message.ephemeral_public_key.clone(),
-        );
-
         let kyber_prekey_id = first_message.kyber_prekey_id;
         let kem_ciphertext = &first_message.kem_ciphertext;
         let (kyber_public, shared) = Self::responder_kem(
@@ -1382,17 +1369,13 @@ impl Orchestrator {
             initiator_kem_identity: kem_identity,
         };
 
-        let (_session_id, plaintext) = lifecycle
-            .client
-            .init_receiving_session_with_ephemeral(
-                contact_id,
-                &remote_identity,
-                &remote_ephemeral,
-                &encrypted_first_message,
-                first_message.one_time_prekey_id,
-                Some(&pq),
-            )
-            .map_err(|e| e.to_string())?;
+        let plaintext = lifecycle.init_pqxdh_responder(
+            contact_id,
+            remote_identity,
+            &encrypted_first_message,
+            first_message.one_time_prekey_id,
+            &pq,
+        )?;
         lifecycle.finish_responder_open(
             contact_id,
             &pq,
@@ -3523,6 +3506,7 @@ mod pqxdh_v2_tests {
     use super::*;
     use crate::crypto::keys::KeyManager;
     use crate::crypto::kyber_prekey_auth::{PqAuthentication, PqHandshake};
+    use crate::crypto::provider::CryptoProvider;
     use crate::crypto::sealed_sender::SenderCertificate;
     use crate::crypto::sealed_sender::test_support::TestServer;
 
@@ -3625,7 +3609,6 @@ mod pqxdh_v2_tests {
 
     /// A hybrid key other than the one `device` holds — and with it another KEM identity key.
     fn another_hybrid_key() -> Vec<u8> {
-        use crate::crypto::provider::CryptoProvider;
         use crate::crypto::suites::hybrid::HybridSuiteProvider;
         HybridSuiteProvider::generate_signature_keys()
             .unwrap()
@@ -4450,6 +4433,21 @@ mod pqxdh_v2_tests {
             PqHandshake::None
         );
         zed.encrypt_bytes_for("bob", b"still here").unwrap();
+
+        // The PQ bundle now passes planning, but X3DH must still reject the SPK signature.
+        let (mut x3dh, kyber) = bundle_of(&mut bob, false);
+        x3dh.signature[0] ^= 1;
+        let err = zed
+            .reopen_session_with_bundle("bob", x3dh, kyber, false)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("Invalid signed prekey signature:"),
+            "{err}"
+        );
+        assert_eq!(zed.lifecycle.active_session_id("bob").unwrap(), before);
+        assert_eq!(zed.lifecycle.previous_state_count("bob"), 0);
+        assert!(zed.lifecycle.pinned_hybrid_identity("bob").is_none());
     }
 
     #[test]
@@ -6783,17 +6781,41 @@ mod pqxdh_v2_tests {
         let held = bob.lifecycle.active_session_id(&alice_id).unwrap();
         let late = alice.encrypt_bytes_for(&bob_id, b"late").unwrap();
 
-        let (x3dh, kyber) = bundle_of(&mut bob, false);
+        let (mut x3dh, kyber) = bundle_of(&mut bob, true);
+        let (id, public) = bob.generate_otpks(1).unwrap().remove(0);
+        x3dh.one_time_prekey_id = Some(id);
+        x3dh.one_time_prekey_public = Some(public);
+        let (classic_count, kyber_count) = (bob.otpk_count(), bob.kyber_one_time_prekey_count());
         alice
             .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
             .unwrap();
-        let mut reinit = alice.encrypt_bytes_for(&bob_id, b"again").unwrap();
-        reinit[crate::wire_payload::HEADER_SIZE + 10] ^= 0x01;
-        bob.receiving_from_certificate(&cert, &reinit).unwrap_err();
+        let reinit = alice.encrypt_bytes_for(&bob_id, b"again").unwrap();
+        let mut damaged = reinit.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        bob.receiving_from_certificate(&cert, &damaged).unwrap_err();
 
-        assert_eq!(bob.lifecycle.active_session_id(&alice_id), Some(held));
+        assert_eq!(
+            bob.lifecycle.active_session_id(&alice_id).as_ref(),
+            Some(&held)
+        );
         assert_eq!(bob.lifecycle.previous_state_count(&alice_id), 0);
+        assert_eq!(
+            (bob.otpk_count(), bob.kyber_one_time_prekey_count()),
+            (classic_count, kyber_count)
+        );
         assert_eq!(bob.decrypt_bytes_for(&alice_id, &late).unwrap(), b"late");
+
+        let (_, plaintext) = bob.receiving_from_certificate(&cert, &reinit).unwrap();
+        assert_eq!(plaintext, b"again");
+        assert_eq!(
+            (bob.otpk_count(), bob.kyber_one_time_prekey_count()),
+            (classic_count - 1, kyber_count - 1)
+        );
+        assert_ne!(
+            bob.lifecycle.active_session_id(&alice_id).as_ref(),
+            Some(&held)
+        );
+        assert_eq!(bob.lifecycle.previous_state_count(&alice_id), 1);
     }
 
     /// A handshake that does not open leaves the session Bob holds exactly as it was; the queue
