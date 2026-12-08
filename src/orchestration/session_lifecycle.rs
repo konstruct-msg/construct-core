@@ -16,7 +16,9 @@ use crate::crypto::decryption_error::{BoxOpenError, DecryptionError};
 use crate::crypto::device_certificate::{CertError, DeviceKeys, LinkEvidence};
 use crate::crypto::keys::OtpkImport;
 use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
-use crate::crypto::messaging::double_ratchet::{EncryptedRatchetMessage, PrekeyHeader};
+use crate::crypto::messaging::double_ratchet::{
+    DrHealthSnapshot, EncryptedRatchetMessage, PrekeyHeader,
+};
 use crate::crypto::sealed_sender::first_flight::{self, FiledFirstFlightKey, FirstFlightKey};
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::orchestration::ack_store::{AckCheckResult, AckStore};
@@ -157,6 +159,14 @@ impl SessionLifecycleManager {
     /// differ name two different ratchets, which `has_active_session` cannot tell apart.
     pub fn active_session_id(&self, contact_id: &str) -> Option<String> {
         self.client.get_session_id(contact_id)
+    }
+
+    pub(super) fn active_session_suite(&self, contact_id: &str) -> Option<crate::crypto::SuiteID> {
+        self.client.session_suite(contact_id)
+    }
+
+    pub(super) fn active_session_health(&self, contact_id: &str) -> Option<DrHealthSnapshot> {
+        self.client.get_session_health(contact_id)
     }
 
     pub fn my_user_id(&self) -> &str {

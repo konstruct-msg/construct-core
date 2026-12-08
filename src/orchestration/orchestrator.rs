@@ -1532,10 +1532,8 @@ impl Orchestrator {
     /// Suite ID for the active session with `contact_id`. Returns 0 if no session.
     pub fn get_session_suite_id(&self, contact_id: &str) -> u16 {
         self.lifecycle
-            .client
-            .get_session(contact_id)
-            .map(|s| s.messaging_session().to_serializable().suite_id)
-            .unwrap_or(0)
+            .active_session_suite(contact_id)
+            .map_or(0, crate::crypto::SuiteID::as_u16)
     }
 
     /// How late messages have arrived since the process started (PQR-4).
@@ -1772,7 +1770,7 @@ impl Orchestrator {
         &self,
         contact_id: &str,
     ) -> Option<crate::crypto::messaging::double_ratchet::DrHealthSnapshot> {
-        self.lifecycle.client.get_session_health(contact_id)
+        self.lifecycle.active_session_health(contact_id)
     }
 
     /// Typed registration bundle fields (no JSON).
@@ -4300,6 +4298,58 @@ mod pqxdh_v2_tests {
         assert_eq!(
             me.get_session_health(contact_id).unwrap().pq_handshake,
             PqHandshake::None
+        );
+    }
+
+    #[test]
+    fn diagnostics_report_only_the_active_session() {
+        use crate::crypto::SuiteID;
+        use crate::crypto::messaging::double_ratchet::DoubleRatchetSession;
+
+        let (mut alice, mut bob, mut carol) = (device("alice"), device("bob"), device("carol"));
+        assert_eq!(alice.get_session_suite_id("bob"), 0);
+        assert!(alice.get_session_health("bob").is_none());
+
+        // New sessions use the PQ ratchet even when their handshake is classical. Restore
+        // a fixture tagged with the older suite to exercise reporting different suite IDs.
+        classical(&mut alice, &mut carol, "carol");
+        let mut legacy = alice
+            .lifecycle
+            .client
+            .get_session("carol")
+            .unwrap()
+            .messaging_session()
+            .to_serializable();
+        legacy.suite_id = SuiteID::CLASSIC.as_u16();
+        let legacy = DoubleRatchetSession::from_serializable(legacy).unwrap();
+        alice.lifecycle.client.import_session("carol", legacy);
+
+        open(&mut alice, &mut bob, false);
+        let sent_before = alice.get_session_health("bob").unwrap().messages_sent;
+        let wire = alice.encrypt_bytes_for("bob", b"hello").unwrap();
+        assert_eq!(respond(&mut bob, &alice, "alice", &wire).unwrap(), b"hello");
+        assert_eq!(
+            alice.get_session_suite_id("carol"),
+            SuiteID::CLASSIC.as_u16()
+        );
+        assert_eq!(
+            alice.get_session_suite_id("bob"),
+            SuiteID::PQ_RATCHET.as_u16()
+        );
+        let health = alice.get_session_health("bob").unwrap();
+        assert_eq!(
+            health.session_id,
+            bob.get_session_health("alice").unwrap().session_id
+        );
+        assert_eq!(health.messages_sent, sent_before + 1);
+
+        // The retired ratchet is still held for late messages but not reported as current.
+        assert!(alice.lifecycle.retire_current("bob"));
+        assert_eq!(alice.get_session_suite_id("bob"), 0);
+        assert!(alice.get_session_health("bob").is_none());
+        assert_eq!(
+            alice.get_session_suite_id("carol"),
+            SuiteID::CLASSIC.as_u16()
         );
     }
 
