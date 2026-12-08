@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod session_restore;
+
 fn bundle_fields_to_binary(fields: RegistrationBundleFields) -> BinaryKeyBundle {
     BinaryKeyBundle {
         identity_public: fields.identity_public,

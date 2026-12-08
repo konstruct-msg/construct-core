@@ -56,7 +56,7 @@ use crate::crypto::keys::{KeyManager, OtpkImport};
 use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
 use crate::crypto::messaging::SecureMessaging;
 use crate::crypto::messaging::double_ratchet::{
-    DoubleRatchetSession, EncryptedRatchetMessage, PrekeyHeader,
+    DoubleRatchetSession, EncryptedRatchetMessage, PrekeyHeader, SerializableSession,
 };
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::session_api::Session;
@@ -1391,6 +1391,15 @@ where
 pub type ClassicClient<P> = Client<P, X3DHProtocol<P>, DoubleRatchetSession<P>>;
 
 impl ClassicClient<crate::crypto::suites::classic::ClassicSuiteProvider> {
+    /// Check that the restored state belongs to this client and the named peer.
+    pub(crate) fn verify_session_record_identity(
+        &self,
+        contact_id: &str,
+        record: &SerializableSession,
+    ) -> Result<(), String> {
+        record.verify_identity(contact_id, &self.local_user_id)
+    }
+
     pub(crate) fn session_suite(&self, contact_id: &str) -> Option<crate::crypto::SuiteID> {
         self.get_session(contact_id)
             .map(|session| session.messaging_session().suite_id())
