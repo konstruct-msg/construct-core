@@ -878,39 +878,15 @@ impl Orchestrator {
                 kem_ciphertext: enc.ciphertext.clone(),
                 kem_identity,
             };
-            (
-                header,
-                Some(choice.hybrid_identity_fingerprint),
-                Some(first_flight),
-            )
+            (header, choice.hybrid_identity_fingerprint, first_flight)
         };
 
-        // The header carries the OTPK id now; the client's own copy would only go stale.
-        let _ = lifecycle.client.take_pending_otpk_id(contact_id);
-        // X3DH above verified the bundle's SPK signature: only now is its hybrid key worth pinning.
-        if let Some(fingerprint) = hybrid_pin {
-            lifecycle.pin_hybrid_identity(contact_id, fingerprint);
-        }
-        if let Some(session) = lifecycle.client.get_session_mut(contact_id) {
-            let ratchet = session.messaging_session_mut();
-            if hybrid_pin.is_some() {
-                ratchet.mark_pqxdh_v2(
-                    crate::crypto::kyber_prekey_auth::PqAuthentication::Authenticated,
-                );
-                ratchet.expect_identity_answer();
-            }
-            ratchet.set_prekey_header(header);
-        }
-        // The key every first flight of this session is sealed with, until the peer answers.
-        if let Some(filed) = first_flight {
-            lifecycle.file_initiator_first_flight(contact_id, filed);
-        }
-        lifecycle.note_spk_epoch(contact_id, spk_epoch);
+        lifecycle.finish_initiator_open(contact_id, header, hybrid_pin, first_flight, spk_epoch);
         open_without_one_time_prekey.remove(contact_id);
         tracing::info!(
             target: "crypto::orchestrator",
             contact_id = %contact_id,
-            pq = hybrid_pin.is_some(),
+            pq = true,
             "session opened (PQXDH v2 initiator)"
         );
         Ok(contact_id.to_string())
@@ -6707,12 +6683,22 @@ mod pqxdh_v2_tests {
         alice
             .init_session_with_bundle(&bob_id, x3dh.clone(), kyber.clone(), false)
             .unwrap();
+        assert_ne!(id, 0, "the bundle contains a one-time prekey");
+        assert_eq!(
+            alice.lifecycle.client.take_pending_otpk_id(&bob_id),
+            0,
+            "the header owns the prekey ID; no pending copy is left"
+        );
         bob.lifecycle
             .client
             .key_manager_mut()
             .consume_one_time_prekey(id)
             .expect("Bob held it");
         let m0 = alice.encrypt_bytes_for(&bob_id, b"hello").unwrap();
+        assert_eq!(
+            crate::wire_payload::unpack(&m0).unwrap().one_time_prekey_id,
+            id
+        );
         let answer = receive(&mut bob, &alice, &alice_id, &server, "m0", m0);
         alice.handle_event(IncomingEvent::DecryptionErrorReceived {
             contact_id: bob_id.clone(),
