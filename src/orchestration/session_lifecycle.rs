@@ -14,7 +14,7 @@ use std::sync::Arc;
 use crate::crypto::client_api::ClassicClient;
 use crate::crypto::decryption_error::{BoxOpenError, DecryptionError};
 use crate::crypto::device_certificate::{CertError, DeviceKeys, LinkEvidence};
-use crate::crypto::handshake::PqxdhInput;
+use crate::crypto::handshake::{PqxdhInput, x3dh::X3DHPublicKeyBundle};
 use crate::crypto::keys::OtpkImport;
 use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
 use crate::crypto::messaging::double_ratchet::{
@@ -85,7 +85,8 @@ pub struct DecryptResult {
 // ── SessionLifecycleManager ───────────────────────────────────────────────────
 
 pub struct SessionLifecycleManager {
-    pub(crate) client: ClassicClient<ClassicSuiteProvider>,
+    // Only the orchestrator's test fixtures still access this field directly.
+    pub(super) client: ClassicClient<ClassicSuiteProvider>,
     /// Kept public for Rust compatibility. Orchestration uses lifecycle ACK operations.
     pub ack_store: AckStore,
     /// Device → the states its current one replaced, newest first. Part of the device's session
@@ -644,6 +645,26 @@ impl SessionLifecycleManager {
             .map_err(|e| e.to_string())
     }
 
+    pub(super) fn init_pqxdh_initiator(
+        &mut self,
+        contact_id: &str,
+        bundle: &X3DHPublicKeyBundle,
+        one_time_prekey_id: u32,
+        allow_stale: bool,
+        pq: &PqxdhInput<'_>,
+    ) -> Result<(), String> {
+        self.client
+            .init_session_with_pq(
+                contact_id,
+                bundle,
+                &bundle.identity_public,
+                one_time_prekey_id,
+                allow_stale,
+                Some(pq),
+            )
+            .map(|_| ())
+    }
+
     /// Finalize a successful PQXDH v2 initiator open, after X3DH verified the bundle's SPK.
     pub(super) fn finish_initiator_open(
         &mut self,
@@ -666,6 +687,27 @@ impl SessionLifecycleManager {
         // Every first flight is sealed with this key, until the peer answers.
         self.client.file_first_flight(contact_id, || first_flight);
         self.note_spk_epoch(contact_id, spk_epoch);
+    }
+
+    pub(super) fn init_pqxdh_responder(
+        &mut self,
+        contact_id: &str,
+        remote_identity: &[u8],
+        first_message: &EncryptedRatchetMessage,
+        one_time_prekey_id: u32,
+        pq: &PqxdhInput<'_>,
+    ) -> Result<Vec<u8>, String> {
+        let remote_identity = remote_identity.to_vec();
+        let remote_ephemeral = first_message.dh_public_key.to_vec();
+        let (_, plaintext) = self.client.init_receiving_session_with_ephemeral(
+            contact_id,
+            &remote_identity,
+            &remote_ephemeral,
+            first_message,
+            one_time_prekey_id,
+            Some(pq),
+        )?;
+        Ok(plaintext)
     }
 
     /// Finish a responder open after the first message has decrypted. An answer failure drops
