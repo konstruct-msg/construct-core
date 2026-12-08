@@ -578,8 +578,8 @@ impl ClassicCryptoCore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        serializable
-            .verify_identity(&contact_id, client.local_user_id())
+        client
+            .verify_session_record_identity(&contact_id, &serializable)
             .map_err(|e| serialization_failed("classic import_session/identity", e))?;
 
         let ratchet = DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(serializable)

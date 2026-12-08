@@ -1247,11 +1247,10 @@ impl SessionLifecycleManager {
                 Err(e) => return Err(format!("decode_as: {}", e)),
             };
 
-        // The record names its own contact and author; the argument is only what the caller
-        // believed. Disagreement means the blob is being loaded under a name it was not saved
-        // under, which does not fail here — it fails as a permanent AEAD error later. Asked of
-        // every state in the record, previous ones included, before any of them is installed.
-        serializable.verify_identity(contact_id, self.client.local_user_id())?;
+        // Check the names in every restored state before installing any of them. Otherwise a
+        // record loaded under the wrong name fails later as a permanent AEAD error.
+        self.client
+            .verify_session_record_identity(contact_id, &serializable)?;
         let mut states = Vec::with_capacity(previous.len());
         for entry in previous {
             // A previous state of the retired epoch-granular PQ ratchet reads nothing a peer on
@@ -1265,7 +1264,8 @@ impl SessionLifecycleManager {
             }
             let state = SerializableSession::from_cfe_v1(entry.state)
                 .map_err(|e| format!("from_cfe_v1 (previous): {}", e))?;
-            state.verify_identity(contact_id, self.client.local_user_id())?;
+            self.client
+                .verify_session_record_identity(contact_id, &state)?;
             let ratchet = DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(state)
                 .map_err(|e| format!("from_serializable (previous): {}", e))?;
             // Made by a core older than the envelope: nothing can be sealed on it, and what the
@@ -1961,6 +1961,40 @@ mod tests {
             .expect_err("a record made by another identity must not import");
         assert!(err.contains("identity mismatch"), "unexpected error: {err}");
         assert!(!restored.has_active_session(&bob_device_id));
+    }
+
+    #[test]
+    fn test_import_rejects_a_previous_state_made_by_another_local_identity() {
+        use crate::cfe::{CfeMessageType, CfeSessionStateV1, decode_as, encode};
+        use zeroize::Zeroizing;
+
+        let (mut alice, mut bob, alice_id, bob_id) = make_session_pair();
+        let late = alice
+            .client
+            .encrypt_message(&bob_id, b"late on the old state")
+            .unwrap();
+        reopen(&mut alice, &mut bob, &alice_id, &bob_id);
+        let saved = Zeroizing::new(bob.export_session_bytes_for(&alice_id).unwrap());
+        let mut record =
+            decode_as::<CfeSessionStateV1>(&saved, CfeMessageType::SessionState).unwrap();
+        assert_eq!(record.previous.len(), 1);
+        record.previous[0].state.local_uid = "another-local-identity".to_owned();
+        let bad = Zeroizing::new(encode(CfeMessageType::SessionState, &record).unwrap());
+
+        let err = bob.import_session_bytes(&alice_id, &bad).unwrap_err();
+        assert!(
+            err.starts_with("session identity mismatch: record was made by"),
+            "{err}"
+        );
+        let after = Zeroizing::new(bob.export_session_bytes_for(&alice_id).unwrap());
+        assert!(
+            saved.as_slice() == after.as_slice(),
+            "neither the current nor previous state changes"
+        );
+        assert_eq!(
+            bob.decrypt_ratchet_message(&alice_id, &late).unwrap(),
+            b"late on the old state"
+        );
     }
 
     /// Diagnostics name the mismatch without writing either identifier out in full — the
