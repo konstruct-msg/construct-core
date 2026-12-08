@@ -642,12 +642,28 @@ impl SessionLifecycleManager {
             .map_err(|e| e.to_string())
     }
 
-    pub(super) fn file_initiator_first_flight(
+    /// Finalize a successful PQXDH v2 initiator open, after X3DH verified the bundle's SPK.
+    pub(super) fn finish_initiator_open(
         &mut self,
         contact_id: &str,
-        filed: FiledFirstFlightKey,
+        header: PrekeyHeader,
+        hybrid_pin: [u8; 32],
+        first_flight: FiledFirstFlightKey,
+        spk_epoch: u32,
     ) {
-        self.client.file_first_flight(contact_id, || filed);
+        // The header carries the OTPK ID now; the client's pending copy would only go stale.
+        let _ = self.client.take_pending_otpk_id(contact_id);
+        self.pin_hybrid_identity(contact_id, hybrid_pin);
+        if let Some(session) = self.client.get_session_mut(contact_id) {
+            let ratchet = session.messaging_session_mut();
+            ratchet
+                .mark_pqxdh_v2(crate::crypto::kyber_prekey_auth::PqAuthentication::Authenticated);
+            ratchet.expect_identity_answer();
+            ratchet.set_prekey_header(header);
+        }
+        // Every first flight is sealed with this key, until the peer answers.
+        self.client.file_first_flight(contact_id, || first_flight);
+        self.note_spk_epoch(contact_id, spk_epoch);
     }
 
     pub(super) fn file_responder_first_flight(
