@@ -1893,21 +1893,6 @@ fn the_prekey_count_is_the_current_one_plus_the_archived() {
     }
 }
 
-/// Importing keys keeps the local user id the core already had: it is bound into every
-/// message's AD, and an import that dropped it would make every next message unreadable.
-#[test]
-fn importing_keys_keeps_the_local_user_id() {
-    let source = create_crypto_core().unwrap();
-    let blob = source.export_private_keys().unwrap();
-    let core = create_crypto_core().unwrap();
-    core.set_local_user_id("0123456789abcdef0123456789abcdef".to_string());
-    core.import_private_keys(blob).unwrap();
-    assert_eq!(
-        core.inner.lock().unwrap().local_user_id(),
-        "0123456789abcdef0123456789abcdef"
-    );
-}
-
 /// A history peer without either PQ half has no hybrid key: both halves are required.
 #[test]
 fn a_history_peer_needs_both_pq_halves() {

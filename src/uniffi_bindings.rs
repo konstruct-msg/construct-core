@@ -524,16 +524,9 @@ impl ClassicCryptoCore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        let local_uid = client.local_user_id().to_string();
-
-        let new_client = ClassicClient::<ClassicSuiteProvider>::from_private_keys_cfe(keys)
-            .map_err(|_| CryptoError::InitializationFailed)?;
-
-        *client = new_client;
-        if !local_uid.is_empty() {
-            client.set_local_user_id(local_uid);
-        }
-        Ok(())
+        client
+            .replace_from_private_keys_cfe(keys)
+            .map_err(|_| CryptoError::InitializationFailed)
     }
 
     /// Export session in CFE binary format (MessagePack + header).
