@@ -1423,7 +1423,7 @@ impl ClassicClient<crate::crypto::suites::classic::ClassicSuiteProvider> {
         use crate::limits::MAX_UNANSWERED_HANDSHAKE_AGE_SECS;
 
         self.get_session(contact_id).is_some_and(|session| {
-            session.messaging_session().prekey_header().is_some()
+            session.messaging_session().is_sending_first_flights()
                 && self
                     .envelopes
                     .first_flight_of_session(session.session_id())

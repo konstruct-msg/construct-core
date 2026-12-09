@@ -4158,7 +4158,7 @@ mod pqxdh_v2_tests {
     /// the later ones and the responder could not open them. Each side meets one of the two
     /// conditions, never both.
     ///
-    /// Mutation: `||` → `&&` in `import_session_bytes`'s `in_first_flights` — this reddens.
+    /// Mutation: `||` → `&&` in the ratchet's `needs_first_flight_key` — this reddens.
     #[test]
     fn a_session_in_its_first_flights_without_their_key_is_refused() {
         use crate::crypto::kyber_prekey_auth::PqAuthentication;
@@ -5403,9 +5403,17 @@ mod pqxdh_v2_tests {
         let actions = receive(&mut bob, &alice, &alice_id, &server, "m1", o1.wire_payload);
         assert!(!reports_unreadable(&actions), "{actions:?}");
 
-        // Bob answers: Alice's first flights are over.
+        // Bob still needs the first-flight key to receive, but his answer is a ratchet envelope.
         let reply = bob.encrypt_bytes_for(&alice_id, b"hi").unwrap();
-        alice.decrypt_bytes_for(&bob_id, &reply).unwrap();
+        let envelope = bob
+            .seal_envelope(&alice_id, &reply)
+            .expect("retaining the receive key must not block the responder's envelope");
+        let opened = alice.open_envelope(&envelope).unwrap();
+        assert_eq!(opened.body, reply);
+        assert_eq!(
+            alice.decrypt_bytes_for(&bob_id, &opened.body).unwrap(),
+            b"hi"
+        );
         let m2 = alice.encrypt_bytes_for(&bob_id, b"proved").unwrap();
         assert!(handshake_of_wire(&m2).is_none());
         assert_eq!(
