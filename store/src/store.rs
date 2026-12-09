@@ -1564,17 +1564,14 @@ impl Store {
 
     pub fn upsert_call(&self, c: &CallRecord) -> Result<()> {
         self.lock().execute(
-            "INSERT INTO calls (id, peer_user_id, peer_name, direction, status, started_at, ended_at, duration_seconds)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(id) DO UPDATE SET
+            &format!(
+                "{CALL_INSERT} ON CONFLICT(id) DO UPDATE SET
                  peer_user_id = excluded.peer_user_id, peer_name = excluded.peer_name,
                  direction = excluded.direction, status = excluded.status,
                  started_at = excluded.started_at, ended_at = excluded.ended_at,
-                 duration_seconds = excluded.duration_seconds",
-            params![
-                c.id, c.peer_user_id, c.peer_name, c.direction, c.status, c.started_at,
-                c.ended_at, c.duration_seconds
-            ],
+                 duration_seconds = excluded.duration_seconds"
+            ),
+            call_params(c).as_slice(),
         )?;
         self.notify(Table::Calls, vec![c.id.clone()]);
         Ok(())
@@ -2110,6 +2107,24 @@ fn insert_message_in(
         )?;
     }
     Ok(added)
+}
+
+/// A call row; the call-log writer updates it, while history only inserts absent rows.
+const CALL_INSERT: &str = "INSERT INTO calls
+    (id, peer_user_id, peer_name, direction, status, started_at, ended_at, duration_seconds)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+
+fn call_params(c: &CallRecord) -> [&dyn ToSql; 8] {
+    [
+        &c.id,
+        &c.peer_user_id,
+        &c.peer_name,
+        &c.direction,
+        &c.status,
+        &c.started_at,
+        &c.ended_at,
+        &c.duration_seconds,
+    ]
 }
 
 /// A reaction row; live updates and history imports differ only in conflict policy.

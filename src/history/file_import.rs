@@ -1,8 +1,10 @@
-//! Apply verified CTHF contacts, chats, messages and reactions to the existing store. This #314
-//! slice still refuses device hints, calls and media rather than calling a partial import a success.
-//! Do not expose it to Android until those handlers and the local media contract land.
+//! Apply verified CTHF transcript rows to the existing store. A device hint is compared with
+//! local data, never used to choose a new send target. Calls go to the app's call log only.
+//! Do not expose this #314 slice to Android until call presentation and local media are wired.
 
-use construct_store::{HistoryReaction, Message, Reaction, Store, StoreError};
+use construct_store::{
+    CallRecord, HistoryReaction, Message, PeerDevice, Reaction, Store, StoreError,
+};
 
 use super::cth1::Event;
 use super::frames::{KnownKeys, Pin};
@@ -32,6 +34,8 @@ pub struct FileImportSummary {
     pub kept: usize,
     pub skipped: usize,
     pub reactions: ReactionImportSummary,
+    pub calls: CallImportSummary,
+    pub device_hints: DeviceHintSummary,
 }
 
 /// Effects of importing reaction records, separate from the message counts.
@@ -43,6 +47,23 @@ pub struct ReactionImportSummary {
     pub missing_message: usize,
 }
 
+/// Counts of application call-log rows, not call bubbles or calls made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct CallImportSummary {
+    pub inserted: usize,
+    pub kept: usize,
+}
+
+/// Device hints are observations only. None of these outcomes records an identity or a route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct DeviceHintSummary {
+    pub matched_local: usize,
+    pub unmatched: usize,
+    pub invalid: usize,
+}
+
 enum Row {
     Contact(ContactImport),
     Chat(ChatImport),
@@ -51,6 +72,8 @@ enum Row {
         message: Box<Message>,
     },
     Reaction(Reaction),
+    Call(CallRecord),
+    PeerHint(PeerDevice),
 }
 
 /// One CTHF file after Flow A (the new device scanned the offering device's QR).
@@ -152,6 +175,7 @@ impl<'store> FileTranscriptImport<'store> {
     fn apply_batch(&mut self, events: Vec<Event>) -> Result<(), FileImportError> {
         let mut rows = Vec::new();
         let mut skipped = 0;
+        let mut invalid_hints = 0;
         for event in events {
             match event {
                 Event::Record {
@@ -178,6 +202,17 @@ impl<'store> FileTranscriptImport<'store> {
                     &proto,
                     self.now_ms,
                 )?)),
+                Event::Record {
+                    record_type: record_type::CALL,
+                    proto,
+                } => rows.push(Row::Call(project::import_call(&proto, "", self.now_ms)?)),
+                Event::Record {
+                    record_type: record_type::PEER_DEVICE,
+                    proto,
+                } => match project::import_peer_device(&proto, self.now_ms)? {
+                    Some(hint) => rows.push(Row::PeerHint(hint)),
+                    None => invalid_hints += 1,
+                },
                 Event::Record {
                     record_type: record_type::MANIFEST,
                     ..
@@ -223,6 +258,20 @@ impl<'store> FileTranscriptImport<'store> {
                                 effect.reactions.missing_message += 1
                             }
                         },
+                        Row::Call(call) => {
+                            if batch.insert_call(call)? {
+                                effect.calls.inserted += 1;
+                            } else {
+                                effect.calls.kept += 1;
+                            }
+                        }
+                        Row::PeerHint(hint) => {
+                            if batch.matches_device_hint(&hint)? {
+                                effect.device_hints.matched_local += 1;
+                            } else {
+                                effect.device_hints.unmatched += 1;
+                            }
+                        }
                     }
                 }
                 Ok(effect)
@@ -234,6 +283,11 @@ impl<'store> FileTranscriptImport<'store> {
         self.summary.reactions.inserted += effect.reactions.inserted;
         self.summary.reactions.kept += effect.reactions.kept;
         self.summary.reactions.missing_message += effect.reactions.missing_message;
+        self.summary.calls.inserted += effect.calls.inserted;
+        self.summary.calls.kept += effect.calls.kept;
+        self.summary.device_hints.matched_local += effect.device_hints.matched_local;
+        self.summary.device_hints.unmatched += effect.device_hints.unmatched;
+        self.summary.device_hints.invalid += invalid_hints;
         Ok(())
     }
 }

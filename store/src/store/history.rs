@@ -2,9 +2,9 @@
 //! database; the batch reads and merges the current rows and notifies only after committing.
 
 use super::{
-    CHAT_COLUMNS, CONTACT_COLUMNS, CONTACT_INSERT, Chat, Contact, Message, REACTION_INSERT,
-    Reaction, Result, Store, Table, chat_row, contact_params, contact_row, insert_message_in,
-    reaction_params, upsert_contact_in,
+    CALL_INSERT, CHAT_COLUMNS, CONTACT_COLUMNS, CONTACT_INSERT, CallRecord, Chat, Contact, Message,
+    PeerDevice, REACTION_INSERT, Reaction, Result, Store, Table, call_params, chat_row,
+    contact_params, contact_row, insert_message_in, reaction_params, upsert_contact_in,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -24,6 +24,7 @@ pub struct HistoryBatch<'connection> {
     chats: Vec<String>,
     messages: Vec<String>,
     reactions: Vec<String>,
+    calls: Vec<String>,
 }
 
 impl Store {
@@ -36,7 +37,7 @@ impl Store {
         &self,
         apply: impl FnOnce(&mut HistoryBatch<'_>) -> Result<T>,
     ) -> Result<T> {
-        let (result, contacts, chats, messages, reactions) = {
+        let (result, contacts, chats, messages, reactions, calls) = {
             let mut connection = self.lock();
             let mut batch = HistoryBatch {
                 tx: connection.transaction()?,
@@ -44,6 +45,7 @@ impl Store {
                 chats: Vec::new(),
                 messages: Vec::new(),
                 reactions: Vec::new(),
+                calls: Vec::new(),
             };
             let result = apply(&mut batch)?;
             batch.tx.commit()?;
@@ -55,12 +57,14 @@ impl Store {
                 batch.chats,
                 batch.messages,
                 batch.reactions,
+                batch.calls,
             )
         };
         self.notify(Table::Contacts, contacts);
         self.notify(Table::Chats, chats);
         self.notify(Table::Messages, messages);
         self.notify(Table::Reactions, reactions);
+        self.notify(Table::Calls, calls);
         Ok(result)
     }
 }
@@ -193,6 +197,50 @@ impl HistoryBatch<'_> {
         self.reactions.push(id.clone());
         Ok(HistoryReaction::Inserted)
     }
+
+    /// Compare a history hint with the existing cache, without writing or granting trust.
+    /// Android also uses this table as a send target set; the snapshot must not seed it.
+    ///
+    /// # Errors
+    /// The device mapping could not be read.
+    pub fn matches_device_hint(&self, hint: &PeerDevice) -> Result<bool> {
+        Ok(self.tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM peer_devices
+             WHERE device_id = ?1 AND account_id = ?2 AND identity_key = ?3)",
+            params![hint.device_id, hint.account_id, hint.identity_key],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Insert a call in the application's call log without replacing a held call. The matching
+    /// rule mirrors the chat's call lookup, which compares ids case-insensitively. A new row uses
+    /// the receiver's current contact name and does not announce a call or add a transcript bubble.
+    ///
+    /// # Errors
+    /// The call or its contact name could not be read or the call could not be stored.
+    pub fn insert_call(&mut self, mut call: CallRecord) -> Result<bool> {
+        let held: bool = self.tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM calls WHERE id = ?1 COLLATE NOCASE)",
+            [&call.id],
+            |row| row.get(0),
+        )?;
+        if held {
+            return Ok(false);
+        }
+        call.peer_name = self
+            .tx
+            .query_row(
+                "SELECT display_name FROM contacts WHERE id = ?1",
+                [&call.peer_user_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        self.tx
+            .execute(CALL_INSERT, call_params(&call).as_slice())?;
+        self.calls.push(call.id);
+        Ok(true)
+    }
 }
 
 #[cfg(test)]
@@ -234,6 +282,11 @@ mod tests {
             emoji: "👍".into(),
             ..Default::default()
         };
+        let call = CallRecord {
+            id: "call-on-record".into(),
+            peer_user_id: "peer".into(),
+            ..Default::default()
+        };
         let result = store.write_history_batch(|batch| {
             batch.merge_contact("peer", |_| Contact {
                 display_name: "in the file".into(),
@@ -242,6 +295,7 @@ mod tests {
             batch.ensure_chat("peer", true)?;
             batch.insert_message("peer", message("first"), None)?;
             assert_eq!(batch.insert_reaction(&reaction)?, HistoryReaction::Inserted);
+            assert!(batch.insert_call(call.clone())?);
             batch.insert_message("peer", message("second"), None)?;
             Ok(())
         });
@@ -250,11 +304,13 @@ mod tests {
         assert!(store.chat_for_peer("peer").unwrap().is_none());
         assert_eq!(store.message_count().unwrap(), 0);
         assert!(store.reactions("first").unwrap().is_empty());
+        assert!(store.calls(10).unwrap().is_empty());
         assert!(observer.0.lock().unwrap().is_empty());
 
         store
             .write_history_batch(|batch| {
                 batch.insert_message("peer", message("first"), None)?;
+                assert!(batch.insert_call(call.clone())?);
                 batch.insert_reaction(&reaction)
             })
             .unwrap();
@@ -265,6 +321,11 @@ mod tests {
             HistoryReaction::Kept
         );
         assert_eq!(store.message_count().unwrap(), 1);
+        assert!(
+            !store
+                .write_history_batch(|batch| batch.insert_call(call))
+                .unwrap()
+        );
         let changes = observer.0.lock().unwrap();
         assert_eq!(
             changes
@@ -275,7 +336,8 @@ mod tests {
                 Table::Contacts,
                 Table::Chats,
                 Table::Messages,
-                Table::Reactions
+                Table::Reactions,
+                Table::Calls
             ]
         );
     }

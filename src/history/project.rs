@@ -202,11 +202,13 @@ pub fn import_reaction(record: &[u8], received_at_ms: i64) -> Result<Reaction> {
     })
 }
 
-/// A peer device the sender knew, or `None` when its id is not the one its key derives — a hint
-/// that would pin the wrong key is dropped, not trusted.
+/// A peer device hint as a row. A malformed X25519 key or an id that does not derive from it
+/// is skipped; the projection does not establish that the device belongs to the account.
 pub fn import_peer_device(record: &[u8], now_ms: i64) -> Result<Option<PeerDevice>> {
     let r = records::PeerDeviceRecord::decode(record)?;
-    if crate::device_id::derive_device_id(&r.identity_key) != r.device_id.to_lowercase() {
+    if r.identity_key.len() != 32
+        || crate::device_id::derive_device_id(&r.identity_key) != r.device_id.to_lowercase()
+    {
         return Ok(None);
     }
     Ok(Some(PeerDevice {

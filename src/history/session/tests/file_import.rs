@@ -1,9 +1,12 @@
 use super::*;
 use crate::history::file_import::{
-    FileImportError, FileImportSummary, FileTranscriptImport, ReactionImportSummary,
+    CallImportSummary, DeviceHintSummary, FileImportError, FileImportSummary, FileTranscriptImport,
+    ReactionImportSummary,
 };
 use crate::history::records::{self, MessageBody, MessageRecord};
-use construct_store::{Chat, Contact, Message, Reaction, Store, delivery, payload};
+use construct_store::{
+    CallRecord, Chat, Contact, Message, PeerDevice, Reaction, Store, delivery, payload,
+};
 
 const PEER: [u8; 16] = [2; 16];
 const OTHER_PEER: [u8; 16] = [3; 16];
@@ -49,6 +52,10 @@ struct Transfer {
 
 impl Transfer {
     fn new(rows: &[(u8, Vec<u8>)]) -> Self {
+        Self::with_media(rows, None)
+    }
+
+    fn with_media(rows: &[(u8, Vec<u8>)], media: Option<&[u8]>) -> Self {
         let old = TestDevice::new(1);
         let new = TestDevice::new(7);
         let mut sender = Sender::file(&old, USER, &new.peer()).unwrap();
@@ -62,6 +69,17 @@ impl Transfer {
             .unwrap();
         for (kind, row) in rows {
             sender.push_record(*kind, row, &mut file).unwrap();
+        }
+        if let Some(bytes) = media {
+            sender
+                .begin_media(
+                    "00000000-0000-4000-8000-000000000078",
+                    "image/jpeg",
+                    bytes.len() as u64,
+                    &mut file,
+                )
+                .unwrap();
+            sender.push_media(bytes, &mut file).unwrap();
         }
         sender.finish(&mut file).unwrap();
         Self { old, new, file }
@@ -337,27 +355,157 @@ fn reactions_only_land_for_existing_messages_and_never_replace_local_reactions()
 }
 
 #[test]
+fn calls_are_additive_and_device_hints_cannot_seed_routing() {
+    let store = store();
+    let peer = records::dashed(&PEER).unwrap();
+    store
+        .upsert_contact(&Contact {
+            id: peer.clone(),
+            display_name: "Local name".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let held_call = CallRecord {
+        id: "LOCAL-CALL".into(),
+        peer_user_id: peer.clone(),
+        peer_name: "Kept name".into(),
+        direction: 1,
+        status: 1,
+        started_at: Some(2_000),
+        ..Default::default()
+    };
+    store.upsert_call(&held_call).unwrap();
+
+    let key = vec![23; 32];
+    let id = crate::device_id::derive_device_id(&key);
+    let held_device = PeerDevice {
+        device_id: id.clone(),
+        account_id: peer.clone(),
+        identity_key: key.clone(),
+        first_seen_at: 77,
+    };
+    store.record_peer_device(&held_device).unwrap();
+    let new_key = vec![24; 32];
+    let new_id = crate::device_id::derive_device_id(&new_key);
+    let short_key = vec![25; 31];
+    let short_id = crate::device_id::derive_device_id(&short_key);
+    let hint = |account: [u8; 16], device_id: &str, identity: &[u8]| {
+        (
+            record_type::PEER_DEVICE,
+            records::PeerDeviceRecord {
+                account_id: account.to_vec(),
+                device_id: device_id.into(),
+                identity_key: identity.to_vec(),
+                first_seen_at_unix: 5,
+            }
+            .encode(),
+        )
+    };
+    let call = |id: &str, account: [u8; 16]| {
+        (
+            record_type::CALL,
+            records::CallRecord {
+                id: id.into(),
+                peer_user_id: account.to_vec(),
+                is_outgoing: true,
+                started_at_unix: 7,
+                duration_seconds: 9,
+                ..Default::default()
+            }
+            .encode(),
+        )
+    };
+    let transfer = Transfer::new(&[
+        hint(PEER, &id, &key),
+        hint(OTHER_PEER, &id, &key),
+        hint(PEER, &new_id, &new_key),
+        hint(PEER, &id, &new_key),
+        hint(PEER, &short_id, &short_key),
+        call("local-call", OTHER_PEER),
+        call("from-file-call", PEER),
+    ]);
+
+    let (summary, outcome) = transfer.import(&store, &transfer.file);
+    outcome.unwrap();
+    assert_eq!(
+        summary.calls,
+        CallImportSummary {
+            inserted: 1,
+            kept: 1
+        }
+    );
+    assert_eq!(
+        summary.device_hints,
+        DeviceHintSummary {
+            matched_local: 1,
+            unmatched: 2,
+            invalid: 2
+        }
+    );
+    let calls = store.calls(10).unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[1], held_call,
+        "the locally recorded outcome and peer win"
+    );
+    let imported = &calls[0];
+    assert_eq!(imported.id, "from-file-call");
+    assert_eq!(imported.peer_user_id, peer);
+    assert_eq!(imported.peer_name, "Local name");
+    assert_eq!(
+        (imported.started_at, imported.ended_at),
+        (Some(7_000), Some(16_000))
+    );
+    assert_eq!(
+        store.all_peer_devices().unwrap().as_slice(),
+        std::slice::from_ref(&held_device)
+    );
+    assert!(store.peer_device(&new_id).unwrap().is_none());
+    assert!(
+        store
+            .peer_devices(&records::dashed(&OTHER_PEER).unwrap())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store.message_count().unwrap(),
+        0,
+        "not a transcript projection yet"
+    );
+
+    let (replay, outcome) = transfer.import(&store, &transfer.file);
+    outcome.unwrap();
+    assert_eq!(
+        replay.calls,
+        CallImportSummary {
+            inserted: 0,
+            kept: 2
+        }
+    );
+    assert_eq!(replay.device_hints, summary.device_hints);
+    assert_eq!(store.calls(10).unwrap(), calls);
+    assert_eq!(store.all_peer_devices().unwrap(), [held_device]);
+}
+
+#[test]
 fn an_unimplemented_record_never_counts_as_a_successful_import() {
     let chat_record = records::ChatRecord {
         other_user_id: OTHER_PEER.to_vec(),
         is_pinned: true,
         ..Default::default()
     };
-    let call = records::CallRecord {
-        id: "not-supported-yet".into(),
-        peer_user_id: OTHER_PEER.to_vec(),
-        ..Default::default()
-    };
-    let transfer = Transfer::new(&[
-        (record_type::CHAT, chat_record.encode()),
-        (record_type::CALL, call.encode()),
-        (record_type::MESSAGE, record("must-not-land", OTHER_PEER)),
-    ]);
+    let transfer = Transfer::with_media(
+        &[
+            (record_type::CHAT, chat_record.encode()),
+            (record_type::MESSAGE, record("must-not-land", OTHER_PEER)),
+        ],
+        Some(b"fixture media"),
+    );
     let store = store();
     let (summary, result) = transfer.import(&store, &transfer.file);
     assert!(matches!(
         result,
-        Err(FileImportError::UnsupportedRecord(record_type::CALL))
+        Err(FileImportError::UnsupportedRecord(record_type::MEDIA_BLOB))
     ));
     assert_eq!(summary, FileImportSummary::default());
     assert_eq!(store.message_count().unwrap(), 0);
