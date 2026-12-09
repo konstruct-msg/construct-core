@@ -576,7 +576,7 @@ impl SessionLifecycleManager {
 
     pub(super) fn seal_envelope(&self, contact_id: &str, wire_payload: &[u8]) -> Option<Vec<u8>> {
         let session = self.client.get_session(contact_id)?;
-        if session.messaging_session().prekey_header().is_some() {
+        if session.messaging_session().is_sending_first_flights() {
             return None;
         }
         self.client
@@ -893,14 +893,10 @@ impl SessionLifecycleManager {
     /// initiator's proof. Until then the initiator seals with it and the responder opens the later
     /// first flights with it (`crypto::sealed_sender::first_flight`).
     fn close_first_flights(&mut self, contact_id: &str) {
-        use crate::crypto::kyber_prekey_auth::PqAuthentication;
         let Some(session) = self.client.get_session(contact_id) else {
             return;
         };
-        let ratchet = session.messaging_session();
-        if ratchet.prekey_header().is_some()
-            || ratchet.pq_authentication() == PqAuthentication::Received
-        {
+        if session.messaging_session().needs_first_flight_key() {
             return;
         }
         let session_id = session.session_id().to_string();
@@ -1298,10 +1294,7 @@ impl SessionLifecycleManager {
         }
         // A session still in its first flights needs their key — the initiator to seal them, the
         // responder to open the later ones. One made by core 0.26 has none: renewed like the above.
-        let in_first_flights = ratchet.prekey_header().is_some()
-            || ratchet.pq_authentication()
-                == crate::crypto::kyber_prekey_auth::PqAuthentication::Received;
-        if in_first_flights
+        if ratchet.needs_first_flight_key()
             && self
                 .client
                 .envelopes()

@@ -142,6 +142,17 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         self.prekey_header.as_ref()
     }
 
+    /// The initiator still attaches the handshake header until the responder answers.
+    pub(crate) fn is_sending_first_flights(&self) -> bool {
+        self.prekey_header.is_some()
+    }
+
+    /// Keep the key while sealing first flights as initiator or opening them as responder.
+    /// A responder can send a ratchet envelope before the initiator proves its identity.
+    pub(crate) fn needs_first_flight_key(&self) -> bool {
+        self.is_sending_first_flights() || self.pq_authentication == PqAuthentication::Received
+    }
+
     pub fn pq_authentication(&self) -> PqAuthentication {
         self.pq_authentication
     }
