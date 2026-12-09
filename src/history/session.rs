@@ -963,6 +963,129 @@ mod tests {
         );
     }
 
+    /// The file path used after scanning an offer QR (Flow A). This is a contract test for the
+    /// importer: use the real file receiver, record projection and store, without a UI or network.
+    #[cfg(feature = "store")]
+    #[test]
+    fn a_file_after_offer_qr_releases_rows_only_with_the_matching_account_and_pin() {
+        use crate::history::project::{self, MessageExport, MessageImport};
+        use construct_store::{Chat, Contact, Insert, Message, Store, payload};
+
+        let old = TestDevice::new(1);
+        let new = TestDevice::new(7);
+        let known = old.peer().known();
+        let fingerprint =
+            crate::history::discovery::qr_fingerprint(&known.identity_public, &known.hybrid_public);
+        let mut other_fingerprint = fingerprint;
+        other_fingerprint[0] ^= 1;
+
+        let own = "00000000-0000-4000-8000-000000000001";
+        let peer = "00000000-0000-4000-8000-000000000002";
+        let chat = "history-test-chat";
+        let snapshot = Message {
+            id: "history-test-message".into(),
+            from_user_id: peer.into(),
+            to_user_id: own.into(),
+            timestamp: 1_000,
+            body: payload::encode(payload::kind::TEXT, b"saved on the offering device"),
+            ..Default::default()
+        };
+        let MessageExport::Record { record, .. } =
+            project::export_message(&snapshot, own, Some(peer))
+        else {
+            panic!("the fixture must export a transcript message");
+        };
+        let mut sender = Sender::file(&old, USER, &new.peer()).unwrap();
+        let mut file = sender.first_frame().to_vec();
+        sender
+            .push_record(
+                record_type::MANIFEST,
+                &manifest(sender.snapshot_id(), 3),
+                &mut file,
+            )
+            .unwrap();
+        sender
+            .push_record(record_type::MESSAGE, &record, &mut file)
+            .unwrap();
+        sender.finish(&mut file).unwrap();
+
+        let open_file = |user, pin: Pin| {
+            let mut receiver = Receiver::new(Source::File, user);
+            let (mut events, mut at) = (Vec::new(), 0);
+            let status = drive(&mut receiver, &file, &mut at, &mut events)?;
+            assert_eq!(
+                status,
+                Status::AwaitKeys {
+                    sender_device_id: device_id_raw(&old.identity_public().unwrap()),
+                }
+            );
+            assert!(events.is_empty(), "no records before checking the source");
+            assert_eq!(receiver.accept(&new, &known, &pin)?, None);
+            assert_eq!(
+                drive(&mut receiver, &file, &mut at, &mut events)?,
+                Status::Done
+            );
+            receiver.end_of_input()?;
+            assert_eq!(at, file.len());
+            Ok(events)
+        };
+        assert_eq!(
+            open_file([9; 16], Pin::Fingerprint(fingerprint)),
+            Err(HistoryFailure::UserMismatch)
+        );
+        assert_eq!(
+            open_file(USER, Pin::Absent),
+            Err(HistoryFailure::QrPinAbsent)
+        );
+        assert_eq!(
+            open_file(USER, Pin::Fingerprint(other_fingerprint)),
+            Err(HistoryFailure::QrPinMismatch)
+        );
+
+        let store = Store::open_in_memory(&[17; 32]).unwrap();
+        store
+            .insert_contact(&Contact {
+                id: peer.into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .insert_chat(&Chat {
+                id: chat.into(),
+                peer_id: peer.into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(store.message(&snapshot.id).unwrap().is_none());
+        let mut messages = open_file(USER, Pin::Fingerprint(fingerprint))
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Record {
+                    record_type: record_type::MESSAGE,
+                    proto,
+                } => Some(proto),
+                _ => None,
+            });
+        let Some(MessageImport::Row {
+            peer_id,
+            mut message,
+        }) = messages
+            .next()
+            .map(|record| project::import_message(&record, own).unwrap())
+        else {
+            panic!("the verified file must yield a storable message");
+        };
+        assert_eq!(peer_id, peer);
+        assert!(messages.next().is_none());
+        message.chat_id = chat.into();
+        assert_eq!(
+            store.insert_message(&message, None).unwrap(),
+            Insert::Inserted
+        );
+        assert_eq!(store.message(&snapshot.id).unwrap().unwrap(), *message);
+    }
+
     /// The manifest must name the snapshot the opening announced: an encoder that fills the two
     /// carriers differently is refused before any record is applied.
     #[test]
