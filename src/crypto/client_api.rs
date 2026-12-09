@@ -469,6 +469,13 @@ where
             .map_err(|e| e.to_string())
     }
 
+    pub(crate) fn open_session_envelope(
+        &self,
+        envelope: &[u8],
+    ) -> Option<crate::crypto::sealed_sender::book::OpenedEnvelope> {
+        self.envelopes.open(envelope)
+    }
+
     /// Reply on the envelope pair that carried the unread message, even if it is retired.
     pub(crate) fn seal_decryption_error_reply(
         &self,
@@ -1421,6 +1428,25 @@ where
 pub type ClassicClient<P> = Client<P, X3DHProtocol<P>, DoubleRatchetSession<P>>;
 
 impl ClassicClient<crate::crypto::suites::classic::ClassicSuiteProvider> {
+    /// Seal on the current ratchet's pair once the initiator is no longer sending first flights.
+    pub(crate) fn seal_session_envelope(
+        &self,
+        contact_id: &str,
+        wire_payload: &[u8],
+    ) -> Option<Vec<u8>> {
+        let session = self.get_session(contact_id)?;
+        if session.messaging_session().is_sending_first_flights() {
+            return None;
+        }
+        self.envelopes
+            .seal(
+                session.session_id(),
+                crate::crypto::sealed_sender::envelope::EnvelopeKind::Ratchet,
+                wire_payload,
+            )
+            .ok()
+    }
+
     /// Check that the restored state belongs to this client and the named peer.
     pub(crate) fn verify_session_record_identity(
         &self,
