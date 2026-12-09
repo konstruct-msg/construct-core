@@ -599,37 +599,8 @@ impl SessionLifecycleManager {
         wire_payload: &[u8],
         certificate: &[u8],
     ) -> Result<Option<Vec<u8>>, String> {
-        use crate::crypto::sealed_sender::first_flight;
-        if crate::device_id::derive_device_id(recipient_identity) != contact_id {
-            return Err(format!(
-                "FIRST_FLIGHT_WRONG_KEY: the identity key given does not derive to {}",
-                crate::utils::diagnostics::id_prefix(contact_id)
-            ));
-        }
-        let Some(handshake) = first_flight::handshake_of_wire(wire_payload) else {
-            return Ok(None);
-        };
-        let session = self
-            .client
-            .get_session(contact_id)
-            .ok_or_else(|| format!("FIRST_FLIGHT_NO_SESSION: {}", contact_id))?;
-        let filed = self
-            .client
-            .envelopes()
-            .first_flight_of_session(session.session_id())
-            .ok_or_else(|| {
-                "FIRST_FLIGHT_NO_KEY: the session has no first-flight key — answered, or made by \
-                 a core older than 0.27"
-                    .to_string()
-            })?;
-        if handshake.ciphertext_hash() != filed.ciphertext_hash {
-            return Err(
-                "FIRST_FLIGHT_OTHER_HANDSHAKE: the payload was written on another state".into(),
-            );
-        }
-        first_flight::seal(&filed.key, recipient_identity, wire_payload, certificate)
-            .map(Some)
-            .map_err(|e| e.to_string())
+        self.client
+            .seal_first_flight(contact_id, recipient_identity, wire_payload, certificate)
     }
 
     pub(super) fn init_pqxdh_initiator(
@@ -811,7 +782,7 @@ impl SessionLifecycleManager {
                         self.reorder_stats
                             .record_decrypted(before, &after, msg.pq_message_epoch);
                     }
-                    self.close_first_flights(contact_id);
+                    self.client.close_first_flights(contact_id);
                     return Ok(plaintext);
                 }
                 Err(e) if e.starts_with(MESSAGE_KEY_CONSUMED) => return Err(e),
@@ -867,23 +838,8 @@ impl SessionLifecycleManager {
             "a previous state decrypted — promoted to current"
         );
         self.install_current(contact_id, promoted.session);
-        self.close_first_flights(contact_id);
+        self.client.close_first_flights(contact_id);
         Ok(plaintext)
-    }
-
-    /// Drop the current session's first-flight key once no first flight can be written or arrive
-    /// on it: the initiator has its answer (no header to attach), and the responder has the
-    /// initiator's proof. Until then the initiator seals with it and the responder opens the later
-    /// first flights with it (`crypto::sealed_sender::first_flight`).
-    fn close_first_flights(&mut self, contact_id: &str) {
-        let Some(session) = self.client.get_session(contact_id) else {
-            return;
-        };
-        if session.messaging_session().needs_first_flight_key() {
-            return;
-        }
-        let session_id = session.session_id().to_string();
-        self.client.envelopes_mut().clear_first_flight(&session_id);
     }
 
     /// How late messages have arrived since the process started (PQR-4).
