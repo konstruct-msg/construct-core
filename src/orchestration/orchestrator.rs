@@ -5980,7 +5980,7 @@ mod pqxdh_v2_tests {
     /// Until the peer answers, the handshake header rides on every message and the peer has no
     /// session to find a tag in: the first flight goes with a certificate.
     ///
-    /// Mutation: drop the `prekey_header` check in `seal_envelope` — this reddens.
+    /// Mutation: drop the first-flight check in `Client::seal_session_envelope` — this reddens.
     #[test]
     fn the_first_flight_is_not_an_envelope() {
         let ((mut alice, _), (mut bob, bob_id)) = named_pair();
@@ -6002,8 +6002,14 @@ mod pqxdh_v2_tests {
         let wire = alice.encrypt_bytes_for(&bob_id, b"late").unwrap();
         let envelope = alice.seal_envelope(&bob_id, &wire).unwrap();
         assert!(!bob.open_envelope(&envelope).unwrap().retired);
+        let reply = bob.encrypt_bytes_for(&alice_id, b"reply").unwrap();
+        assert!(bob.seal_envelope(&alice_id, &reply).is_some());
 
         assert!(bob.remove_session_by_contact(&alice_id));
+        assert!(
+            bob.seal_envelope(&alice_id, &reply).is_none(),
+            "a retained pair cannot seal a ratchet body without its current session"
+        );
         assert!(bob.get_session_health(&alice_id).is_none());
         assert_eq!(
             bob.lifecycle.previous_state_count(&alice_id),

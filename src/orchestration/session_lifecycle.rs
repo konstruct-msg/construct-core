@@ -573,25 +573,14 @@ impl SessionLifecycleManager {
     // ── Sealed envelopes ──────────────────────────────────────────────────────
 
     pub(super) fn seal_envelope(&self, contact_id: &str, wire_payload: &[u8]) -> Option<Vec<u8>> {
-        let session = self.client.get_session(contact_id)?;
-        if session.messaging_session().is_sending_first_flights() {
-            return None;
-        }
-        self.client
-            .envelopes()
-            .seal(
-                session.session_id(),
-                crate::crypto::sealed_sender::envelope::EnvelopeKind::Ratchet,
-                wire_payload,
-            )
-            .ok()
+        self.client.seal_session_envelope(contact_id, wire_payload)
     }
 
     pub(super) fn open_envelope(
         &self,
         envelope: &[u8],
     ) -> Option<crate::crypto::sealed_sender::book::OpenedEnvelope> {
-        self.client.envelopes().open(envelope)
+        self.client.open_session_envelope(envelope)
     }
 
     pub(super) fn encrypt_with_prekey_header(
