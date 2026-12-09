@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::crypto::client_api::ClassicClient;
+use crate::crypto::client_api::{ClassicClient, MissingSessionEnvelope};
 use crate::crypto::decryption_error::{BoxOpenError, DecryptionError};
 use crate::crypto::device_certificate::{CertError, DeviceKeys, LinkEvidence};
 use crate::crypto::handshake::{PqxdhInput, x3dh::X3DHPublicKeyBundle};
@@ -1202,7 +1202,7 @@ impl SessionLifecycleManager {
             // Made by a core older than the envelope: nothing can be sealed on it, and what the
             // peer writes on it arrives as an envelope it cannot be found by. Dropped, as a
             // retired suite's states are.
-            if !self.client.envelopes().has_session(ratchet.session_id()) {
+            if !self.client.has_session_envelope_pair(ratchet.session_id()) {
                 tracing::info!(
                     target: "crypto::session",
                     "dropping a previous state with no envelope keys (predates the envelope)"
@@ -1218,30 +1218,21 @@ impl SessionLifecycleManager {
 
         let ratchet = DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(serializable)
             .map_err(|e| format!("from_serializable: {}", e))?;
-        // A state made before the envelope has no keys in the book — they derive from the
-        // handshake root, which is not kept — so nothing could be sealed on it. Refused like a
-        // retired suite: the platform treats the session as absent, and the next send opens one.
-        if !self.client.envelopes().has_session(ratchet.session_id()) {
-            return Err(format!(
-                "{SESSION_PREDATES_ENVELOPE}: session {} has no envelope keys",
-                crate::utils::diagnostics::id_prefix(ratchet.session_id())
-            ));
-        }
-        // A session still in its first flights needs their key — the initiator to seal them, the
-        // responder to open the later ones. One made by core 0.26 has none: renewed like the above.
-        if ratchet.needs_first_flight_key()
-            && self
-                .client
-                .envelopes()
-                .first_flight_of_session(ratchet.session_id())
-                .is_none()
-        {
-            return Err(format!(
-                "{SESSION_PREDATES_ENVELOPE}: session {} is in its first flights and has no \
-                 first-flight key",
-                crate::utils::diagnostics::id_prefix(ratchet.session_id())
-            ));
-        }
+        // Refuse an unusable top state (current or retired): the platform will open a new one.
+        self.client
+            .verify_restored_session_envelope(&ratchet)
+            .map_err(|missing| {
+                let reason = match missing {
+                    MissingSessionEnvelope::Pair => "has no envelope keys",
+                    MissingSessionEnvelope::FirstFlightKey => {
+                        "is in its first flights and has no first-flight key"
+                    }
+                };
+                format!(
+                    "{SESSION_PREDATES_ENVELOPE}: session {} {reason}",
+                    crate::utils::diagnostics::id_prefix(ratchet.session_id())
+                )
+            })?;
         match retired {
             // The top of the record is a retired state, not a current one.
             Some(mark) => {
@@ -1603,6 +1594,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn restore_drops_only_the_previous_state_without_an_envelope_pair() {
+        use crate::cfe::{CfeMessageType, encode};
+        use zeroize::Zeroizing;
+
+        let (mut alice, mut bob, alice_id, bob_id) = make_session_pair();
+        let old_id = bob.active_session_id(&alice_id).unwrap();
+        reopen(&mut alice, &mut bob, &alice_id, &bob_id);
+        let current_id = bob.active_session_id(&alice_id).unwrap();
+        let message = alice
+            .client
+            .encrypt_message(&bob_id, b"on the current session")
+            .unwrap();
+        let saved = Zeroizing::new(bob.export_session_bytes_for(&alice_id).unwrap());
+        let coordination = Zeroizing::new(
+            bob.export_orchestrator_state_cfe(&Default::default())
+                .unwrap(),
+        );
+        let mut record = decode_orchestrator_state(&coordination);
+        assert_eq!(record.envelope_book.len(), 2);
+        record
+            .envelope_book
+            .retain(|entry| entry.session_id != old_id);
+        assert_eq!(record.envelope_book.len(), 1);
+        let coordination =
+            Zeroizing::new(encode(CfeMessageType::OrchestratorState, &record).unwrap());
+
+        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let mut restored = SessionLifecycleManager::new(client, bob_id);
+        restored
+            .import_orchestrator_state_cfe(&coordination)
+            .unwrap();
+        restored.import_session_bytes(&alice_id, &saved).unwrap();
+        assert_eq!(restored.previous_state_count(&alice_id), 0);
+        assert_eq!(restored.active_session_id(&alice_id), Some(current_id));
+        assert_eq!(
+            restored
+                .decrypt_ratchet_message(&alice_id, &message)
+                .unwrap(),
+            b"on the current session"
+        );
+    }
+
     /// A replaced state is kept for `PREVIOUS_STATE_TTL_SECONDS` and no longer.
     ///
     /// Mutation: skip the age filter in `prune_previous` — this reddens.
@@ -1863,7 +1897,7 @@ mod tests {
     /// envelope, or restored without the orchestrator state — is refused: nothing can be sealed
     /// on it, and the platform treats it as absent so the next send opens one.
     ///
-    /// Mutation: drop the `has_session` check on the current state in `import_session_bytes`.
+    /// Mutation: skip the pair check in `Client::verify_restored_session_envelope`.
     #[test]
     fn a_session_with_no_envelope_keys_is_refused() {
         let (alice, _bob, alice_id, bob_device_id) = make_session_pair();
