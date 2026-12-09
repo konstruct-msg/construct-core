@@ -1093,7 +1093,7 @@ impl SessionLifecycleManager {
                     fingerprint: serde_bytes::ByteBuf::from(fp.to_vec()),
                 })
                 .collect(),
-            envelope_book: self.client.envelopes().to_cfe(),
+            envelope_book: self.client.snapshot_envelope_book(),
             spk_epochs: self
                 .spk_epochs
                 .iter()
@@ -1159,10 +1159,8 @@ impl SessionLifecycleManager {
             .filter(|e| e.epoch > 0)
             .map(|e| (e.device_id, e.epoch))
             .collect();
-        let mut envelopes =
-            crate::crypto::sealed_sender::book::EnvelopeBook::from_cfe(&state.envelope_book);
-        envelopes.prune(self.clock.now_secs());
-        *self.client.envelopes_mut() = envelopes;
+        self.client
+            .restore_envelope_book(&state.envelope_book, || self.clock.now_secs());
 
         // Return init_locks for the caller to restore.
         Ok(state.init_locks.into_iter().collect())
@@ -2119,6 +2117,73 @@ mod tests {
             crate::cfe::CfeMessageType::OrchestratorState,
         )
         .expect("orchestrator state decodes")
+    }
+
+    #[test]
+    fn restoring_the_envelope_book_replaces_it_and_drops_expired_pairs() {
+        use crate::crypto::sealed_sender::book::{EnvelopeBook, RETIRED_RETENTION_SECS};
+        use crate::crypto::sealed_sender::envelope::{EnvelopeKind, EnvelopePair};
+        use crate::orchestration::clock::MockClock;
+        use zeroize::Zeroizing;
+
+        let now = RETIRED_RETENTION_SECS + 10;
+        let clock = Arc::new(MockClock::new(now * 1_000));
+        let fresh = || {
+            SessionLifecycleManager::new_with_clock(
+                ClassicClient::<ClassicSuiteProvider>::new().unwrap(),
+                "alice".to_owned(),
+                clock.clone(),
+            )
+        };
+        let mut source = fresh();
+        let book = source.client.envelopes_mut();
+        for (root, id) in [(1, "expired"), (2, "late"), (3, "active")] {
+            book.register("bob", id, EnvelopePair::derive(&[root; 32], "alice", "bob"));
+        }
+        book.retire_session("expired", now - RETIRED_RETENTION_SECS);
+        book.retire_session("late", now - RETIRED_RETENTION_SECS + 1);
+        let locks = Default::default();
+        let saved = Zeroizing::new(source.export_orchestrator_state_cfe(&locks).unwrap());
+        assert_eq!(decode_orchestrator_state(&saved).envelope_book.len(), 3);
+
+        let mut restored = fresh();
+        restored.client.envelopes_mut().register(
+            "carol",
+            "local-only",
+            EnvelopePair::derive(&[4; 32], "alice", "carol"),
+        );
+        restored.import_orchestrator_state_cfe(&saved).unwrap();
+        let exported = Zeroizing::new(restored.export_orchestrator_state_cfe(&locks).unwrap());
+        let record = decode_orchestrator_state(&exported);
+        let ids: Vec<_> = record
+            .envelope_book
+            .iter()
+            .map(|e| e.session_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["active", "late"],
+            "restore replaces the book and prunes at the retention boundary"
+        );
+
+        let mut peer = EnvelopeBook::new();
+        peer.register(
+            "alice",
+            "late",
+            EnvelopePair::derive(&[2; 32], "bob", "alice"),
+        );
+        let envelope = peer
+            .seal("late", EnvelopeKind::Ratchet, b"late body")
+            .unwrap();
+        let opened = restored
+            .open_envelope(&envelope)
+            .expect("the restored pair opens the late envelope");
+        assert!(opened.retired);
+        assert_eq!(
+            (opened.session_id.as_str(), opened.device.as_str()),
+            ("late", "bob")
+        );
+        assert_eq!(opened.body, b"late body");
     }
 
     #[test]

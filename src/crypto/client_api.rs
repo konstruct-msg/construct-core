@@ -1154,6 +1154,21 @@ where
         &mut self.envelopes
     }
 
+    pub(crate) fn snapshot_envelope_book(&self) -> Vec<crate::cfe::CfeEnvelopeEntryV1> {
+        self.envelopes.to_cfe()
+    }
+
+    /// Replace the book with the saved entries that are still usable at restore time.
+    pub(crate) fn restore_envelope_book(
+        &mut self,
+        entries: &[crate::cfe::CfeEnvelopeEntryV1],
+        now_secs: impl FnOnce() -> u64,
+    ) {
+        let mut book = crate::crypto::sealed_sender::book::EnvelopeBook::from_cfe(entries);
+        book.prune(now_secs());
+        self.envelopes = book;
+    }
+
     /// Remove the current session with `contact_id`. Its envelope pair is retired, not removed:
     /// the peer may still be writing on it, and the pair is how it is named and answered
     /// (`crypto::sealed_sender::book`).
