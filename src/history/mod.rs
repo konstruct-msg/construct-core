@@ -17,6 +17,8 @@
 pub mod channel;
 pub mod cth1;
 pub mod discovery;
+#[cfg(feature = "store")]
+pub mod file_import;
 pub mod frames;
 pub mod media_gate;
 #[cfg(feature = "store")]
