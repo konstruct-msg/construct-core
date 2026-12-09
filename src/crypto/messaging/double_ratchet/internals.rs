@@ -132,6 +132,13 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         self.pq_authentication = authentication;
     }
 
+    /// Begin the initiator's first flight after the peer's bundle has been verified.
+    pub(crate) fn start_initiator_first_flight(&mut self, header: PrekeyHeader) {
+        self.mark_pqxdh_v2(PqAuthentication::Authenticated);
+        self.expect_identity_answer();
+        self.set_prekey_header(header);
+    }
+
     /// INITIATOR: the header the first flight carries (see `PrekeyHeader`).
     pub fn set_prekey_header(&mut self, header: PrekeyHeader) {
         self.prekey_header = Some(header);

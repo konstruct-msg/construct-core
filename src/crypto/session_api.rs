@@ -55,6 +55,7 @@
 use crate::crypto::SuiteID;
 use crate::crypto::handshake::KeyAgreement;
 use crate::crypto::messaging::SecureMessaging;
+use crate::crypto::messaging::double_ratchet::{EncryptedRatchetMessage, PrekeyHeader};
 use crate::crypto::provider::CryptoProvider;
 use std::marker::PhantomData;
 
@@ -436,6 +437,19 @@ pub type ClassicSession<P> = Session<
     crate::crypto::handshake::x3dh::X3DHProtocol<P>,
     crate::crypto::messaging::double_ratchet::DoubleRatchetSession<P>,
 >;
+
+impl<P: CryptoProvider> ClassicSession<P> {
+    pub(crate) fn encrypt_with_prekey_header(
+        &mut self,
+        plaintext: &[u8],
+    ) -> Result<(EncryptedRatchetMessage, Option<PrekeyHeader>), String> {
+        self.messaging_session.encrypt_with_prekey_header(plaintext)
+    }
+
+    pub(crate) fn start_initiator_first_flight(&mut self, header: PrekeyHeader) {
+        self.messaging_session.start_initiator_first_flight(header);
+    }
+}
 
 #[cfg(test)]
 mod tests {

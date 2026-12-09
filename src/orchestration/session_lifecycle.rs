@@ -678,11 +678,7 @@ impl SessionLifecycleManager {
         let _ = self.client.take_pending_otpk_id(contact_id);
         self.pin_hybrid_identity(contact_id, hybrid_pin);
         if let Some(session) = self.client.get_session_mut(contact_id) {
-            let ratchet = session.messaging_session_mut();
-            ratchet
-                .mark_pqxdh_v2(crate::crypto::kyber_prekey_auth::PqAuthentication::Authenticated);
-            ratchet.expect_identity_answer();
-            ratchet.set_prekey_header(header);
+            session.start_initiator_first_flight(header);
         }
         // Every first flight is sealed with this key, until the peer answers.
         self.client.file_first_flight(contact_id, || first_flight);
