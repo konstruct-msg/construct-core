@@ -1130,7 +1130,7 @@ impl From<crate::history::HistoryFailure> for HistoryError {
     }
 }
 
-fn history_user_id(user_id: Vec<u8>) -> Result<[u8; 16], HistoryError> {
+pub(super) fn history_user_id(user_id: Vec<u8>) -> Result<[u8; 16], HistoryError> {
     user_id.try_into().map_err(|_| HistoryError::Malformed)
 }
 
@@ -1161,6 +1161,15 @@ impl HistoryPeerKeys {
 pub struct HistoryKnownKeys {
     pub identity_public: Vec<u8>,
     pub hybrid_public: Vec<u8>,
+}
+
+impl From<HistoryKnownKeys> for crate::history::frames::KnownKeys {
+    fn from(keys: HistoryKnownKeys) -> Self {
+        Self {
+            identity_public: keys.identity_public,
+            hybrid_public: keys.hybrid_public,
+        }
+    }
 }
 
 pub enum HistoryPin {
@@ -1249,6 +1258,20 @@ pub enum HistoryStatus {
     AwaitKeys { sender_device_id: String },
     Skipped,
     Done,
+}
+
+impl From<crate::history::session::Status> for HistoryStatus {
+    fn from(status: crate::history::session::Status) -> Self {
+        use crate::history::session::Status;
+        match status {
+            Status::NeedMore => Self::NeedMore,
+            Status::AwaitKeys { sender_device_id } => Self::AwaitKeys {
+                sender_device_id: hex::encode(sender_device_id),
+            },
+            Status::Skipped => Self::Skipped,
+            Status::Done => Self::Done,
+        }
+    }
 }
 
 pub struct HistoryStep {
@@ -1347,7 +1370,6 @@ impl HistoryReceiver {
     }
 
     pub fn feed(&self, data: Vec<u8>) -> Result<HistoryStep, HistoryError> {
-        use crate::history::session::Status;
         let (events, status) = self.lock().feed(&data)?;
         let events = self
             .media
@@ -1356,14 +1378,7 @@ impl HistoryReceiver {
             .filter(events);
         Ok(HistoryStep {
             events: events.into_iter().map(HistoryEvent::from).collect(),
-            status: match status {
-                Status::NeedMore => HistoryStatus::NeedMore,
-                Status::AwaitKeys { sender_device_id } => HistoryStatus::AwaitKeys {
-                    sender_device_id: hex::encode(sender_device_id),
-                },
-                Status::Skipped => HistoryStatus::Skipped,
-                Status::Done => HistoryStatus::Done,
-            },
+            status: status.into(),
         })
     }
 
@@ -1372,7 +1387,7 @@ impl HistoryReceiver {
         known: HistoryKnownKeys,
         pin: HistoryPin,
     ) -> Result<Option<Vec<u8>>, HistoryError> {
-        use crate::history::frames::{KnownKeys, Pin};
+        use crate::history::frames::Pin;
         let pin = match pin {
             HistoryPin::Fingerprint { fingerprint } => Pin::Fingerprint(
                 fingerprint
@@ -1382,13 +1397,10 @@ impl HistoryReceiver {
             HistoryPin::BundleOnly => Pin::BundleOnly,
             HistoryPin::Absent => Pin::Absent,
         };
-        let known = KnownKeys {
-            identity_public: known.identity_public,
-            hybrid_public: known.hybrid_public,
-        };
         let mut receiver = self.lock();
-        let orch = self.core.inner.lock().unwrap_or_else(|p| p.into_inner());
-        Ok(receiver.accept(&*orch, &known, &pin)?)
+        Ok(self
+            .core
+            .with_history_keys(|keys| receiver.accept(keys, &known.into(), &pin))?)
     }
 
     pub fn end_of_input(&self) -> Result<(), HistoryError> {
@@ -2642,6 +2654,14 @@ impl OrchestratorCore {
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let sender = crate::history::session::Sender::file(&*orch, user_id, &peer)?;
         Ok(Arc::new(HistorySender::new(sender)))
+    }
+
+    pub(super) fn with_history_keys<T>(
+        &self,
+        f: impl FnOnce(&dyn crate::history::session::DeviceKeys) -> T,
+    ) -> T {
+        let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        f(&*orch)
     }
 
     pub fn history_receive(

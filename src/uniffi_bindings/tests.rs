@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod history_file_import;
 mod session_restore;
 
 fn bundle_fields_to_binary(fields: RegistrationBundleFields) -> BinaryKeyBundle {

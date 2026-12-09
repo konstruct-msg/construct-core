@@ -99,6 +99,13 @@ mod local_store_bindings;
 #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
 pub use local_store_bindings::*;
 
+#[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
+mod history_file_bindings;
+#[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
+pub use history_file_bindings::{
+    HistoryFileImport, HistoryFileImportError, HistoryFileImportSummary,
+};
+
 // The client rules (`construct-rules`) in this library's UniFFI component.
 #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
 mod rules_bindings;

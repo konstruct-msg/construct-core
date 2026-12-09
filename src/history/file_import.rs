@@ -84,6 +84,11 @@ enum Row {
 #[must_use]
 pub struct FileTranscriptImport<'store> {
     store: &'store Store,
+    state: FileTranscriptState,
+}
+
+/// Parser and accounting state, separate from the store's lifetime for the FFI handle.
+pub(crate) struct FileTranscriptState {
     receiver: Option<Receiver>,
     own_account_id: String,
     pin: Pin,
@@ -103,6 +108,55 @@ impl<'store> FileTranscriptImport<'store> {
     ) -> Self {
         Self {
             store,
+            state: FileTranscriptState::new(account_id, fingerprint, now_ms),
+        }
+    }
+
+    /// The largest input block the next feed accepts. Zero means a stop for keys or completion.
+    ///
+    /// # Errors
+    /// The import already finished or failed.
+    pub fn need(&self) -> Result<usize, FileImportError> {
+        self.state.need()
+    }
+
+    /// Verify the named source using its public keys from this account's directory.
+    ///
+    /// # Errors
+    /// The receiver was not awaiting keys, or the header, directory keys or QR pin did not agree.
+    pub fn accept_source(
+        &mut self,
+        keys: &dyn DeviceKeys,
+        known: &KnownKeys,
+    ) -> Result<(), FileImportError> {
+        self.state.accept_source(keys, known)
+    }
+
+    /// Read at most one requested block and apply its complete records in one transaction.
+    ///
+    /// # Errors
+    /// The receiver rejected the bytes, the batch contains an unsupported record, or the store did
+    /// not commit. The reader stops. Previously committed batches remain, as does their summary.
+    pub fn feed(&mut self, data: &[u8]) -> Result<Status, FileImportError> {
+        self.state.feed(self.store, data)
+    }
+
+    /// Close at actual file EOF. Feed any trailing bytes before calling this method.
+    ///
+    /// # Errors
+    /// The stream was cut short or the reader already stopped.
+    pub fn end_of_input(&mut self) -> Result<(), FileImportError> {
+        self.state.end_of_input()
+    }
+
+    pub fn summary(&self) -> FileImportSummary {
+        self.state.summary()
+    }
+}
+
+impl FileTranscriptState {
+    pub(crate) fn new(account_id: [u8; 16], fingerprint: [u8; 32], now_ms: i64) -> Self {
+        Self {
             receiver: Some(Receiver::new(Source::File, account_id)),
             own_account_id: records::dashed(&account_id)
                 .expect("a 16-byte account has a dashed form"),
@@ -145,13 +199,13 @@ impl<'store> FileTranscriptImport<'store> {
     /// # Errors
     /// The receiver rejected the bytes, the batch contains an unsupported record, or the store did
     /// not commit. The reader stops. Previously committed batches remain, as does their summary.
-    pub fn feed(&mut self, data: &[u8]) -> Result<Status, FileImportError> {
+    pub(crate) fn feed(&mut self, store: &Store, data: &[u8]) -> Result<Status, FileImportError> {
         let mut receiver = self.receiver.take().ok_or(FileImportError::Stopped)?;
         if data.len() > receiver.need() {
             return Err(HistoryFailure::Malformed.into());
         }
         let (events, status) = receiver.feed(data)?;
-        self.apply_batch(events)?;
+        self.apply_batch(store, events)?;
         self.receiver = Some(receiver);
         Ok(status)
     }
@@ -173,7 +227,7 @@ impl<'store> FileTranscriptImport<'store> {
         self.summary
     }
 
-    fn apply_batch(&mut self, events: Vec<Event>) -> Result<(), FileImportError> {
+    fn apply_batch(&mut self, store: &Store, events: Vec<Event>) -> Result<(), FileImportError> {
         let mut rows = Vec::new();
         let mut skipped = 0;
         let mut invalid_hints = 0;
@@ -231,7 +285,7 @@ impl<'store> FileTranscriptImport<'store> {
         let effect = if rows.is_empty() {
             FileImportSummary::default()
         } else {
-            self.store.write_history_batch(|batch| {
+            store.write_history_batch(|batch| {
                 let mut effect = FileImportSummary::default();
                 for row in rows {
                     match row {
