@@ -267,6 +267,30 @@ pub struct SealedReader {
 }
 
 impl SealedReader {
+    /// Open the sealed copy beside the database, if this device has one.
+    ///
+    /// `None` means the file is not there, so the caller keeps its server-blob cache. The key is
+    /// checked when a chunk is read; a failed chunk is an error and the file is left in place.
+    /// The legacy cache is refused before any read.
+    ///
+    /// # Errors
+    /// The id, key or destination is unusable, or the file is not a CTS1 value this key opens.
+    pub fn open_local(
+        database_dir: &Path,
+        media_id: &str,
+        key: &[u8],
+        forbidden_cache: &Path,
+    ) -> Result<Option<Self>, SealError> {
+        let path = sealed_media_path(database_dir, media_id)?;
+        if collides_with_cache(&path, forbidden_cache, media_id)? {
+            return Err(SealError::LegacyCache);
+        }
+        match Self::open(&path, key, &media_context(media_id)) {
+            Err(SealError::Io(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
+            other => other.map(Some),
+        }
+    }
+
     /// Open a finished file. A missing magic is [`SealError::NotSealed`]; the file is not deleted.
     ///
     /// # Errors
@@ -812,5 +836,42 @@ mod tests {
         assert!(sealed_media_path(&store_dir, ID).unwrap().exists());
         fs::write(store_dir.join(MEDIA_DIR).join("notes.txt"), b"no").unwrap();
         assert_eq!(remove_incomplete(&store_dir).unwrap(), 0);
+    }
+
+    /// A missing sealed copy is absent, not a deleted cache file. Mutation: treat not-found as corrupt.
+    #[test]
+    fn a_missing_local_file_is_absent_and_a_bad_open_leaves_it() {
+        let root = tempfile::tempdir().unwrap();
+        let store_dir = root.path().join("db");
+        let cache = root.path().join("files").join(MEDIA_DIR);
+        fs::create_dir_all(&cache).unwrap();
+        let legacy = cache.join(ID);
+        fs::write(&legacy, b"server-blob").unwrap();
+        assert!(
+            SealedReader::open_local(&store_dir, ID, &KEY, &cache)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(fs::read(&legacy).unwrap(), b"server-blob");
+
+        let mut writer = SealedMediaFile::begin(&store_dir, ID, &KEY, &cache).unwrap();
+        writer.push(b"konstruct").unwrap();
+        writer.commit().unwrap();
+        let path = sealed_media_path(&store_dir, ID).unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut wrong = SealedReader::open_local(&store_dir, ID, &[0x12; 32], &cache)
+            .unwrap()
+            .expect("a CTS1 header is present; the key is checked per chunk");
+        assert!(matches!(wrong.next_chunk(), Err(SealError::Corrupt)));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(matches!(
+            SealedReader::open_local(&cache, ID, &KEY, &cache),
+            Err(SealError::LegacyCache)
+        ));
+        let mut reader = SealedReader::open_local(&store_dir, ID, &KEY, &cache)
+            .unwrap()
+            .expect("the sealed copy is there");
+        assert_eq!(reader.next_chunk().unwrap().unwrap(), b"konstruct");
+        assert!(reader.next_chunk().unwrap().is_none());
     }
 }

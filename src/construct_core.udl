@@ -50,6 +50,14 @@ namespace construct_core {
     /// but is not well formed.
     [Throws=CryptoError]
     bytes open_media(bytes key, bytes blob);
+    /// Where a CTS1 copy of `media_id` lives beside the database. Not the server-blob cache.
+    /// Throws `InvalidCiphertext` when `media_id` is not a server id.
+    [Throws=CryptoError]
+    string local_media_path(string database_dir, string media_id);
+    /// The sealed copy beside the database, one chunk at a time, or nothing when this device has
+    /// no such file. Does not delete the file. Throws rather than reading `forbidden_cache`.
+    [Throws=CryptoError]
+    LocalMediaReader? open_local_media(string database_dir, string media_id, bytes key, string forbidden_cache);
     /// The largest file `seal_media` takes — check before encoding or uploading anything.
     u64 media_max_plaintext_len();
 
@@ -2648,6 +2656,13 @@ interface HistorySender {
     /// End record, last chunk, EOF.
     [Throws=HistoryError]
     bytes finish();
+};
+
+/// A CTS1 file beside the database. Dropping it closes the file; it does not delete it.
+interface LocalMediaReader {
+    /// The next clear chunk, or nothing after the last.
+    [Throws=CryptoError]
+    bytes? next_chunk();
 };
 
 /// The new device's end. Read exactly `need()` bytes, `feed` them, act on the status.
