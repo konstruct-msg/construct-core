@@ -22,6 +22,7 @@ mod migrations;
 mod model;
 mod observer;
 pub mod payload;
+pub mod sealed_file;
 mod store;
 
 pub use error::StoreError;
@@ -31,7 +32,7 @@ pub use model::{
     PendingChunk, PendingResend, Reaction, SearchHit, delivery,
 };
 pub use observer::{Change, StoreObserver, Table};
-pub use store::{Insert, Store};
+pub use store::{HistoryBatch, HistoryReaction, Insert, Store};
 
 /// Length of the store key, in bytes.
 pub const KEY_LEN: usize = 32;

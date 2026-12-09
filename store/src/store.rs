@@ -15,6 +15,9 @@ use crate::model::{
 use crate::observer::{Change, StoreObserver, Table};
 use crate::payload;
 
+mod history;
+pub use history::{HistoryBatch, HistoryReaction};
+
 /// Whether a write added a row or found it there already. Deliveries repeat — a stream replay, a
 /// history import over live mail — and the caller decides what a repeat means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,23 +172,7 @@ impl Store {
 
     /// The whole row, created or overwritten.
     pub fn upsert_contact(&self, c: &Contact) -> Result<()> {
-        self.lock().execute(
-            &format!(
-                "{CONTACT_INSERT} ON CONFLICT(id) DO UPDATE SET
-                 username = excluded.username, display_name = excluded.display_name,
-                 local_alias = excluded.local_alias, avatar = excluded.avatar,
-                 known_identity_key = excluded.known_identity_key,
-                 account_address = excluded.account_address, is_contact = excluded.is_contact,
-                 is_blocked = excluded.is_blocked, is_sharing_with_me = excluded.is_sharing_with_me,
-                 am_i_sharing_with = excluded.am_i_sharing_with,
-                 shared_with_me_at = excluded.shared_with_me_at, added_at = excluded.added_at,
-                 kt_status = excluded.kt_status, security_notice = excluded.security_notice,
-                 profile_edited_at_ms = excluded.profile_edited_at_ms,
-                 pending_avatar_ref = excluded.pending_avatar_ref,
-                 pending_avatar_since = excluded.pending_avatar_since"
-            ),
-            contact_params(c).as_slice(),
-        )?;
+        upsert_contact_in(&self.lock(), c)?;
         self.notify(Table::Contacts, vec![c.id.clone()]);
         Ok(())
     }
@@ -1446,12 +1433,13 @@ impl Store {
     /// One reaction per person per message; a new one replaces theirs.
     pub fn upsert_reaction(&self, r: &Reaction) -> Result<()> {
         self.lock().execute(
-            "INSERT INTO reactions (target_message_id, reactor_user_id, emoji, timestamp_ms, received_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            &format!(
+                "{REACTION_INSERT}
              ON CONFLICT(target_message_id, reactor_user_id) DO UPDATE SET
                  emoji = excluded.emoji, timestamp_ms = excluded.timestamp_ms,
-                 received_at = excluded.received_at",
-            params![r.target_message_id, r.reactor_user_id, r.emoji, r.timestamp_ms, r.received_at],
+                 received_at = excluded.received_at"
+            ),
+            reaction_params(r).as_slice(),
         )?;
         self.notify(Table::Reactions, vec![r.target_message_id.clone()]);
         Ok(())
@@ -1576,17 +1564,14 @@ impl Store {
 
     pub fn upsert_call(&self, c: &CallRecord) -> Result<()> {
         self.lock().execute(
-            "INSERT INTO calls (id, peer_user_id, peer_name, direction, status, started_at, ended_at, duration_seconds)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(id) DO UPDATE SET
+            &format!(
+                "{CALL_INSERT} ON CONFLICT(id) DO UPDATE SET
                  peer_user_id = excluded.peer_user_id, peer_name = excluded.peer_name,
                  direction = excluded.direction, status = excluded.status,
                  started_at = excluded.started_at, ended_at = excluded.ended_at,
-                 duration_seconds = excluded.duration_seconds",
-            params![
-                c.id, c.peer_user_id, c.peer_name, c.direction, c.status, c.started_at,
-                c.ended_at, c.duration_seconds
-            ],
+                 duration_seconds = excluded.duration_seconds"
+            ),
+            call_params(c).as_slice(),
         )?;
         self.notify(Table::Calls, vec![c.id.clone()]);
         Ok(())
@@ -2124,12 +2109,66 @@ fn insert_message_in(
     Ok(added)
 }
 
+/// A call row; the call-log writer updates it, while history only inserts absent rows.
+const CALL_INSERT: &str = "INSERT INTO calls
+    (id, peer_user_id, peer_name, direction, status, started_at, ended_at, duration_seconds)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+
+fn call_params(c: &CallRecord) -> [&dyn ToSql; 8] {
+    [
+        &c.id,
+        &c.peer_user_id,
+        &c.peer_name,
+        &c.direction,
+        &c.status,
+        &c.started_at,
+        &c.ended_at,
+        &c.duration_seconds,
+    ]
+}
+
+/// A reaction row; live updates and history imports differ only in conflict policy.
+const REACTION_INSERT: &str =
+    "INSERT INTO reactions (target_message_id, reactor_user_id, emoji, timestamp_ms, received_at)
+     VALUES (?1, ?2, ?3, ?4, ?5)";
+
+fn reaction_params(r: &Reaction) -> [&dyn ToSql; 5] {
+    [
+        &r.target_message_id,
+        &r.reactor_user_id,
+        &r.emoji,
+        &r.timestamp_ms,
+        &r.received_at,
+    ]
+}
+
 /// A whole contact row; `contact_params` binds it, the id first.
 const CONTACT_INSERT: &str = "INSERT INTO contacts (id, username, display_name, local_alias,
     avatar, known_identity_key, account_address, is_contact, is_blocked, is_sharing_with_me,
     am_i_sharing_with, shared_with_me_at, added_at, kt_status, security_notice,
     profile_edited_at_ms, pending_avatar_ref, pending_avatar_since)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)";
+
+fn upsert_contact_in(conn: &Connection, c: &Contact) -> Result<()> {
+    conn.execute(
+        &format!(
+            "{CONTACT_INSERT} ON CONFLICT(id) DO UPDATE SET
+             username = excluded.username, display_name = excluded.display_name,
+             local_alias = excluded.local_alias, avatar = excluded.avatar,
+             known_identity_key = excluded.known_identity_key,
+             account_address = excluded.account_address, is_contact = excluded.is_contact,
+             is_blocked = excluded.is_blocked, is_sharing_with_me = excluded.is_sharing_with_me,
+             am_i_sharing_with = excluded.am_i_sharing_with,
+             shared_with_me_at = excluded.shared_with_me_at, added_at = excluded.added_at,
+             kt_status = excluded.kt_status, security_notice = excluded.security_notice,
+             profile_edited_at_ms = excluded.profile_edited_at_ms,
+             pending_avatar_ref = excluded.pending_avatar_ref,
+             pending_avatar_since = excluded.pending_avatar_since"
+        ),
+        contact_params(c).as_slice(),
+    )?;
+    Ok(())
+}
 
 fn contact_params(c: &Contact) -> [&dyn ToSql; 18] {
     [

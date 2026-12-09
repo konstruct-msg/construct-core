@@ -600,6 +600,9 @@ impl Receiver {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "store")]
+    mod file_import;
+
     use super::*;
     use crate::history::record_type;
     use crate::history::wire;
