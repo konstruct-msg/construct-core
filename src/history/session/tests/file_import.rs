@@ -1,5 +1,5 @@
 use super::*;
-use crate::history::file_import::{FileImportError, FileImportSummary, FileMessageImport};
+use crate::history::file_import::{FileImportError, FileImportSummary, FileTranscriptImport};
 use crate::history::records::{self, MessageBody, MessageRecord};
 use construct_store::{Chat, Contact, Message, Store, delivery, payload};
 
@@ -83,7 +83,7 @@ impl Transfer {
         fingerprint: [u8; 32],
     ) -> (FileImportSummary, Result<(), FileImportError>) {
         let known = self.old.peer().known();
-        let mut reader = FileMessageImport::new(store, USER, fingerprint);
+        let mut reader = FileTranscriptImport::new(store, USER, fingerprint, 12_345);
         let outcome = (|| {
             let mut at = 0;
             while at < input.len() {
@@ -182,35 +182,104 @@ fn an_interrupted_file_keeps_its_verified_messages_and_replay_is_additive() {
 }
 
 #[test]
-fn a_batch_for_a_missing_chat_does_not_write_any_of_its_messages() {
-    let transfer = Transfer::new(&[
-        (record_type::MESSAGE, record("known-chat", PEER)),
-        (record_type::MESSAGE, record("missing-chat", OTHER_PEER)),
-    ]);
+fn a_file_merges_contacts_and_routes_messages_to_local_chats() {
     let store = store();
-    let (summary, result) = transfer.import(&store, &transfer.file);
-    assert!(matches!(result, Err(FileImportError::MissingChat)));
-    assert_eq!(summary, FileImportSummary::default());
-    assert_eq!(store.message_count().unwrap(), 0);
-}
-
-#[test]
-fn an_unimplemented_record_never_counts_as_a_successful_import() {
+    let peer = records::dashed(&PEER).unwrap();
+    let other = records::dashed(&OTHER_PEER).unwrap();
+    store
+        .upsert_contact(&Contact {
+            id: peer.clone(),
+            display_name: construct_rules::names::generated(&peer),
+            local_alias: Some("my local alias".into()),
+            is_blocked: true,
+            known_identity_key: Some(vec![4; 32]),
+            ..Default::default()
+        })
+        .unwrap();
+    let contact = records::ContactRecord {
+        user_id: PEER.to_vec(),
+        display_name: "Shared name".into(),
+        local_alias: "Alias on iPhone".into(),
+        is_contact: true,
+        ..Default::default()
+    };
     let chat_record = records::ChatRecord {
         other_user_id: PEER.to_vec(),
         is_pinned: true,
         ..Default::default()
     };
     let transfer = Transfer::new(&[
+        (record_type::CONTACT, contact.encode()),
         (record_type::CHAT, chat_record.encode()),
-        (record_type::MESSAGE, record("must-not-land", PEER)),
+        (record_type::MESSAGE, record("known-chat", PEER)),
+        (record_type::MESSAGE, record("new-chat", OTHER_PEER)),
+    ]);
+    let (summary, result) = transfer.import(&store, &transfer.file);
+    result.unwrap();
+    assert_eq!(summary.inserted, 2);
+    let held = store.contact(&peer).unwrap().unwrap();
+    assert_eq!(held.display_name, "Shared name");
+    assert_eq!(held.local_alias.as_deref(), Some("my local alias"));
+    assert!(held.is_blocked && held.is_contact);
+    assert_eq!(held.known_identity_key, Some(vec![4; 32]));
+    let chat = store.chat_for_peer(&peer).unwrap().unwrap();
+    assert_eq!(chat.id, CHAT);
+    assert!(chat.is_pinned);
+    assert_eq!(chat.unread_count, 7);
+    let new_chat = store.chat_for_peer(&other).unwrap().unwrap();
+    assert_ne!(new_chat.id, other, "the receiver owns the chat id");
+    assert!(store.contact(&other).unwrap().is_some());
+    assert_eq!(
+        store.message("new-chat").unwrap().unwrap().chat_id,
+        new_chat.id
+    );
+
+    let (replay, result) = transfer.import(&store, &transfer.file);
+    result.unwrap();
+    assert_eq!((replay.inserted, replay.kept), (0, 2));
+    assert_eq!(store.chats().unwrap().len(), 2);
+    assert_eq!(store.chat_for_peer(&other).unwrap(), Some(new_chat));
+
+    let unrelated = [5; 16];
+    let duplicate = Transfer::new(&[(record_type::MESSAGE, record("known-chat", unrelated))]);
+    let (progress, result) = duplicate.import(&store, &duplicate.file);
+    result.unwrap();
+    assert_eq!((progress.inserted, progress.kept), (0, 1));
+    let unrelated = records::dashed(&unrelated).unwrap();
+    assert!(store.chat_for_peer(&unrelated).unwrap().is_none());
+    assert!(store.contact(&unrelated).unwrap().is_none());
+}
+
+#[test]
+fn an_unimplemented_record_never_counts_as_a_successful_import() {
+    let chat_record = records::ChatRecord {
+        other_user_id: OTHER_PEER.to_vec(),
+        is_pinned: true,
+        ..Default::default()
+    };
+    let reaction = records::ReactionRecord {
+        target_message_id: "must-not-land".into(),
+        reactor_user_id: PEER.to_vec(),
+        emoji: "👍".into(),
+        ..Default::default()
+    };
+    let transfer = Transfer::new(&[
+        (record_type::CHAT, chat_record.encode()),
+        (record_type::MESSAGE, record("must-not-land", OTHER_PEER)),
+        (record_type::REACTION, reaction.encode()),
     ]);
     let store = store();
     let (summary, result) = transfer.import(&store, &transfer.file);
     assert!(matches!(
         result,
-        Err(FileImportError::UnsupportedRecord(record_type::CHAT))
+        Err(FileImportError::UnsupportedRecord(record_type::REACTION))
     ));
     assert_eq!(summary, FileImportSummary::default());
     assert_eq!(store.message_count().unwrap(), 0);
+    assert!(
+        store
+            .chat_for_peer(&records::dashed(&OTHER_PEER).unwrap())
+            .unwrap()
+            .is_none()
+    );
 }

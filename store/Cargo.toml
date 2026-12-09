@@ -1,6 +1,6 @@
 [package]
 name = "construct-store"
-version = "0.19.0"
+version = "0.20.0"
 authors = ["Construct Team"]
 edition = "2024"
 rust-version = "1.100"
@@ -20,6 +20,7 @@ vendored-openssl = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 # libsqlite3-sys alone does not help, its bundled SQLCipher has an affected SQLite (todo 308).
 rusqlite = { version = "0.32", features = ["bundled-sqlcipher"] }
 thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
 zeroize = "1.0"
 
 [dev-dependencies]

@@ -40,48 +40,69 @@ fn account(raw: &[u8]) -> Result<String> {
 
 /// A contact record merged into what the receiver holds (`None`: nothing yet).
 ///
-/// The caller passes a display name it generated itself as empty, so the record's real one can
-/// fill it. Left as the receiver has them: the identity key, the key-transparency status, the
-/// security notice, the profile edit time and any pending avatar — what this device verified or
-/// fetched is its own.
+/// A generated name can be filled by a name from the record. Left as the receiver has them:
+/// the identity key, key-transparency status, security notice, profile edit time and any
+/// pending avatar — what this device verified or fetched is its own.
 pub fn import_contact(record: &[u8], existing: Option<Contact>, now_ms: i64) -> Result<Contact> {
-    let r = records::ContactRecord::decode(record)?;
-    let id = account(&r.user_id)?;
-    let mut c = existing.unwrap_or_else(|| Contact {
-        id: id.clone(),
-        ..Default::default()
-    });
-    if c.username.is_empty() {
-        c.username = r.username;
+    Ok(ContactImport::decode(record)?.merge(existing, now_ms))
+}
+
+/// Decoded before opening the receiving transaction, merged against the row inside it.
+pub(super) struct ContactImport {
+    pub(super) id: String,
+    record: records::ContactRecord,
+}
+
+impl ContactImport {
+    pub(super) fn decode(bytes: &[u8]) -> Result<Self> {
+        let record = records::ContactRecord::decode(bytes)?;
+        Ok(Self {
+            id: account(&record.user_id)?,
+            record,
+        })
     }
-    if c.display_name.is_empty() {
-        c.display_name = r.display_name;
-    }
-    if c.local_alias.as_deref().unwrap_or("").is_empty() && !r.local_alias.is_empty() {
-        c.local_alias = Some(r.local_alias);
-    }
-    if c.avatar.as_deref().unwrap_or(&[]).is_empty() && !r.avatar.is_empty() {
-        c.avatar = Some(r.avatar);
-    }
-    c.is_contact |= r.is_contact;
-    c.am_i_sharing_with |= r.am_i_sharing_with;
-    c.is_sharing_with_me |= r.is_sharing_with_me;
-    c.is_blocked |= r.is_blocked;
-    if c.added_at.is_none() {
-        c.added_at = Some(if r.added_at_unix > 0 {
-            secs_to_ms(r.added_at_unix)
-        } else {
-            now_ms
+
+    pub(super) fn merge(self, existing: Option<Contact>, now_ms: i64) -> Contact {
+        let r = self.record;
+        let mut c = existing.unwrap_or_else(|| Contact {
+            id: self.id,
+            ..Default::default()
         });
+        if c.username.is_empty() {
+            c.username = r.username;
+        }
+        if c.display_name.is_empty()
+            || (!r.display_name.is_empty()
+                && construct_rules::names::is_generated(&c.display_name, &c.id))
+        {
+            c.display_name = r.display_name;
+        }
+        if c.local_alias.as_deref().unwrap_or("").is_empty() && !r.local_alias.is_empty() {
+            c.local_alias = Some(r.local_alias);
+        }
+        if c.avatar.as_deref().unwrap_or(&[]).is_empty() && !r.avatar.is_empty() {
+            c.avatar = Some(r.avatar);
+        }
+        c.is_contact |= r.is_contact;
+        c.am_i_sharing_with |= r.am_i_sharing_with;
+        c.is_sharing_with_me |= r.is_sharing_with_me;
+        c.is_blocked |= r.is_blocked;
+        if c.added_at.is_none() {
+            c.added_at = Some(if r.added_at_unix > 0 {
+                secs_to_ms(r.added_at_unix)
+            } else {
+                now_ms
+            });
+        }
+        if c.shared_with_me_at.is_none() && r.shared_with_me_at_unix > 0 {
+            c.shared_with_me_at = Some(secs_to_ms(r.shared_with_me_at_unix));
+        }
+        c
     }
-    if c.shared_with_me_at.is_none() && r.shared_with_me_at_unix > 0 {
-        c.shared_with_me_at = Some(secs_to_ms(r.shared_with_me_at_unix));
-    }
-    Ok(c)
 }
 
 /// What a chat record asks of the receiver's chat with `peer_id`: that it exist, pinned if `pin`
-/// (never unpinned), its unread count cleared. The record's mute is not kept — no client has one.
+/// (never unpinned). A snapshot supplies no local unread count or current preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatImport {
     pub peer_id: String,

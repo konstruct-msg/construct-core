@@ -578,11 +578,12 @@ dependencies = [
 
 [[package]]
 name = "construct-store"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "rusqlite",
  "tempfile",
  "thiserror 2.0.18",
+ "uuid",
  "zeroize",
 ]
 

@@ -1,13 +1,12 @@
-//! Apply verified CTHF message batches to the existing store. The first #314 slice works with
-//! chats that already exist. It refuses contacts, chat records, reactions and media rather than
-//! presenting a partial import as success. Do not expose it to Android until those handlers and
-//! the local media contract land.
+//! Apply verified CTHF contact, chat and message batches to the existing store. This #314 slice
+//! still refuses reactions, device hints, calls and media rather than calling a partial import a
+//! success. Do not expose it to Android until those handlers and the local media contract land.
 
-use construct_store::{Store, StoreError};
+use construct_store::{Message, Store, StoreError};
 
 use super::cth1::Event;
 use super::frames::{KnownKeys, Pin};
-use super::project::{self, MessageImport};
+use super::project::{self, ChatImport, ContactImport, MessageImport};
 use super::session::{DeviceKeys, Receiver, Source, Status};
 use super::{HistoryFailure, record_type, records};
 
@@ -19,9 +18,7 @@ pub enum FileImportError {
     History(#[from] HistoryFailure),
     #[error(transparent)]
     Store(#[from] StoreError),
-    #[error("the history message has no chat in this store")]
-    MissingChat,
-    #[error("history record type {0:#04x} is not handled by the message importer")]
+    #[error("history record type {0:#04x} is not handled by the file importer")]
     UnsupportedRecord(u8),
     #[error("the history reader has stopped")]
     Stopped,
@@ -36,29 +33,46 @@ pub struct FileImportSummary {
     pub skipped: usize,
 }
 
+enum Row {
+    Contact(ContactImport),
+    Chat(ChatImport),
+    Message {
+        peer_id: String,
+        message: Box<Message>,
+    },
+}
+
 /// One CTHF file after Flow A (the new device scanned the offering device's QR).
 ///
 /// Only this receiver's verified events can reach the store. File and key-directory I/O belong
-/// to the caller. No imported message changes a held row, an unread count or a stream cursor.
+/// to the caller. No imported message changes a held message, unread count or stream cursor.
 #[must_use]
-pub struct FileMessageImport<'store> {
+pub struct FileTranscriptImport<'store> {
     store: &'store Store,
     receiver: Option<Receiver>,
     own_account_id: String,
     pin: Pin,
+    now_ms: i64,
     summary: FileImportSummary,
 }
 
-impl<'store> FileMessageImport<'store> {
-    /// `account_id` is the current account and `fingerprint` is the one named by the offer QR.
+impl<'store> FileTranscriptImport<'store> {
+    /// `account_id` is the current account, `fingerprint` the one named by the offer QR, and
+    /// `now_ms` the local time at the start of import (for contacts with no added-at in the file).
     /// No directory-only fallback: without a fingerprint this Flow A import cannot start.
-    pub fn new(store: &'store Store, account_id: [u8; 16], fingerprint: [u8; 32]) -> Self {
+    pub fn new(
+        store: &'store Store,
+        account_id: [u8; 16],
+        fingerprint: [u8; 32],
+        now_ms: i64,
+    ) -> Self {
         Self {
             store,
             receiver: Some(Receiver::new(Source::File, account_id)),
             own_account_id: records::dashed(&account_id)
                 .expect("a 16-byte account has a dashed form"),
             pin: Pin::Fingerprint(fingerprint),
+            now_ms,
             summary: FileImportSummary::default(),
         }
     }
@@ -90,11 +104,11 @@ impl<'store> FileMessageImport<'store> {
         Ok(())
     }
 
-    /// Read at most one requested block, then apply its complete message records in one
-    /// transaction. An invalid record never leaves earlier records from this batch in the store.
+    /// Read at most one requested block, then apply its complete records in one transaction.
+    /// A rejected record never leaves earlier writes from this batch in the store.
     ///
     /// # Errors
-    /// The receiver rejected the bytes, a record or chat was unsupported here, or the store did
+    /// The receiver rejected the bytes, the batch contains an unsupported record, or the store did
     /// not commit. The reader stops. Previously committed batches remain, as does their summary.
     pub fn feed(&mut self, data: &[u8]) -> Result<Status, FileImportError> {
         let mut receiver = self.receiver.take().ok_or(FileImportError::Stopped)?;
@@ -130,20 +144,19 @@ impl<'store> FileMessageImport<'store> {
         for event in events {
             match event {
                 Event::Record {
+                    record_type: record_type::CONTACT,
+                    proto,
+                } => rows.push(Row::Contact(ContactImport::decode(&proto)?)),
+                Event::Record {
+                    record_type: record_type::CHAT,
+                    proto,
+                } => rows.push(Row::Chat(project::import_chat(&proto)?)),
+                Event::Record {
                     record_type: record_type::MESSAGE,
                     proto,
                 } => match project::import_message(&proto, &self.own_account_id)? {
-                    MessageImport::Row {
-                        peer_id,
-                        mut message,
-                    } => {
-                        let chat = self
-                            .store
-                            .chat_for_peer(&peer_id)?
-                            .ok_or(FileImportError::MissingChat)?;
-                        message.chat_id = chat.id;
-                        // Search projection and previews are part of the full transcript importer.
-                        rows.push((*message, None));
+                    MessageImport::Row { peer_id, message } => {
+                        rows.push(Row::Message { peer_id, message })
                     }
                     MessageImport::UnknownBody => skipped += 1,
                 },
@@ -161,15 +174,37 @@ impl<'store> FileMessageImport<'store> {
                 }
             }
         }
-        // The store resolves message-id conflicts and FK failures inside the transaction. No
-        // read-before-insert race and no second writer can update an existing message here.
-        let inserted = if rows.is_empty() {
-            0
+        let (inserted, kept) = if rows.is_empty() {
+            (0, 0)
         } else {
-            self.store.insert_messages(&rows)?.len()
+            self.store.write_history_batch(|batch| {
+                let (mut inserted, mut kept) = (0, 0);
+                for row in rows {
+                    match row {
+                        Row::Contact(incoming) => {
+                            let id = incoming.id.clone();
+                            batch.merge_contact(&id, |current| {
+                                incoming.merge(current, self.now_ms)
+                            })?;
+                        }
+                        Row::Chat(chat) => {
+                            batch.ensure_chat(&chat.peer_id, chat.pin)?;
+                        }
+                        Row::Message { peer_id, message } => {
+                            // Search projection and previews stay in the full importer scope.
+                            if batch.insert_message(&peer_id, *message, None)? {
+                                inserted += 1;
+                            } else {
+                                kept += 1;
+                            }
+                        }
+                    }
+                }
+                Ok((inserted, kept))
+            })?
         };
         self.summary.inserted += inserted;
-        self.summary.kept += rows.len() - inserted;
+        self.summary.kept += kept;
         self.summary.skipped += skipped;
         Ok(())
     }

@@ -15,6 +15,9 @@ use crate::model::{
 use crate::observer::{Change, StoreObserver, Table};
 use crate::payload;
 
+mod history;
+pub use history::HistoryBatch;
+
 /// Whether a write added a row or found it there already. Deliveries repeat — a stream replay, a
 /// history import over live mail — and the caller decides what a repeat means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,23 +172,7 @@ impl Store {
 
     /// The whole row, created or overwritten.
     pub fn upsert_contact(&self, c: &Contact) -> Result<()> {
-        self.lock().execute(
-            &format!(
-                "{CONTACT_INSERT} ON CONFLICT(id) DO UPDATE SET
-                 username = excluded.username, display_name = excluded.display_name,
-                 local_alias = excluded.local_alias, avatar = excluded.avatar,
-                 known_identity_key = excluded.known_identity_key,
-                 account_address = excluded.account_address, is_contact = excluded.is_contact,
-                 is_blocked = excluded.is_blocked, is_sharing_with_me = excluded.is_sharing_with_me,
-                 am_i_sharing_with = excluded.am_i_sharing_with,
-                 shared_with_me_at = excluded.shared_with_me_at, added_at = excluded.added_at,
-                 kt_status = excluded.kt_status, security_notice = excluded.security_notice,
-                 profile_edited_at_ms = excluded.profile_edited_at_ms,
-                 pending_avatar_ref = excluded.pending_avatar_ref,
-                 pending_avatar_since = excluded.pending_avatar_since"
-            ),
-            contact_params(c).as_slice(),
-        )?;
+        upsert_contact_in(&self.lock(), c)?;
         self.notify(Table::Contacts, vec![c.id.clone()]);
         Ok(())
     }
@@ -2130,6 +2117,27 @@ const CONTACT_INSERT: &str = "INSERT INTO contacts (id, username, display_name, 
     am_i_sharing_with, shared_with_me_at, added_at, kt_status, security_notice,
     profile_edited_at_ms, pending_avatar_ref, pending_avatar_since)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)";
+
+fn upsert_contact_in(conn: &Connection, c: &Contact) -> Result<()> {
+    conn.execute(
+        &format!(
+            "{CONTACT_INSERT} ON CONFLICT(id) DO UPDATE SET
+             username = excluded.username, display_name = excluded.display_name,
+             local_alias = excluded.local_alias, avatar = excluded.avatar,
+             known_identity_key = excluded.known_identity_key,
+             account_address = excluded.account_address, is_contact = excluded.is_contact,
+             is_blocked = excluded.is_blocked, is_sharing_with_me = excluded.is_sharing_with_me,
+             am_i_sharing_with = excluded.am_i_sharing_with,
+             shared_with_me_at = excluded.shared_with_me_at, added_at = excluded.added_at,
+             kt_status = excluded.kt_status, security_notice = excluded.security_notice,
+             profile_edited_at_ms = excluded.profile_edited_at_ms,
+             pending_avatar_ref = excluded.pending_avatar_ref,
+             pending_avatar_since = excluded.pending_avatar_since"
+        ),
+        contact_params(c).as_slice(),
+    )?;
+    Ok(())
+}
 
 fn contact_params(c: &Contact) -> [&dyn ToSql; 18] {
     [
