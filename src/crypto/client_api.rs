@@ -1201,6 +1201,10 @@ where
         &mut self.envelopes
     }
 
+    pub(crate) fn has_session_envelope_pair(&self, session_id: &str) -> bool {
+        self.envelopes.has_session(session_id)
+    }
+
     pub(crate) fn snapshot_envelope_book(&self) -> Vec<crate::cfe::CfeEnvelopeEntryV1> {
         self.envelopes.to_cfe()
     }
@@ -1464,6 +1468,11 @@ where
     }
 }
 
+pub(crate) enum MissingSessionEnvelope {
+    Pair,
+    FirstFlightKey,
+}
+
 /// Convenience type alias для X3DH + Double Ratchet с Classic Suite
 pub type ClassicClient<P> = Client<P, X3DHProtocol<P>, DoubleRatchetSession<P>>;
 
@@ -1496,6 +1505,23 @@ impl ClassicClient<crate::crypto::suites::classic::ClassicSuiteProvider> {
             let session_id = session.session_id().to_string();
             self.envelopes.clear_first_flight(&session_id);
         }
+    }
+
+    /// A restored ratchet needs its pair and, if still in first flights, their key.
+    pub(crate) fn verify_restored_session_envelope(
+        &self,
+        ratchet: &DoubleRatchetSession<crate::crypto::suites::classic::ClassicSuiteProvider>,
+    ) -> Result<(), MissingSessionEnvelope> {
+        let session_id = ratchet.session_id();
+        if !self.has_session_envelope_pair(session_id) {
+            return Err(MissingSessionEnvelope::Pair);
+        }
+        if ratchet.needs_first_flight_key()
+            && self.envelopes.first_flight_of_session(session_id).is_none()
+        {
+            return Err(MissingSessionEnvelope::FirstFlightKey);
+        }
+        Ok(())
     }
 
     /// Check that the restored state belongs to this client and the named peer.
