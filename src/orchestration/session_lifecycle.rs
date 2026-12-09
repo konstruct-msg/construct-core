@@ -108,7 +108,6 @@ pub struct SessionLifecycleManager {
     /// compared against the first's counter — a false refusal one way, a weakened check the
     /// other (TODO 176). Epoch 0 is a server that has not migrated, and claims nothing.
     spk_epochs: std::collections::BTreeMap<String, u32>,
-    my_user_id: String,
     clock: Arc<dyn Clock>,
     /// How late messages arrive, for this process (PQR-4). Diagnostics only.
     reorder_stats: super::ReorderStats,
@@ -121,11 +120,8 @@ pub const SESSION_PREDATES_ENVELOPE: &str = "SESSION_PREDATES_ENVELOPE";
 impl SessionLifecycleManager {
     /// Create a manager from an existing `ClassicClient`.
     ///
-    /// `my_user_id` is propagated to `client.local_user_id` so that every
-    /// session created by this manager embeds the correct sender/receiver ID
-    /// in its Associated Data.  Without this the AD byte layout diverges
-    /// between the INITIATOR (encrypt) and RESPONDER (decrypt) sides, causing
-    /// every AEAD verification to fail.
+    /// The client holds `my_user_id`, the local device ID that new sessions bind into
+    /// their associated data.
     pub fn new(client: ClassicClient<ClassicSuiteProvider>, my_user_id: String) -> Self {
         Self::new_with_clock(client, my_user_id, system_clock())
     }
@@ -135,7 +131,7 @@ impl SessionLifecycleManager {
         my_user_id: String,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        client.set_local_user_id(my_user_id.clone());
+        client.set_local_user_id(my_user_id);
         Self {
             client,
             ack_store: AckStore::new_with_clock(
@@ -147,7 +143,6 @@ impl SessionLifecycleManager {
             kem_identity_pins: std::collections::BTreeMap::new(),
             spk_epochs: std::collections::BTreeMap::new(),
             reorder_stats: super::ReorderStats::default(),
-            my_user_id,
             clock,
         }
     }
@@ -173,7 +168,7 @@ impl SessionLifecycleManager {
     }
 
     pub fn my_user_id(&self) -> &str {
-        &self.my_user_id
+        self.client.local_user_id()
     }
 
     /// Remove all local session lifecycle state for a contact that the
@@ -256,11 +251,8 @@ impl SessionLifecycleManager {
             .or_insert(fingerprint);
     }
 
-    /// Update the local user-id on both the lifecycle manager and the
-    /// underlying `ClassicClient`.  Both fields must stay in sync so that
-    /// newly created sessions bake in the correct sender/receiver ID.
+    /// Set the local device ID used by the client for new sessions.
     pub fn set_my_user_id(&mut self, user_id: String) {
-        self.my_user_id = user_id.clone();
         self.client.set_local_user_id(user_id);
     }
 
@@ -1015,7 +1007,8 @@ impl SessionLifecycleManager {
 
         let state = CfeOrchestratorStateV1 {
             ver: 1,
-            my_user_id: self.my_user_id.clone(),
+            // Keep the field on disk; importing this record never sets the live identity.
+            my_user_id: self.my_user_id().to_owned(),
             processed_ids: Vec::new(),
             init_locks: init_locks.iter().cloned().collect(),
             hybrid_identity_pins: self
@@ -1338,8 +1331,8 @@ mod tests {
         let alice_bundle = alice.client.get_registration_bundle().unwrap();
         let alice_device_id = derive_device_id(&alice_bundle.identity_public);
 
-        alice.client.set_local_user_id(alice_device_id.clone());
-        bob.client.set_local_user_id(bob_device_id.clone());
+        alice.set_my_user_id(alice_device_id.clone());
+        bob.set_my_user_id(bob_device_id.clone());
 
         // Alice → Bob: X3DH init.
         let bob_x3dh = X3DHPublicKeyBundle {
@@ -2193,6 +2186,41 @@ mod tests {
             ("late", "bob")
         );
         assert_eq!(opened.body, b"late body");
+    }
+
+    #[test]
+    fn the_coordination_record_carries_but_does_not_set_the_local_id() {
+        use crate::cfe::{CfeMessageType, encode};
+        use zeroize::Zeroizing;
+
+        let (mut alice, mut bob, alice_id, bob_id) = make_session_pair();
+        let locks = Default::default();
+        let bytes = Zeroizing::new(alice.export_orchestrator_state_cfe(&locks).unwrap());
+        let mut state = decode_orchestrator_state(&bytes);
+        assert_eq!(state.my_user_id, alice_id, "export names the live device");
+        assert_eq!(alice.my_user_id(), alice_id);
+
+        // The saved field is compatibility data, not authority over the active identity.
+        state.my_user_id = "another-device".to_owned();
+        let saved = Zeroizing::new(encode(CfeMessageType::OrchestratorState, &state).unwrap());
+        alice.import_orchestrator_state_cfe(&saved).unwrap();
+        assert_eq!(
+            alice.my_user_id(),
+            alice_id,
+            "restore does not change the live device"
+        );
+        let restored = Zeroizing::new(alice.export_orchestrator_state_cfe(&locks).unwrap());
+        assert_eq!(decode_orchestrator_state(&restored).my_user_id, alice_id);
+
+        reopen(&mut alice, &mut bob, &alice_id, &bob_id);
+        let message = alice
+            .client
+            .encrypt_message(&bob_id, b"on the same identity")
+            .unwrap();
+        assert_eq!(
+            bob.decrypt_ratchet_message(&alice_id, &message).unwrap(),
+            b"on the same identity"
+        );
     }
 
     #[test]
