@@ -1114,6 +1114,45 @@ where
         );
     }
 
+    /// Seal a first flight only on the current session whose handshake it names.
+    pub(crate) fn seal_first_flight(
+        &self,
+        contact_id: &str,
+        recipient_identity: &[u8],
+        wire_payload: &[u8],
+        certificate: &[u8],
+    ) -> Result<Option<Vec<u8>>, String> {
+        use crate::crypto::sealed_sender::first_flight;
+        if crate::device_id::derive_device_id(recipient_identity) != contact_id {
+            return Err(format!(
+                "FIRST_FLIGHT_WRONG_KEY: the identity key given does not derive to {}",
+                crate::utils::diagnostics::id_prefix(contact_id)
+            ));
+        }
+        let Some(handshake) = first_flight::handshake_of_wire(wire_payload) else {
+            return Ok(None);
+        };
+        let session = self
+            .get_session(contact_id)
+            .ok_or_else(|| format!("FIRST_FLIGHT_NO_SESSION: {}", contact_id))?;
+        let filed = self
+            .envelopes
+            .first_flight_of_session(session.session_id())
+            .ok_or_else(|| {
+                "FIRST_FLIGHT_NO_KEY: the session has no first-flight key — answered, or made by \
+                 a core older than 0.27"
+                    .to_string()
+            })?;
+        if handshake.ciphertext_hash() != filed.ciphertext_hash {
+            return Err(
+                "FIRST_FLIGHT_OTHER_HANDSHAKE: the payload was written on another state".into(),
+            );
+        }
+        first_flight::seal(&filed.key, recipient_identity, wire_payload, certificate)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+
     /// Open a first-flight box with the filed handshake key or its exact Kyber prekey.
     pub(crate) fn open_first_flight(
         &self,
@@ -1155,6 +1194,7 @@ where
         &self.envelopes
     }
 
+    #[cfg(test)]
     pub(crate) fn envelopes_mut(
         &mut self,
     ) -> &mut crate::crypto::sealed_sender::book::EnvelopeBook {
@@ -1445,6 +1485,17 @@ impl ClassicClient<crate::crypto::suites::classic::ClassicSuiteProvider> {
                 wire_payload,
             )
             .ok()
+    }
+
+    /// Forget the first-flight key once the current ratchet no longer needs it.
+    pub(crate) fn close_first_flights(&mut self, contact_id: &str) {
+        let Some(session) = self.get_session(contact_id) else {
+            return;
+        };
+        if !session.messaging_session().needs_first_flight_key() {
+            let session_id = session.session_id().to_string();
+            self.envelopes.clear_first_flight(&session_id);
+        }
     }
 
     /// Check that the restored state belongs to this client and the named peer.

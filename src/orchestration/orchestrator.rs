@@ -5457,6 +5457,42 @@ mod pqxdh_v2_tests {
         );
     }
 
+    #[test]
+    fn sealing_a_first_flight_requires_the_current_handshake() {
+        let ((mut alice, _), (mut bob, bob_id)) = named_pair();
+        let (x3dh, kyber) = bundle_of(&mut bob, false);
+        let identity = x3dh.identity_public.clone();
+        alice
+            .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+            .unwrap();
+        let old = alice.encrypt_bytes_for(&bob_id, b"old state").unwrap();
+        assert!(
+            alice
+                .seal_first_flight(&bob_id, &identity, &old, b"certificate")
+                .unwrap()
+                .is_some()
+        );
+
+        let (x3dh, kyber) = bundle_of(&mut bob, false);
+        alice
+            .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
+            .unwrap();
+        let current = alice.encrypt_bytes_for(&bob_id, b"current state").unwrap();
+        let result = alice.seal_first_flight(&bob_id, &identity, &old, b"certificate");
+        assert_eq!(
+            result.err().as_deref(),
+            Some("FIRST_FLIGHT_OTHER_HANDSHAKE: the payload was written on another state")
+        );
+        let sealed = alice
+            .seal_first_flight(&bob_id, &identity, &current, b"certificate")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bob.open_first_flight(&sealed).unwrap().wire_payload,
+            current
+        );
+    }
+
     /// A device on a clock the test moves, named by its key.
     fn clocked_device(
         clock: Arc<crate::orchestration::clock::MockClock>,
