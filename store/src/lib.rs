@@ -31,7 +31,7 @@ pub use model::{
     PendingChunk, PendingResend, Reaction, SearchHit, delivery,
 };
 pub use observer::{Change, StoreObserver, Table};
-pub use store::{HistoryBatch, Insert, Store};
+pub use store::{HistoryBatch, HistoryReaction, Insert, Store};
 
 /// Length of the store key, in bytes.
 pub const KEY_LEN: usize = 32;

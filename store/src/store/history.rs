@@ -2,10 +2,19 @@
 //! database; the batch reads and merges the current rows and notifies only after committing.
 
 use super::{
-    CHAT_COLUMNS, CONTACT_COLUMNS, CONTACT_INSERT, Chat, Contact, Message, Result, Store, Table,
-    chat_row, contact_params, contact_row, insert_message_in, upsert_contact_in,
+    CHAT_COLUMNS, CONTACT_COLUMNS, CONTACT_INSERT, Chat, Contact, Message, REACTION_INSERT,
+    Reaction, Result, Store, Table, chat_row, contact_params, contact_row, insert_message_in,
+    reaction_params, upsert_contact_in,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
+
+/// The effect of an imported reaction. History never replaces a reaction this device holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryReaction {
+    Inserted,
+    Kept,
+    MissingMessage,
+}
 
 /// Scoped writer for a history batch. Call only its methods from the transaction callback;
 /// re-entering the same store would try to take its already-held connection lock.
@@ -14,6 +23,7 @@ pub struct HistoryBatch<'connection> {
     contacts: Vec<String>,
     chats: Vec<String>,
     messages: Vec<String>,
+    reactions: Vec<String>,
 }
 
 impl Store {
@@ -26,21 +36,31 @@ impl Store {
         &self,
         apply: impl FnOnce(&mut HistoryBatch<'_>) -> Result<T>,
     ) -> Result<T> {
-        let (result, contacts, chats, messages) = {
+        let (result, contacts, chats, messages, reactions) = {
             let mut connection = self.lock();
             let mut batch = HistoryBatch {
                 tx: connection.transaction()?,
                 contacts: Vec::new(),
                 chats: Vec::new(),
                 messages: Vec::new(),
+                reactions: Vec::new(),
             };
             let result = apply(&mut batch)?;
             batch.tx.commit()?;
-            (result, batch.contacts, batch.chats, batch.messages)
+            batch.reactions.sort_unstable();
+            batch.reactions.dedup();
+            (
+                result,
+                batch.contacts,
+                batch.chats,
+                batch.messages,
+                batch.reactions,
+            )
         };
         self.notify(Table::Contacts, contacts);
         self.notify(Table::Chats, chats);
         self.notify(Table::Messages, messages);
+        self.notify(Table::Reactions, reactions);
         Ok(result)
     }
 }
@@ -139,6 +159,40 @@ impl HistoryBatch<'_> {
         }
         Ok(inserted)
     }
+
+    /// Attach only to a message in this transaction, including a legacy message whose id was
+    /// stored in uppercase. Leave any held reaction from the same author verbatim.
+    ///
+    /// # Errors
+    /// The target could not be checked or the reaction could not be inserted.
+    pub fn insert_reaction(&mut self, reaction: &Reaction) -> Result<HistoryReaction> {
+        let id = &reaction.target_message_id;
+        let present: bool = self.tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if !present
+            && !self.tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ?1 COLLATE NOCASE)",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(HistoryReaction::MissingMessage);
+        }
+        let added = self.tx.execute(
+            &format!(
+                "{REACTION_INSERT} ON CONFLICT(target_message_id, reactor_user_id) DO NOTHING"
+            ),
+            reaction_params(reaction).as_slice(),
+        )?;
+        if added == 0 {
+            return Ok(HistoryReaction::Kept);
+        }
+        self.reactions.push(id.clone());
+        Ok(HistoryReaction::Inserted)
+    }
 }
 
 #[cfg(test)]
@@ -174,6 +228,12 @@ mod tests {
             ..Default::default()
         };
 
+        let reaction = Reaction {
+            target_message_id: "first".into(),
+            reactor_user_id: "peer".into(),
+            emoji: "👍".into(),
+            ..Default::default()
+        };
         let result = store.write_history_batch(|batch| {
             batch.merge_contact("peer", |_| Contact {
                 display_name: "in the file".into(),
@@ -181,6 +241,7 @@ mod tests {
             })?;
             batch.ensure_chat("peer", true)?;
             batch.insert_message("peer", message("first"), None)?;
+            assert_eq!(batch.insert_reaction(&reaction)?, HistoryReaction::Inserted);
             batch.insert_message("peer", message("second"), None)?;
             Ok(())
         });
@@ -188,11 +249,21 @@ mod tests {
         assert!(store.contact("peer").unwrap().is_none());
         assert!(store.chat_for_peer("peer").unwrap().is_none());
         assert_eq!(store.message_count().unwrap(), 0);
+        assert!(store.reactions("first").unwrap().is_empty());
         assert!(observer.0.lock().unwrap().is_empty());
 
         store
-            .write_history_batch(|batch| batch.insert_message("peer", message("first"), None))
+            .write_history_batch(|batch| {
+                batch.insert_message("peer", message("first"), None)?;
+                batch.insert_reaction(&reaction)
+            })
             .unwrap();
+        assert_eq!(
+            store
+                .write_history_batch(|batch| batch.insert_reaction(&reaction))
+                .unwrap(),
+            HistoryReaction::Kept
+        );
         assert_eq!(store.message_count().unwrap(), 1);
         let changes = observer.0.lock().unwrap();
         assert_eq!(
@@ -200,7 +271,12 @@ mod tests {
                 .iter()
                 .map(|change| change.table)
                 .collect::<Vec<_>>(),
-            [Table::Contacts, Table::Chats, Table::Messages]
+            [
+                Table::Contacts,
+                Table::Chats,
+                Table::Messages,
+                Table::Reactions
+            ]
         );
     }
 }

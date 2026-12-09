@@ -1,7 +1,9 @@
 use super::*;
-use crate::history::file_import::{FileImportError, FileImportSummary, FileTranscriptImport};
+use crate::history::file_import::{
+    FileImportError, FileImportSummary, FileTranscriptImport, ReactionImportSummary,
+};
 use crate::history::records::{self, MessageBody, MessageRecord};
-use construct_store::{Chat, Contact, Message, Store, delivery, payload};
+use construct_store::{Chat, Contact, Message, Reaction, Store, delivery, payload};
 
 const PEER: [u8; 16] = [2; 16];
 const OTHER_PEER: [u8; 16] = [3; 16];
@@ -251,28 +253,111 @@ fn a_file_merges_contacts_and_routes_messages_to_local_chats() {
 }
 
 #[test]
+fn reactions_only_land_for_existing_messages_and_never_replace_local_reactions() {
+    let store = store();
+    let reactor = records::dashed(&PEER).unwrap();
+    store
+        .insert_message(
+            &Message {
+                id: "LEGACY-UPPERCASE".into(),
+                chat_id: CHAT.into(),
+                order_key: "live".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let held = Reaction {
+        target_message_id: "legacy-uppercase".into(),
+        reactor_user_id: reactor,
+        emoji: "⭐".into(),
+        timestamp_ms: 30,
+        received_at: Some(31),
+    };
+    store.upsert_reaction(&held).unwrap();
+
+    let reaction = |target: &str, author: [u8; 16]| {
+        (
+            record_type::REACTION,
+            records::ReactionRecord {
+                target_message_id: target.into(),
+                reactor_user_id: author.to_vec(),
+                emoji: "👍".into(),
+                timestamp_ms: 50,
+            }
+            .encode(),
+        )
+    };
+    let transfer = Transfer::new(&[
+        (record_type::MESSAGE, record("from-file", PEER)),
+        reaction("LEGACY-UPPERCASE", PEER),
+        reaction("LEGACY-UPPERCASE", USER),
+        reaction("from-file", USER),
+        reaction("not-in-the-transcript", USER),
+    ]);
+
+    let (summary, outcome) = transfer.import(&store, &transfer.file);
+    outcome.unwrap();
+    assert_eq!((summary.inserted, summary.kept), (1, 0));
+    assert_eq!(
+        summary.reactions,
+        ReactionImportSummary {
+            inserted: 2,
+            kept: 1,
+            missing_message: 1
+        }
+    );
+    let legacy = store.reactions("legacy-uppercase").unwrap();
+    assert_eq!(legacy.len(), 2);
+    assert_eq!(
+        legacy[0], held,
+        "a newer timestamp cannot replace a local reaction"
+    );
+    assert_eq!(legacy[1].reactor_user_id, records::dashed(&USER).unwrap());
+    let imported = store.reactions("from-file").unwrap();
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].emoji, "👍");
+    assert_eq!(imported[0].received_at, Some(12_345));
+    assert!(store.reactions("not-in-the-transcript").unwrap().is_empty());
+
+    let (replayed, outcome) = transfer.import(&store, &transfer.file);
+    outcome.unwrap();
+    assert_eq!((replayed.inserted, replayed.kept), (0, 1));
+    assert_eq!(
+        replayed.reactions,
+        ReactionImportSummary {
+            inserted: 0,
+            kept: 3,
+            missing_message: 1
+        }
+    );
+    assert_eq!(store.reactions("legacy-uppercase").unwrap(), legacy);
+    assert_eq!(store.reactions("from-file").unwrap(), imported);
+    assert_eq!(store.all_reactions().unwrap().len(), 3);
+}
+
+#[test]
 fn an_unimplemented_record_never_counts_as_a_successful_import() {
     let chat_record = records::ChatRecord {
         other_user_id: OTHER_PEER.to_vec(),
         is_pinned: true,
         ..Default::default()
     };
-    let reaction = records::ReactionRecord {
-        target_message_id: "must-not-land".into(),
-        reactor_user_id: PEER.to_vec(),
-        emoji: "👍".into(),
+    let call = records::CallRecord {
+        id: "not-supported-yet".into(),
+        peer_user_id: OTHER_PEER.to_vec(),
         ..Default::default()
     };
     let transfer = Transfer::new(&[
         (record_type::CHAT, chat_record.encode()),
+        (record_type::CALL, call.encode()),
         (record_type::MESSAGE, record("must-not-land", OTHER_PEER)),
-        (record_type::REACTION, reaction.encode()),
     ]);
     let store = store();
     let (summary, result) = transfer.import(&store, &transfer.file);
     assert!(matches!(
         result,
-        Err(FileImportError::UnsupportedRecord(record_type::REACTION))
+        Err(FileImportError::UnsupportedRecord(record_type::CALL))
     ));
     assert_eq!(summary, FileImportSummary::default());
     assert_eq!(store.message_count().unwrap(), 0);

@@ -1,8 +1,8 @@
-//! Apply verified CTHF contact, chat and message batches to the existing store. This #314 slice
-//! still refuses reactions, device hints, calls and media rather than calling a partial import a
-//! success. Do not expose it to Android until those handlers and the local media contract land.
+//! Apply verified CTHF contacts, chats, messages and reactions to the existing store. This #314
+//! slice still refuses device hints, calls and media rather than calling a partial import a success.
+//! Do not expose it to Android until those handlers and the local media contract land.
 
-use construct_store::{Message, Store, StoreError};
+use construct_store::{HistoryReaction, Message, Reaction, Store, StoreError};
 
 use super::cth1::Event;
 use super::frames::{KnownKeys, Pin};
@@ -31,6 +31,16 @@ pub struct FileImportSummary {
     pub inserted: usize,
     pub kept: usize,
     pub skipped: usize,
+    pub reactions: ReactionImportSummary,
+}
+
+/// Effects of importing reaction records, separate from the message counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ReactionImportSummary {
+    pub inserted: usize,
+    pub kept: usize,
+    pub missing_message: usize,
 }
 
 enum Row {
@@ -40,6 +50,7 @@ enum Row {
         peer_id: String,
         message: Box<Message>,
     },
+    Reaction(Reaction),
 }
 
 /// One CTHF file after Flow A (the new device scanned the offering device's QR).
@@ -161,6 +172,13 @@ impl<'store> FileTranscriptImport<'store> {
                     MessageImport::UnknownBody => skipped += 1,
                 },
                 Event::Record {
+                    record_type: record_type::REACTION,
+                    proto,
+                } => rows.push(Row::Reaction(project::import_reaction(
+                    &proto,
+                    self.now_ms,
+                )?)),
+                Event::Record {
                     record_type: record_type::MANIFEST,
                     ..
                 }
@@ -174,11 +192,11 @@ impl<'store> FileTranscriptImport<'store> {
                 }
             }
         }
-        let (inserted, kept) = if rows.is_empty() {
-            (0, 0)
+        let effect = if rows.is_empty() {
+            FileImportSummary::default()
         } else {
             self.store.write_history_batch(|batch| {
-                let (mut inserted, mut kept) = (0, 0);
+                let mut effect = FileImportSummary::default();
                 for row in rows {
                     match row {
                         Row::Contact(incoming) => {
@@ -193,19 +211,29 @@ impl<'store> FileTranscriptImport<'store> {
                         Row::Message { peer_id, message } => {
                             // Search projection and previews stay in the full importer scope.
                             if batch.insert_message(&peer_id, *message, None)? {
-                                inserted += 1;
+                                effect.inserted += 1;
                             } else {
-                                kept += 1;
+                                effect.kept += 1;
                             }
                         }
+                        Row::Reaction(reaction) => match batch.insert_reaction(&reaction)? {
+                            HistoryReaction::Inserted => effect.reactions.inserted += 1,
+                            HistoryReaction::Kept => effect.reactions.kept += 1,
+                            HistoryReaction::MissingMessage => {
+                                effect.reactions.missing_message += 1
+                            }
+                        },
                     }
                 }
-                Ok((inserted, kept))
+                Ok(effect)
             })?
         };
-        self.summary.inserted += inserted;
-        self.summary.kept += kept;
+        self.summary.inserted += effect.inserted;
+        self.summary.kept += effect.kept;
         self.summary.skipped += skipped;
+        self.summary.reactions.inserted += effect.reactions.inserted;
+        self.summary.reactions.kept += effect.reactions.kept;
+        self.summary.reactions.missing_message += effect.reactions.missing_message;
         Ok(())
     }
 }

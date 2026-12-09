@@ -185,8 +185,8 @@ pub fn import_message(record: &[u8], own_account_id: &str) -> Result<MessageImpo
     })
 }
 
-/// A reaction record as a row, received now. The caller keeps one whose message it does not
-/// hold out, and one the reactor already has on that message.
+/// A reaction record as a row, received now. Application separately checks whether the target
+/// message exists and whether this device already holds the author's reaction.
 pub fn import_reaction(record: &[u8], received_at_ms: i64) -> Result<Reaction> {
     let r = records::ReactionRecord::decode(record)?;
     let target = r.target_message_id.to_lowercase();

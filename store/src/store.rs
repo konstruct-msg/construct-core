@@ -16,7 +16,7 @@ use crate::observer::{Change, StoreObserver, Table};
 use crate::payload;
 
 mod history;
-pub use history::HistoryBatch;
+pub use history::{HistoryBatch, HistoryReaction};
 
 /// Whether a write added a row or found it there already. Deliveries repeat — a stream replay, a
 /// history import over live mail — and the caller decides what a repeat means.
@@ -1433,12 +1433,13 @@ impl Store {
     /// One reaction per person per message; a new one replaces theirs.
     pub fn upsert_reaction(&self, r: &Reaction) -> Result<()> {
         self.lock().execute(
-            "INSERT INTO reactions (target_message_id, reactor_user_id, emoji, timestamp_ms, received_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            &format!(
+                "{REACTION_INSERT}
              ON CONFLICT(target_message_id, reactor_user_id) DO UPDATE SET
                  emoji = excluded.emoji, timestamp_ms = excluded.timestamp_ms,
-                 received_at = excluded.received_at",
-            params![r.target_message_id, r.reactor_user_id, r.emoji, r.timestamp_ms, r.received_at],
+                 received_at = excluded.received_at"
+            ),
+            reaction_params(r).as_slice(),
         )?;
         self.notify(Table::Reactions, vec![r.target_message_id.clone()]);
         Ok(())
@@ -2109,6 +2110,21 @@ fn insert_message_in(
         )?;
     }
     Ok(added)
+}
+
+/// A reaction row; live updates and history imports differ only in conflict policy.
+const REACTION_INSERT: &str =
+    "INSERT INTO reactions (target_message_id, reactor_user_id, emoji, timestamp_ms, received_at)
+     VALUES (?1, ?2, ?3, ?4, ?5)";
+
+fn reaction_params(r: &Reaction) -> [&dyn ToSql; 5] {
+    [
+        &r.target_message_id,
+        &r.reactor_user_id,
+        &r.emoji,
+        &r.timestamp_ms,
+        &r.received_at,
+    ]
 }
 
 /// A whole contact row; `contact_params` binds it, the id first.
