@@ -558,7 +558,7 @@ dependencies = [
 
 [[package]]
 name = "construct-rules"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -581,6 +581,7 @@ name = "construct-store"
 version = "0.24.0"
 dependencies = [
  "aes-gcm",
+ "construct-rules",
  "rand 0.8.6",
  "rusqlite",
  "tempfile",

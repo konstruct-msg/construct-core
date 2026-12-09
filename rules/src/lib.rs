@@ -24,6 +24,7 @@ pub mod device_set;
 pub mod fanout_retry;
 pub mod intake;
 pub mod mailbox_gap;
+pub mod media_id;
 pub mod names;
 pub mod privacy_pass;
 pub mod reactions;

@@ -73,12 +73,7 @@ pub enum SealError {
 /// A server media id: `8-4-4-4-12` hex, either case. The history gate uses this same check.
 #[must_use]
 pub fn is_media_id(id: &str) -> bool {
-    let b = id.as_bytes();
-    b.len() == 36
-        && b.iter().enumerate().all(|(i, &c)| match i {
-            8 | 13 | 18 | 23 => c == b'-',
-            _ => c.is_ascii_hexdigit(),
-        })
+    construct_rules::media_id::is_media_id(id)
 }
 
 /// Associated data for a media file: `media/<id>`. Apple's `MediaManager.sealContext`.
