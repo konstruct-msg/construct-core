@@ -41,12 +41,7 @@ pub enum Gated {
 /// A server media id as the server issues it: `8-4-4-4-12` hex digits with dashes. Either case —
 /// the id is compared with the body's byte for byte, never normalised.
 pub fn is_media_id(id: &str) -> bool {
-    let b = id.as_bytes();
-    b.len() == 36
-        && b.iter().enumerate().all(|(i, &c)| match i {
-            8 | 13 | 18 | 23 => c == b'-',
-            _ => c.is_ascii_hexdigit(),
-        })
+    construct_store::sealed_file::is_media_id(id)
 }
 
 /// The receiver's media rules over one transfer's events, in stream order.

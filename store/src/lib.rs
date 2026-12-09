@@ -22,6 +22,7 @@ mod migrations;
 mod model;
 mod observer;
 pub mod payload;
+pub mod sealed_file;
 mod store;
 
 pub use error::StoreError;

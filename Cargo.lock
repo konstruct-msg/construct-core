@@ -578,8 +578,10 @@ dependencies = [
 
 [[package]]
 name = "construct-store"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
+ "aes-gcm",
+ "rand 0.8.6",
  "rusqlite",
  "tempfile",
  "thiserror 2.0.18",

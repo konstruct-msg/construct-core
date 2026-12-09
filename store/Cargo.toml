@@ -1,6 +1,6 @@
 [package]
 name = "construct-store"
-version = "0.22.0"
+version = "0.23.0"
 authors = ["Construct Team"]
 edition = "2024"
 rust-version = "1.100"
@@ -15,6 +15,8 @@ default = []
 vendored-openssl = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 
 [dependencies]
+aes-gcm = "0.10"
+rand = "0.8"
 # `links = "sqlite3"` allows one libsqlite3-sys per resolve. 0.32 (libsqlite3-sys 0.30) was held by
 # construct-veil's sqlx until veil 4.0.0; nothing else holds it now. RUSTSEC-2026-0459: a newer
 # libsqlite3-sys alone does not help, its bundled SQLCipher has an affected SQLite (todo 308).

@@ -1,6 +1,7 @@
 //! Apply verified CTHF transcript rows to the existing store. A device hint is compared with
 //! local data, never used to choose a new send target. Calls go to the app's call log only.
-//! Do not expose this #314 slice to Android until call presentation and local media are wired.
+//! Do not expose this #314 slice to Android until call presentation is wired. Local media stays
+//! refused: CTS1 can be written beside the database, but not into the cache an old build deletes.
 
 use construct_store::{
     CallRecord, HistoryReaction, Message, PeerDevice, Reaction, Store, StoreError,
