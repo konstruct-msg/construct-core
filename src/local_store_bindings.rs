@@ -390,9 +390,16 @@ impl LocalStore {
         &self,
         f: impl FnOnce(&store::Store) -> std::result::Result<T, store::StoreError>,
     ) -> Result<T> {
+        self.with_open(|store| Ok(f(store)?))
+    }
+
+    pub(crate) fn with_open<T, E: From<LocalStoreError>>(
+        &self,
+        f: impl FnOnce(&store::Store) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
         let store = guard.as_ref().ok_or(LocalStoreError::Closed)?;
-        Ok(f(store)?)
+        f(store)
     }
 
     pub fn set_observer(&self, observer: Option<Box<dyn LocalStoreObserver>>) {

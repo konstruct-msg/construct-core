@@ -2324,6 +2324,11 @@ interface OrchestratorCore {
     [Self=ByArc]
     HistoryReceiver history_receive(bytes user_id, boolean from_file);
 
+    /// Apply a file only after Flow A. A missing QR fingerprint is an error, not a directory-only
+    /// fallback. `store` must be the current account's already opened local store.
+    [Throws=HistoryFileImportError]
+    HistoryFileImport history_import_file(LocalStore store, bytes user_id, bytes? qr_fingerprint, i64 now_ms);
+
     // High-level helpers to avoid duplicating message construction in every client.
     // These match the domain-separated formats used for SPK/Kyber-SPK hybrid signatures
     // and the hybrid<->classic identity binding cross-signature.
@@ -2656,6 +2661,48 @@ interface HistorySender {
     /// End record, last chunk, EOF.
     [Throws=HistoryError]
     bytes finish();
+};
+
+/// One verified CTHF transcript import into an existing store. No media writes.
+interface HistoryFileImport {
+    /// Read at most this many bytes. Zero while waiting for keys or after protocol EOF.
+    [Throws=HistoryFileImportError]
+    u32 need();
+    /// Apply verified batches. After Done, passing any trailing byte is an error.
+    [Throws=HistoryFileImportError]
+    HistoryStatus feed(bytes data);
+    /// After AwaitKeys: the requested device's public keys from the current account's directory.
+    [Throws=HistoryFileImportError]
+    void accept_source(HistoryKnownKeys known);
+    /// Call only at actual EOF. A truncated or otherwise failed file cannot finish successfully.
+    [Throws=HistoryFileImportError]
+    HistoryFileImportSummary end_of_input();
+    /// Counts for already committed batches, even on a stopped import.
+    HistoryFileImportSummary summary();
+};
+
+[Error]
+interface HistoryFileImportError {
+    Protocol(HistoryError reason);
+    MediaUnsupported();
+    UnsupportedRecord(u8 record_type);
+    StoreClosed();
+    Storage();
+    Stopped();
+};
+
+dictionary HistoryFileImportSummary {
+    u64 messages_added;
+    u64 messages_kept;
+    u64 records_skipped;
+    u64 reactions_added;
+    u64 reactions_kept;
+    u64 reactions_missing_message;
+    u64 calls_added;
+    u64 calls_kept;
+    u64 device_hints_matched;
+    u64 device_hints_unmatched;
+    u64 device_hints_invalid;
 };
 
 /// A CTS1 file beside the database. Dropping it closes the file; it does not delete it.
