@@ -6025,7 +6025,7 @@ mod pqxdh_v2_tests {
     /// dropped. The pair outlives the ratchet: the reader still names the writer and answers it
     /// along the same pair, and the writer retires the state and resends.
     ///
-    /// Mutation: make `EnvelopeBook::retire_device` remove the pairs — this reddens.
+    /// Mutation: make `EnvelopeBook::retire_device_except` remove the pairs — this reddens.
     #[test]
     fn a_reader_that_reset_still_answers_an_envelope_along_its_pair() {
         use crate::crypto::sealed_sender::envelope::EnvelopeKind;

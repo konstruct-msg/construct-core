@@ -143,9 +143,7 @@ impl EnvelopeBook {
 
     /// Every state with `device` is gone (a reset, a deleted chat).
     pub fn retire_device(&mut self, device: &str, now: u64) {
-        for e in self.entries.iter_mut().filter(|e| e.device == device) {
-            e.retired_at.get_or_insert(now);
-        }
+        self.retire_device_except(device, &[], now);
     }
 
     /// Retire every pair of `device` whose session is not in `held`.

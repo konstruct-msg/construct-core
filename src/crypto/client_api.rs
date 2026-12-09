@@ -1169,6 +1169,12 @@ where
         self.envelopes = book;
     }
 
+    /// Retire the device's envelope pairs not backed by a held ratchet, then prune expired pairs.
+    pub(crate) fn retire_unheld_envelopes(&mut self, device: &str, held: &[String], now: u64) {
+        self.envelopes.retire_device_except(device, held, now);
+        self.envelopes.prune(now);
+    }
+
     /// Remove the current session with `contact_id`. Its envelope pair is retired, not removed:
     /// the peer may still be writing on it, and the pair is how it is named and answered
     /// (`crypto::sealed_sender::book`).

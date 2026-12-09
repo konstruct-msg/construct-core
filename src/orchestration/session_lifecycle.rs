@@ -187,10 +187,8 @@ impl SessionLifecycleManager {
         self.previous.remove(contact_id);
         // The pairs stay, retired: the peer may still be writing on what we just forgot, and they
         // are how it is named and answered (`crypto::sealed_sender::book`).
-        let now = self.clock.now_secs();
-        let envelopes = self.client.envelopes_mut();
-        envelopes.retire_device(contact_id, now);
-        envelopes.prune(now);
+        self.client
+            .retire_unheld_envelopes(contact_id, &[], self.clock.now_secs());
         // Forgetting a contact is the person's decision to start over with it, and this is
         // local state about that contact like the rest.
         self.hybrid_identity_pins.remove(contact_id);
@@ -1032,9 +1030,7 @@ impl SessionLifecycleManager {
         if let Some(current) = self.client.get_session(contact_id) {
             held.push(current.session_id().to_string());
         }
-        let envelopes = self.client.envelopes_mut();
-        envelopes.retire_device_except(contact_id, &held, now);
-        envelopes.prune(now);
+        self.client.retire_unheld_envelopes(contact_id, &held, now);
     }
 
     /// How many previous states the record with `contact_id` holds.
@@ -1684,18 +1680,52 @@ mod tests {
     /// `prune_previous` — this reddens.
     #[test]
     fn a_replaced_state_is_kept_for_exactly_a_week() {
+        use crate::crypto::sealed_sender::book::RETIRED_RETENTION_SECS;
+        use crate::crypto::sealed_sender::envelope::EnvelopeKind;
+
         assert_eq!(PREVIOUS_STATE_TTL_SECONDS, 604_800);
         let clock = Arc::new(crate::orchestration::clock::MockClock::new(1_000_000_000));
         let (mut alice, mut bob, alice_id, bob_id) = lifecycle_pair_with_clock(clock.clone());
+        let seal = |sender: &SessionLifecycleManager, body: &[u8]| {
+            let id = sender.active_session_id(&bob_id).unwrap();
+            sender
+                .client
+                .envelopes()
+                .seal(&id, EnvelopeKind::Ratchet, body)
+                .unwrap()
+        };
+        let late = seal(&alice, b"late");
         reopen(&mut alice, &mut bob, &alice_id, &bob_id);
+        let current = seal(&alice, b"current");
 
         clock.advance_ms((PREVIOUS_STATE_TTL_SECONDS - 1) * 1000);
         bob.prune_previous(&alice_id);
         assert_eq!(bob.previous_state_count(&alice_id), 1);
+        assert!(
+            !bob.open_envelope(&late).unwrap().retired,
+            "a held previous pair is not retired"
+        );
 
         clock.advance_ms(1000);
         bob.prune_previous(&alice_id);
         assert_eq!(bob.previous_state_count(&alice_id), 0);
+        let opened = bob
+            .open_envelope(&late)
+            .expect("the pair outlives the previous ratchet");
+        assert!(opened.retired, "pruning the old ratchet retires its pair");
+        assert_eq!(opened.body, b"late");
+        assert!(
+            !bob.open_envelope(&current).unwrap().retired,
+            "the current pair stays live"
+        );
+
+        clock.advance_ms(RETIRED_RETENTION_SECS * 1000);
+        bob.forget_contact_state("another-device");
+        assert!(
+            bob.open_envelope(&late).is_none(),
+            "forgetting a contact still prunes expired pairs"
+        );
+        assert!(!bob.open_envelope(&current).unwrap().retired);
     }
 
     /// A wire payload whose sealed box cannot hold the 12-byte nonce is refused as such, not
