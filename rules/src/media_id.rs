@@ -19,9 +19,7 @@ mod tests {
     #[test]
     fn a_server_id_is_thirty_six_hex_digits_and_dashes() {
         assert!(is_media_id("00000000-0000-4000-8000-000000000078"));
-        assert!(is_media_id(
-            "00000000-0000-4000-8000-000000000078".to_ascii_uppercase()
-        ));
+        assert!(is_media_id("00000000-0000-4000-8000-0000000000AB"));
         assert!(!is_media_id("00000000-0000-4000-8000-000000000078/../x"));
         assert!(!is_media_id("not-a-uuid"));
     }
