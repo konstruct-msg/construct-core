@@ -517,6 +517,15 @@ impl<P: CryptoProvider> SecureMessaging<P> for DoubleRatchetSession<P> {
 // Internal implementation details
 
 impl<P: CryptoProvider> DoubleRatchetSession<P> {
+    /// Encrypt and return the handshake header the resulting state still carries.
+    pub(crate) fn encrypt_with_prekey_header(
+        &mut self,
+        plaintext: &[u8],
+    ) -> Result<(EncryptedRatchetMessage, Option<PrekeyHeader>), String> {
+        let message = self.encrypt(plaintext)?;
+        Ok((message, self.prekey_header.clone()))
+    }
+
     /// Our DH ratchet public key — the one every message we send now carries in its header, and
     /// the one a peer's decryption error names when it could not read one of them.
     pub fn sending_ratchet_key(&self) -> &[u8] {

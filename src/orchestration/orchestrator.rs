@@ -3942,6 +3942,11 @@ mod pqxdh_v2_tests {
         );
         assert_eq!(wire1.kem_ciphertext, wire0.kem_ciphertext);
         assert_eq!(wire1.kem_identity, wire0.kem_identity);
+        assert_eq!(
+            wire1.message_number,
+            wire0.message_number + 1,
+            "one ratchet step per send"
+        );
         assert!(
             wire1.kyber_otpk_id < crate::crypto::kyber_prekeys::KYBER_OTPK_ID_START,
             "no one-time key: the SPK"
@@ -3950,8 +3955,10 @@ mod pqxdh_v2_tests {
         let plaintext = respond(&mut bob, &alice, "alice", &msg1).unwrap();
         assert_eq!(plaintext, b"second", "opened from the second message");
 
-        let reply = bob.encrypt_bytes_for("bob-to-alice-unused", b"x");
-        assert!(reply.is_err(), "sanity: no session under another id");
+        let err = bob
+            .encrypt_bytes_for("bob-to-alice-unused", b"x")
+            .unwrap_err();
+        assert_eq!(err, "No session with contact: bob-to-alice-unused");
         let reply = bob.encrypt_bytes_for("alice", b"reply").unwrap();
         assert!(
             !crate::wire_payload::unpack(&reply).unwrap().pqxdh_v2,

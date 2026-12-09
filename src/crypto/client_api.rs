@@ -1003,6 +1003,15 @@ where
         contact_id: &str,
         plaintext: &[u8],
     ) -> Result<M::EncryptedMessage, String> {
+        self.session_for_encryption(contact_id, plaintext.len())?
+            .encrypt(plaintext)
+    }
+
+    fn session_for_encryption(
+        &mut self,
+        contact_id: &str,
+        plaintext_len: usize,
+    ) -> Result<&mut Session<P, H, M>, String> {
         self.ensure_local_user_id_set()?;
         let session = self.sessions.get_mut(contact_id).ok_or_else(|| {
             tracing::error!(
@@ -1016,11 +1025,11 @@ where
         tracing::debug!(
             target: "crypto::client",
             contact_id = %contact_id,
-            plaintext_len = plaintext.len(),
+            plaintext_len,
             "Encrypting message"
         );
 
-        session.encrypt(plaintext)
+        Ok(session)
     }
 
     /// Расшифровать сообщение от контакта
@@ -1411,11 +1420,8 @@ impl ClassicClient<crate::crypto::suites::classic::ClassicSuiteProvider> {
         contact_id: &str,
         plaintext: &[u8],
     ) -> Result<(EncryptedRatchetMessage, Option<PrekeyHeader>), String> {
-        let message = self.encrypt_message(contact_id, plaintext)?;
-        let header = self
-            .get_session(contact_id)
-            .and_then(|session| session.messaging_session().prekey_header().cloned());
-        Ok((message, header))
+        self.session_for_encryption(contact_id, plaintext.len())?
+            .encrypt_with_prekey_header(plaintext)
     }
 
     /// Whether the current session still has an unanswered handshake at or past its age limit.
