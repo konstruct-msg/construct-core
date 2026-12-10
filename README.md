@@ -257,6 +257,26 @@ cargo test --features mac
 cargo audit
 ```
 
+### Cross-version 1:1 restore
+
+```bash
+.github/scripts/check-cross-version-session-restore.sh
+# Or reproduce the run against the published 0.96.0 build:
+.github/scripts/check-cross-version-session-restore.sh cd4fe61d675d9516ba3d67b13687ae229b459b1b
+```
+
+The Linux CI job builds the same public Rust API scenario against the pinned iOS and
+Android cores and the checked-out candidate. It uses temporary Git worktrees, so the
+repository must contain the historical commits. Each version writes its own temporary
+CFE snapshots and real peer ciphertext; a separate process of each receiving version
+reads it. Both upgrade and rollback check a PQ session, a late previous-state message,
+both first-flight roles, device keys, and refusals for missing envelope or first-flight
+keys. The process only uses synthetic keys; it does not load a user's store.
+
+The mailbox scenario replays persisted ciphertext and calls the receiving-open entry
+point explicitly. It does not claim a phone automatically resumes a pending open or
+that this replaces an on-device upgrade, rollback, or mixed-version delivery test.
+
 ### Working on construct-veil at the same time
 
 `Cargo.toml` pins `construct-veil` by commit. To build against a local checkout instead, patch it
