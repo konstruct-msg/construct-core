@@ -26,12 +26,12 @@ use crate::orchestration::session_machine::{
     Effect as SessionEffect, Event as SessionEvent, SessionMachine,
 };
 
+mod session_opening;
+
 mod device_keys;
 
 // Keep the existing public Rust import paths for the event payload types.
 pub use super::session_bundle::{KyberBundleKeys, SessionBundle};
-
-mod session_opening;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
