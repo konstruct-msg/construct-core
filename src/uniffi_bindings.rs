@@ -942,18 +942,10 @@ pub fn verify_invite_signature(
 }
 
 // ============================================================================
-// Account Recovery Bindings (BIP39 + SLIP-0010 Ed25519)
+// Account Recovery Bindings
 // ============================================================================
 
 use crate::crypto::recovery;
-
-/// Ed25519 keypair derived from a recovery seed (output of mnemonic_to_seed).
-pub struct RecoveryKeypair {
-    /// 32-byte Ed25519 private key — keep in memory only, never persist.
-    pub private_key: Vec<u8>,
-    /// 32-byte Ed25519 public key — sent to server during SetRecoveryKey.
-    pub public_key: Vec<u8>,
-}
 
 /// Generate a BIP39 mnemonic with the given word count (12 or 24).
 pub fn generate_mnemonic(word_count: u8) -> Result<String, CryptoError> {
@@ -969,41 +961,6 @@ pub fn validate_mnemonic(mnemonic: String) -> bool {
 pub fn mnemonic_to_seed(mnemonic: String) -> Result<Vec<u8>, CryptoError> {
     let seed = recovery::mnemonic_to_seed(&mnemonic).map_err(|_| CryptoError::InvalidKeyData)?;
     Ok(seed.to_vec())
-}
-
-/// Derive an Ed25519 recovery keypair from a 64-byte BIP39 seed.
-/// Path: m/44'/0'/0'/0'/0' (SLIP-0010, all hardened — required for Ed25519).
-pub fn derive_recovery_keypair(seed: Vec<u8>) -> Result<RecoveryKeypair, CryptoError> {
-    let kp = recovery::derive_recovery_keypair(&seed).map_err(|_| CryptoError::InvalidKeyData)?;
-    Ok(RecoveryKeypair {
-        private_key: kp.private_key.to_vec(),
-        public_key: kp.public_key.to_vec(),
-    })
-}
-
-/// Sign a message string with a 32-byte Ed25519 private key. Returns 64 bytes.
-/// Used for SetRecoveryKey.setup_signature and RecoverAccount.recovery_signature.
-pub fn sign_recovery_challenge(
-    private_key: Vec<u8>,
-    message: String,
-) -> Result<Vec<u8>, CryptoError> {
-    let key: [u8; 32] = private_key
-        .try_into()
-        .map_err(|_| CryptoError::InvalidKeyData)?;
-    let sig = recovery::sign_recovery_challenge(&key, &message)
-        .map_err(|_| CryptoError::InvalidKeyData)?;
-    Ok(sig.to_vec())
-}
-
-/// Verify a 64-byte Ed25519 signature over a message using a 32-byte public key.
-pub fn verify_recovery_signature(public_key: Vec<u8>, message: String, signature: Vec<u8>) -> bool {
-    let Ok(pk): Result<[u8; 32], _> = public_key.try_into() else {
-        return false;
-    };
-    let Ok(sig): Result<[u8; 64], _> = signature.try_into() else {
-        return false;
-    };
-    recovery::verify_recovery_signature(&pk, &message, &sig)
 }
 
 /// A hybrid recovery key's public half and its signature over one recovery message.
