@@ -2,8 +2,10 @@
 
 use std::collections::HashSet;
 
-use super::{IncomingFirstMessage, KyberBundleKeys, OpenRefusal, Orchestrator, ReceivingOpen};
-use crate::orchestration::decryption_error::DecryptionErrorHint;
+use super::{
+    DecryptionErrorHint, IncomingFirstMessage, KyberBundleKeys, OpenRefusal, Orchestrator,
+    ReceivingOpen,
+};
 use crate::orchestration::message_router::{IncomingMessage, RoutingDecision};
 use crate::orchestration::session_lifecycle::SessionLifecycleManager;
 use crate::orchestration::session_machine::Event as SessionEvent;
