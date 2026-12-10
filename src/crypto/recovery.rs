@@ -1,15 +1,9 @@
 //! Account recovery: BIP39 mnemonics + SLIP-0010 Ed25519 HD key derivation.
 //!
-//! # API (matches ACCOUNT_RECOVERY_CLIENT_SPEC.md v1.1)
-//!
-//! ```text
-//! generate_mnemonic(word_count)          → mnemonic string
-//! validate_mnemonic(mnemonic)            → bool
-//! mnemonic_to_seed(mnemonic)             → [u8; 64]
-//! derive_recovery_keypair(seed)          → RecoveryKeypair
-//! sign_recovery_challenge(key, message)  → [u8; 64]
-//! verify_recovery_signature(key, msg, sig) → bool
-//! ```
+//! The recovery key is the hybrid one below, and it signs two messages only: its setup on an
+//! account and its claim of one. The Ed25519 key alone signs nothing: servers refuse it since
+//! 2026-11-01 (todo 222), and while its functions were still public here a client went on calling
+//! them, so its new accounts had no recovery key and could make no invite.
 //!
 //! # Derivation path
 //! Spec says `m/44'/0'/0'/0/0` (BIP44). For Ed25519, SLIP-0010 requires
@@ -18,42 +12,15 @@
 
 use bip39::Mnemonic;
 use construct_server_trust::recovery as trust;
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256, Sha512};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::SecretBytes;
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::suites::hybrid::{HybridSuiteProvider, hybrid_signature_keypair_from_seeds};
 use crate::utils::error::{ConstructError, Result};
-
-// ── Public types ──────────────────────────────────────────────────────────────
-
-/// Ed25519 keypair derived from a recovery seed.
-#[derive(Clone)]
-pub struct RecoveryKeypair {
-    /// 32-byte Ed25519 private key — keep in memory only, never persist.
-    pub private_key: [u8; 32],
-    /// 32-byte Ed25519 public key — sent to server in SetRecoveryKey.
-    pub public_key: [u8; 32],
-}
-
-impl Drop for RecoveryKeypair {
-    fn drop(&mut self) {
-        use zeroize::Zeroize;
-        self.private_key.zeroize();
-    }
-}
-
-impl std::fmt::Debug for RecoveryKeypair {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RecoveryKeypair")
-            .field("public_key", &hex::encode(self.public_key))
-            .finish_non_exhaustive()
-    }
-}
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
@@ -78,10 +45,10 @@ pub fn mnemonic_to_seed(mnemonic: &str) -> Result<[u8; 64]> {
     Ok(m.to_seed(""))
 }
 
-/// Derive an Ed25519 recovery keypair from a 64-byte BIP39 seed.
+/// The private Ed25519 half of the recovery key, from a 64-byte BIP39 seed.
 ///
 /// Derivation: SLIP-0010, path m/44'/0'/0'/0'/0' (all hardened — required for Ed25519).
-pub fn derive_recovery_keypair(seed: &[u8]) -> Result<RecoveryKeypair> {
+fn ed25519_half(seed: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     if seed.len() < 16 {
         return Err(ConstructError::InternalError(format!(
             "Seed too short: {} bytes (need ≥ 16)",
@@ -99,34 +66,10 @@ pub fn derive_recovery_keypair(seed: &[u8]) -> Result<RecoveryKeypair> {
         chain = c;
     }
 
-    let signing_key = SigningKey::from_bytes(&key);
-    let verifying_key: VerifyingKey = signing_key.verifying_key();
-
-    Ok(RecoveryKeypair {
-        private_key: key,
-        public_key: verifying_key.to_bytes(),
-    })
-}
-
-/// Sign a message string with a 32-byte Ed25519 private key.
-/// Returns a 64-byte detached signature.
-pub fn sign_recovery_challenge(private_key: &[u8; 32], message: &str) -> Result<[u8; 64]> {
-    let signing_key = SigningKey::from_bytes(private_key);
-    let signature: Signature = signing_key.sign(message.as_bytes());
-    Ok(signature.to_bytes())
-}
-
-/// Verify an Ed25519 signature over a message using a 32-byte public key.
-pub fn verify_recovery_signature(
-    public_key: &[u8; 32],
-    message: &str,
-    signature: &[u8; 64],
-) -> bool {
-    let Ok(verifying_key) = VerifyingKey::from_bytes(public_key) else {
-        return false;
-    };
-    let sig = Signature::from_bytes(signature);
-    verifying_key.verify(message.as_bytes(), &sig).is_ok()
+    let half = Zeroizing::new(key);
+    key.zeroize();
+    chain.zeroize();
+    Ok(half)
 }
 
 // ── Hybrid recovery key (Ed25519 + ML-DSA-65) ────────────────────────────────
@@ -147,19 +90,19 @@ pub struct RecoverySigned {
 /// The hybrid recovery key a mnemonic determines: `(private, public)`, in the formats of
 /// `hybrid_signature_keypair_from_seeds`.
 ///
-/// The Ed25519 half is `derive_recovery_keypair`'s key, unchanged — every phrase already written
-/// down keeps its key, and the account keeps the address that key names. The ML-DSA-65 seed is
+/// The Ed25519 half is the key phrases had before there was a hybrid: every phrase already written
+/// down keeps it, and the account keeps the address it names. The ML-DSA-65 seed is
 /// HKDF-SHA256 of the BIP39 seed under `MLDSA_SEED_LABEL`: symmetric all the way from the phrase,
 /// so a quantum adversary who holds the public key learns nothing more about either half.
 pub fn derive_hybrid_recovery_key(mnemonic: &str) -> Result<(SecretBytes, Vec<u8>)> {
     let mut seed = mnemonic_to_seed(mnemonic)?;
-    let ed25519 = derive_recovery_keypair(&seed)?;
+    let ed25519 = ed25519_half(&seed)?;
     let mut mldsa_seed = [0u8; 32];
     Hkdf::<Sha256>::new(Some(MLDSA_SEED_LABEL), &seed)
         .expand(&[], &mut mldsa_seed)
         .expect("32 bytes is a valid HKDF-SHA256 length");
     seed.zeroize();
-    let pair = hybrid_signature_keypair_from_seeds(&ed25519.private_key, &mldsa_seed);
+    let pair = hybrid_signature_keypair_from_seeds(&ed25519, &mldsa_seed);
     mldsa_seed.zeroize();
     Ok(pair)
 }
@@ -346,6 +289,7 @@ fn hmac_sha512(secret: &[u8], data: &[u8]) -> [u8; 64] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::{Signature, SigningKey, Verifier, VerifyingKey};
 
     const TEST_PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -371,9 +315,10 @@ mod tests {
     #[test]
     fn the_ed25519_recovery_key_is_the_one_phrases_have_always_had() {
         let seed = mnemonic_to_seed(TEST_PHRASE).unwrap();
-        let kp = derive_recovery_keypair(&seed).unwrap();
-        assert_eq!(hex::encode(kp.private_key), TEST_ED25519_PRIVATE);
-        assert_eq!(hex::encode(kp.public_key), TEST_ED25519_PUBLIC);
+        let half = ed25519_half(&seed).unwrap();
+        assert_eq!(hex::encode(half.as_slice()), TEST_ED25519_PRIVATE);
+        let public = SigningKey::from_bytes(&half).verifying_key();
+        assert_eq!(hex::encode(public.to_bytes()), TEST_ED25519_PUBLIC);
     }
 
     /// The hybrid key's Ed25519 half is the legacy key, and its ML-DSA half comes from the
@@ -483,37 +428,10 @@ mod tests {
     }
 
     #[test]
-    fn test_derivation_deterministic() {
-        let seed = mnemonic_to_seed(TEST_PHRASE).unwrap();
-        let kp1 = derive_recovery_keypair(&seed).unwrap();
-        let kp2 = derive_recovery_keypair(&seed).unwrap();
-        assert_eq!(kp1.public_key, kp2.public_key);
-        assert_eq!(kp1.private_key, kp2.private_key);
-    }
-
-    #[test]
     fn test_different_mnemonics_different_keys() {
         let s1 = mnemonic_to_seed(TEST_PHRASE).unwrap();
         let s2 = mnemonic_to_seed("zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong").unwrap();
-        let kp1 = derive_recovery_keypair(&s1).unwrap();
-        let kp2 = derive_recovery_keypair(&s2).unwrap();
-        assert_ne!(kp1.public_key, kp2.public_key);
-    }
-
-    #[test]
-    fn test_sign_verify_roundtrip() {
-        let seed = mnemonic_to_seed(TEST_PHRASE).unwrap();
-        let kp = derive_recovery_keypair(&seed).unwrap();
-        let challenge = "CONSTRUCT_RECOVERY_SETUP:user123:1741200000";
-        let sig = sign_recovery_challenge(&kp.private_key, challenge).unwrap();
-        assert_eq!(sig.len(), 64);
-        assert!(verify_recovery_signature(&kp.public_key, challenge, &sig));
-        // Wrong message → invalid
-        assert!(!verify_recovery_signature(
-            &kp.public_key,
-            "wrong_message",
-            &sig
-        ));
+        assert_ne!(*ed25519_half(&s1).unwrap(), *ed25519_half(&s2).unwrap());
     }
 
     #[test]

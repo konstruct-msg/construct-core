@@ -1513,11 +1513,6 @@ dictionary EphemeralKeyPair {
 // Account Recovery (BIP39 + SLIP-0010 Ed25519)
 // ============================================================================
 
-dictionary RecoveryKeypair {
-    bytes private_key;
-    bytes public_key;
-};
-
 /// A hybrid recovery key's public half (Ed25519 ‖ ML-DSA-65, 1984 bytes) and its signature over
 /// one recovery message (3373 bytes). The bytes signed are `construct_server_trust::recovery`'s.
 dictionary RecoverySigned {
@@ -1599,7 +1594,7 @@ namespace construct_core {
     [Throws=CryptoError]
     boolean verify_invite_signature(string data, bytes signature, bytes verifying_key);
 
-    // ── Account Recovery (BIP39 + SLIP-0010 Ed25519) ─────────────────────────
+    // ── Account recovery phrase (BIP39) ──────────────────────────────────────
 
     [Throws=CryptoError]
     string generate_mnemonic(u8 word_count);
@@ -1609,17 +1604,10 @@ namespace construct_core {
     [Throws=CryptoError]
     bytes mnemonic_to_seed(string mnemonic);
 
-    [Throws=CryptoError]
-    RecoveryKeypair derive_recovery_keypair(bytes seed);
-
-    [Throws=CryptoError]
-    bytes sign_recovery_challenge(bytes private_key, string message);
-
-    boolean verify_recovery_signature(bytes public_key, string message, bytes signature);
-
     // ── Hybrid recovery key (Ed25519 + ML-DSA-65), 0.59.0 ────────────────────
-    // The Ed25519 half is `derive_recovery_keypair`'s key, unchanged; none of these hands the
-    // private key out (todo 222 in construct-docs).
+    // The only recovery key: the Ed25519 one that signed alone is gone since 0.96.0, and its public
+    // half is this one's first 32 bytes, the account's address. None of these hands the private
+    // key out (todo 222 in construct-docs).
 
     /// The hybrid recovery public key the mnemonic determines.
     [Throws=CryptoError]
