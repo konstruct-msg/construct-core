@@ -833,6 +833,76 @@ mod tests {
         assert_eq!(remove_incomplete(&store_dir).unwrap(), 0);
     }
 
+    /// Anything that is not a dashed `8-4-4-4-12` id is refused by both path builders; the id
+    /// becomes a file name, so a length-only check would let `../` out of the media directory.
+    #[test]
+    fn both_path_builders_refuse_an_id_that_is_not_a_server_id() {
+        let root = tempfile::tempdir().unwrap();
+        for id in ["../escape", "00000000-0000-4000-8000-00000000007"] {
+            assert!(
+                matches!(sealed_media_path(root.path(), id), Err(SealError::BadId)),
+                "sealed media path for {id}"
+            );
+            assert!(
+                matches!(
+                    legacy_android_cache_path(root.path(), id),
+                    Err(SealError::BadId)
+                ),
+                "legacy cache path for {id}"
+            );
+        }
+        assert!(sealed_media_path(root.path(), ID).is_ok());
+        assert!(legacy_android_cache_path(root.path(), ID).is_ok());
+    }
+
+    /// An empty file is still one final chunk: `HEADER_LEN + TAG_LEN` bytes is the shortest value
+    /// that opens. Treating that length as too short rejects every empty media file.
+    #[test]
+    fn an_empty_sealed_file_is_valid_at_the_minimum_length() {
+        let sealed = fixture("empty");
+        assert_eq!(sealed.len(), HEADER_LEN + TAG_LEN);
+        assert_eq!(open(&sealed, &KEY, &context()).unwrap(), Vec::<u8>::new());
+        assert!(matches!(
+            open(&sealed[..sealed.len() - 1], &KEY, &context()),
+            Err(SealError::NotSealed)
+        ));
+
+        let root = tempfile::tempdir().unwrap();
+        let store_dir = root.path().join("db");
+        let cache = root.path().join("files").join(MEDIA_DIR);
+        fs::create_dir_all(&cache).unwrap();
+        let writer = SealedMediaFile::begin(&store_dir, ID, &KEY, &cache).unwrap();
+        writer.commit().unwrap();
+        let path = sealed_media_path(&store_dir, ID).unwrap();
+        assert_eq!(fs::read(&path).unwrap().len(), HEADER_LEN + TAG_LEN);
+        let mut reader = SealedReader::open_local(&store_dir, ID, &KEY, &cache)
+            .unwrap()
+            .expect("the shortest file is a file, not absence");
+        assert_eq!(reader.next_chunk().unwrap(), Some(Vec::new()));
+        assert_eq!(reader.next_chunk().unwrap(), None);
+    }
+
+    /// A tail shorter than a tag is a cut file: `Truncated`, not a final short chunk and not a
+    /// silent end. The first, complete chunk still reads.
+    #[test]
+    fn a_tail_shorter_than_a_tag_is_truncated() {
+        let root = tempfile::tempdir().unwrap();
+        let store_dir = root.path().join("db");
+        let cache = root.path().join("files").join(MEDIA_DIR);
+        fs::create_dir_all(&cache).unwrap();
+        let sealed = fixture("over");
+        let path = sealed_media_path(&store_dir, ID).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let cut = &sealed[..HEADER_LEN + CHUNK_LEN + TAG_LEN + 5];
+        fs::write(&path, cut).unwrap();
+
+        let mut reader = SealedReader::open_local(&store_dir, ID, &KEY, &cache)
+            .unwrap()
+            .expect("the header is present");
+        assert_eq!(reader.next_chunk().unwrap().unwrap(), vec![0xCD; CHUNK_LEN]);
+        assert!(matches!(reader.next_chunk(), Err(SealError::Truncated)));
+    }
+
     /// A missing sealed copy is absent, not a deleted cache file. Mutation: treat not-found as corrupt.
     #[test]
     fn a_missing_local_file_is_absent_and_a_bad_open_leaves_it() {

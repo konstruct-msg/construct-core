@@ -22,5 +22,7 @@ mod tests {
         assert!(is_media_id("00000000-0000-4000-8000-0000000000AB"));
         assert!(!is_media_id("00000000-0000-4000-8000-000000000078/../x"));
         assert!(!is_media_id("not-a-uuid"));
+        // 36 bytes, so a length-only check would pass it; `../` must not name a file.
+        assert!(!is_media_id("../aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
     }
 }

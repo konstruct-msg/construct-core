@@ -127,6 +127,53 @@ impl Transfer {
     }
 }
 
+/// A block longer than `need()` is refused before it reaches the decoder; exactly `need()` is the
+/// contract. An off-by-one at that boundary either truncates a valid block or lets a caller feed
+/// bytes the stream did not ask for.
+#[test]
+fn a_block_of_exactly_need_bytes_is_accepted_and_one_more_is_refused() {
+    let transfer = Transfer::new(&[(record_type::MESSAGE, record("one", PEER))]);
+    let known = transfer.old.peer().known();
+    let fingerprint =
+        crate::history::discovery::qr_fingerprint(&known.identity_public, &known.hybrid_public);
+
+    let exact_store = store();
+    let mut exact = FileTranscriptImport::new(&exact_store, USER, fingerprint, 12_345);
+    let need = exact.need().unwrap();
+    assert!(transfer.file.len() > need);
+    exact.feed(&transfer.file[..need]).unwrap();
+
+    let over_store = store();
+    let mut over = FileTranscriptImport::new(&over_store, USER, fingerprint, 12_345);
+    let need = over.need().unwrap();
+    assert!(matches!(
+        over.feed(&transfer.file[..need + 1]),
+        Err(FileImportError::History(HistoryFailure::Malformed))
+    ));
+    assert_eq!(over_store.message_count().unwrap(), 0);
+}
+
+/// Every batch adds to the running summary. Assigning instead of adding keeps only the last
+/// batch's counts, and an import of several frames then under-reports what it wrote.
+#[test]
+fn the_summary_accumulates_every_batch_not_only_the_last() {
+    let rows: Vec<_> = (0..3)
+        .map(|i| {
+            (
+                record_type::MESSAGE,
+                record(&format!("accumulated-{i}"), PEER),
+            )
+        })
+        .collect();
+    let transfer = Transfer::new(&rows);
+    let store = store();
+    let (summary, outcome) = transfer.import(&store, &transfer.file);
+    outcome.unwrap();
+    assert_eq!(summary.inserted, 3);
+    assert_eq!(summary.kept, 0);
+    assert_eq!(store.message_count().unwrap(), 3);
+}
+
 #[test]
 fn the_store_receives_no_messages_when_the_offer_pin_differs() {
     let transfer = Transfer::new(&[(record_type::MESSAGE, record("must-not-land", PEER))]);
