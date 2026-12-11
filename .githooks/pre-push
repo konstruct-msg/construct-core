@@ -50,6 +50,16 @@ if [ "$fail" -eq 0 ] && [ "${SKIP_CLIPPY:-0}" != "1" ]; then
     cargo clippy --all-targets -- -D warnings || fail=1
 fi
 
+# Архитектура — тем же набором признаков, что в CI: без них линтер не видит
+# биндингов, store и rules. Baseline .deslop-please.allow; исправленная запись
+# тоже роняет проверку, чтобы находка не вернулась молча (задача 366).
+# Требует deslop-please 0.1.6 и rust-analyzer закреплённого toolchain.
+# Пропускается через SKIP_ARCH=1, когда правка заведомо не касается структуры Rust.
+if [ "$fail" -eq 0 ] && [ "${SKIP_ARCH:-0}" != "1" ]; then
+    printf '\n[pre-push] архитектура против baseline (SKIP_ARCH=1 чтобы пропустить)\n'
+    scripts/check-architecture.sh || fail=1
+fi
+
 if [ "$fail" -ne 0 ]; then
     cat <<'EOF'
 
