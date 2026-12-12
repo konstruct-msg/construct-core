@@ -89,6 +89,47 @@ jobs:
         working-directory: construct-core
         run: .github/scripts/check-cross-version-session-restore.sh
 
+  # ── 1a. Architecture lint (Linux) ─────────────────────────────────────────
+  # Module cycles, field leaks, shallow modules, wide directories, long files: only a
+  # finding not in .deslop-please.allow fails, or an entry there that is already fixed.
+  # scripts/check-architecture.sh says why; vault task 366 says what the baseline holds.
+  # The features are mandatory: without them the linter never indexes the bindings,
+  # store or rules, and sees fewer findings than a developer does.
+  architecture:
+    name: Architecture lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      # No dtolnay action: rust-toolchain.toml chooses the toolchain, so this is the
+      # rust-analyzer a developer runs and the baseline means the same in both places.
+      - name: Install rust-analyzer of the pinned toolchain
+        run: rustup component add rust-analyzer && rust-analyzer --version
+
+      - name: Cache cargo and deslop-please
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: linux-architecture-${{ hashFiles('Cargo.lock') }}
+          restore-keys: linux-architecture-
+
+      - name: Install deslop-please
+        run: |
+          deslop-please --version 2>/dev/null | grep -qx 'deslop-please 0.1.6' ||
+            cargo install deslop-please --version 0.1.6 --locked
+
+      - name: Check architecture against the baseline
+        run: scripts/check-architecture.sh
+
   # ── 1b. construct-client against this core (Linux) ────────────────────────
   # construct-client (Desktop, TUI) takes this crate by path, as a sibling checkout, and has no
   # CI of its own. Core 0.62 changed `init_session_with_bundle`'s error type and the client stopped

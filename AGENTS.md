@@ -15,6 +15,7 @@ compute identically is made here, or it is made twice and diverges silently.
 | Area | File |
 |---|---|
 | Why these rules exist; the checklist before any new protocol feature | `~/Code/construct-docs/decisions/rules-from-the-first-year.md` |
+| Start every session: what is in progress, what is next | `~/Code/construct-docs/NOW.md` |
 | The API surface (source of truth, check before adding an export) | `src/construct_core.udl` |
 | How the core is driven | `cargo run --example two_devices` · `examples/two_devices.rs` |
 | Session lifecycle is one machine | `~/Code/construct-docs/decisions/session-is-one-state-machine.md` · `sessions-renew-by-sending.md` |
@@ -144,6 +145,9 @@ tasks 348–366). Reviewed by hand until task 366 makes the lint a gate that onl
 - **Measure with `deslop-please -F mac,post-quantum`.** Without the feature the bindings, store and
   rules are not checked (26 findings instead of 34). A PR that moves ownership quotes the
   before/after field-leak counts.
+- **Architecture is a gate, not a report.** `scripts/check-architecture.sh` fails on a finding not
+  in `.deslop-please.allow` **and** on a baseline entry that no longer occurs. A change that fixes
+  a finding tightens the baseline in the same PR; otherwise the finding can return silently.
 
 ### Session lifecycle
 
@@ -224,7 +228,9 @@ tasks 348–366). Reviewed by hand until task 366 makes the lint a gate that onl
 
 ## Docs
 
-The vault (`~/Code/construct-docs`, its `AGENTS.md` authoritative) holds everything not in this
-repo; search it before an architectural decision. After work: progress into the task note
-(`todo/NNN-*.md`); a `decisions/<slug>.md` for anything that constrains future work; a session
-note only for a root cause found the hard way (`## Why` mandatory); one line in `log.md`.
+Start at `~/Code/construct-docs/NOW.md`: what is in progress, the next step, what waits for the
+owner. Read the one task note it points at, not the vault wider than the task needs. The vault
+(`~/Code/construct-docs`, its `AGENTS.md` authoritative) holds everything not in this repo; search
+it before an architectural decision. After work: write what happened into that task note, a
+`decisions/<slug>.md` for anything that constrains future work, and update your lines in `NOW.md`.
+There is no log or session notes: git history is that.

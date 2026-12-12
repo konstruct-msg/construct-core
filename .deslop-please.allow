@@ -1,0 +1,31 @@
+# Existing architectural debt suppressed by `deslop-please --allow`.
+# Fixing an entry here never fails CI; new issues not listed here fail.
+module-cycle construct_core::crypto::messaging::double_ratchet::internals,construct_core::crypto::messaging::double_ratchet::messaging
+tangle construct_core::crypto::messaging::double_ratchet::PqEpochChains,construct_core::crypto::messaging::double_ratchet::storage::SerializablePqEpochChains
+tangle construct_core::history_file_bindings::HistoryFileImport,construct_core::uniffi_bindings::HistoryReceiver,construct_core::uniffi_bindings::OrchestratorCore
+field-leak construct_core::Server::delivered
+field-leak construct_core::Server::mailbox
+field-leak construct_core::crypto::client_api::Client::envelopes
+field-leak construct_core::crypto::client_api::Client::key_manager
+field-leak construct_core::crypto::client_api::Client::local_user_id
+field-leak construct_core::crypto::kyber_prekeys::KyberPrekeyStore::spk
+field-leak construct_core::history::cth1::Order::phase
+field-leak construct_rules::call_machine::Calls::active
+field-leak construct_rules::read_sync::State::pending
+shallow-module construct_core::crypto::sealed_sender
+shallow-module construct_core::group
+shallow-module construct_core::history::project
+shallow-module construct_rules
+shallow-module construct_rules::call_machine
+shallow-module construct_store
+shallow-module construct_store::store
+wide-directory rules/src/
+wide-directory src/
+wide-directory src/crypto/
+long-file src/crypto/client_api.rs
+long-file src/crypto/messaging/double_ratchet/tests.rs
+long-file src/orchestration/session_lifecycle.rs
+long-file src/rules_bindings.rs
+long-file src/uniffi_bindings.rs
+long-file store/src/store.rs
+long-file store/tests/store_test.rs
