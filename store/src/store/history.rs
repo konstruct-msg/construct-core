@@ -258,6 +258,53 @@ mod tests {
         }
     }
 
+    /// A snapshot pins an existing chat and leaves an already pinned one alone. Skipping the
+    /// update when the chat is unpinned loses the pin; updating a pinned chat writes for nothing.
+    #[test]
+    fn ensure_chat_pins_only_an_unpinned_chat_it_finds() {
+        let store = Store::open_in_memory(&[17; 32]).unwrap();
+        for id in ["peer", "other"] {
+            store
+                .insert_contact(&Contact {
+                    id: id.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        store
+            .insert_chat(&Chat {
+                id: "held-chat".into(),
+                peer_id: "peer".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let id = store
+            .write_history_batch(|batch| batch.ensure_chat("peer", true))
+            .unwrap();
+        assert_eq!(id, "held-chat", "the receiver's chat id is kept");
+        assert!(store.chat("held-chat").unwrap().unwrap().is_pinned);
+        assert_eq!(
+            store.chats().unwrap().len(),
+            1,
+            "no second chat for the peer"
+        );
+
+        store
+            .insert_chat(&Chat {
+                id: "pinned-chat".into(),
+                peer_id: "other".into(),
+                is_pinned: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let id = store
+            .write_history_batch(|batch| batch.ensure_chat("other", true))
+            .unwrap();
+        assert_eq!(id, "pinned-chat");
+        assert!(store.chat("pinned-chat").unwrap().unwrap().is_pinned);
+    }
+
     #[test]
     fn history_rollback_has_no_rows_or_notifications() {
         let store = Store::open_in_memory(&[17; 32]).unwrap();
