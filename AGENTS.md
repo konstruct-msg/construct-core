@@ -145,9 +145,9 @@ tasks 348–366). Reviewed by hand until task 366 makes the lint a gate that onl
 - **Measure with `deslop-please -F mac,post-quantum`.** Without the feature the bindings, store and
   rules are not checked (26 findings instead of 34). A PR that moves ownership quotes the
   before/after field-leak counts.
-- **Architecture is a gate, not a report.** `scripts/check-architecture.sh` fails on a finding not
-  in `.deslop-please.allow` **and** on a baseline entry that no longer occurs. A change that fixes
-  a finding tightens the baseline in the same PR; otherwise the finding can return silently.
+- **Architecture is a local pre-push gate, not a report.** `scripts/check-architecture.sh` fails on
+  a finding not in `.deslop-please.allow` **and** on a baseline entry that no longer occurs.
+  A change that fixes a finding tightens the baseline in the same PR; otherwise it can return silently.
 
 ### Session lifecycle
 
