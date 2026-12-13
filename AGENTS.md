@@ -130,8 +130,9 @@ tasks 348–366). Reviewed by hand until task 366 makes the lint a gate that onl
   `orchestration`, 362); types every layer uses (`SecretBytes`, the TLV codec) sit in a leaf.
   The wire layout is declared by `wire_payload` and read by the ratchet, not the other way.
 - **Protocol constants are `const` in one leaf module** — not global state, not the module that
-  first needed them. A value both peers must agree on is not configuration (`Config::global()`
-  only ever held its default, 361).
+  first needed them. A value both peers must agree on is not configuration: the compatibility
+  `Config`/`Config::global()` was removed in 361 — nothing read it, and its only value was the
+  default of these same constants.
 - **No module cycles.** Something two modules both need goes into a leaf both import. One type
   split over files by `impl` blocks is fine.
 - **An owner does the operation; it does not hand out its insides.** The orchestrator asks

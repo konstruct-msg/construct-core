@@ -19,7 +19,6 @@ impl NotificationPeek {
         my_user_id: String,
         orchestrator_state: Option<Vec<u8>>,
     ) -> Result<Self, CryptoError> {
-        let _ = crate::config::Config::init();
         let inner = crate::orchestration::Orchestrator::for_peek(
             &key_record,
             my_user_id,

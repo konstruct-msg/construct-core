@@ -1060,14 +1060,14 @@ mod tests {
 
         type Km = KeyManager<ClassicSuiteProvider>;
 
+        /// Both signed prekeys — the classic one and the Kyber one — rotate on
+        /// `limits::SPK_RETENTION_AFTER_ROTATION_SECS`; one constant, read by both.
+        ///
+        /// Mutation: change the constant — this reddens, and so does every session that a
+        /// rotated-out prekey still opens.
         #[test]
-        fn one_retention_for_both_signed_prekeys() {
+        fn signed_prekey_retention_is_fourteen_days() {
             assert_eq!(SPK_RETENTION_AFTER_ROTATION_SECS, 14 * 24 * 3600);
-            assert_eq!(
-                crate::config::Config::default().prekey_cleanup_period_secs as u64,
-                SPK_RETENTION_AFTER_ROTATION_SECS,
-                "classic SPK retention and the Kyber store's must be the same constant"
-            );
         }
 
         /// A device restored from its key record has a current SPK with `created_at == 0`. The
