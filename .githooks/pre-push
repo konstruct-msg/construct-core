@@ -50,8 +50,8 @@ if [ "$fail" -eq 0 ] && [ "${SKIP_CLIPPY:-0}" != "1" ]; then
     cargo clippy --all-targets -- -D warnings || fail=1
 fi
 
-# Архитектура — тем же набором признаков, что в CI: без них линтер не видит
-# биндингов, store и rules. Baseline .deslop-please.allow; исправленная запись
+# Архитектура проверяется локально с mac,post-quantum: без этих признаков
+# линтер не видит биндингов целиком. Baseline .deslop-please.allow; исправленная запись
 # тоже роняет проверку, чтобы находка не вернулась молча (задача 366).
 # Требует deslop-please 0.1.6 и rust-analyzer закреплённого toolchain.
 # Пропускается через SKIP_ARCH=1, когда правка заведомо не касается структуры Rust.
@@ -63,7 +63,7 @@ fi
 if [ "$fail" -ne 0 ]; then
     cat <<'EOF'
 
-[pre-push] ОСТАНОВЛЕНО — CI отверг бы это на первом же шаге Lint + Tests.
+[pre-push] ОСТАНОВЛЕНО — исправь ошибки проверок выше.
 
 EOF
     exit 1

@@ -2,10 +2,10 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use super::{HistoryError, HistoryKeySource, HistoryKnownKeys, HistoryStatus, history_user_id};
 use crate::history::file_import::{FileImportError, FileImportSummary, FileTranscriptState};
 use crate::history::record_type;
 use crate::local_store_bindings::{LocalStore, LocalStoreError};
-use crate::uniffi_bindings::{HistoryError, HistoryKnownKeys, HistoryStatus, OrchestratorCore};
 
 /// Failures a file picker can report without parsing error messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -89,39 +89,31 @@ impl From<FileImportSummary> for HistoryFileImportSummary {
 
 /// One pinned CTHF input. Neither a reopened store nor an unverified record can enter this path.
 pub struct HistoryFileImport {
-    core: Arc<OrchestratorCore>,
+    keys: Arc<dyn HistoryKeySource>,
     store: Arc<LocalStore>,
     state: Mutex<FileTranscriptState>,
 }
 
-impl OrchestratorCore {
-    /// Start a stream bound to an existing store, the current account and its Flow A QR pin.
-    ///
-    /// # Errors
-    /// The account or fingerprint has the wrong length, the fingerprint is absent, or the
-    /// store was wiped. No records can be written until `accept_source` verifies the header.
-    pub fn history_import_file(
-        self: Arc<Self>,
+impl HistoryFileImport {
+    pub(in crate::uniffi_bindings) fn new(
+        keys: Arc<dyn HistoryKeySource>,
         store: Arc<LocalStore>,
         user_id: Vec<u8>,
         qr_fingerprint: Option<Vec<u8>>,
         now_ms: i64,
-    ) -> Result<Arc<HistoryFileImport>, HistoryFileImportError> {
-        let user_id = crate::uniffi_bindings::history_user_id(user_id)?;
+    ) -> Result<Self, HistoryFileImportError> {
+        let user_id = history_user_id(user_id)?;
         let pin = qr_fingerprint
             .ok_or(HistoryError::QrPinAbsent)?
             .try_into()
             .map_err(|_| HistoryError::QrPinMismatch)?;
         store.with_open(|_| Ok::<_, HistoryFileImportError>(()))?;
-        Ok(Arc::new(HistoryFileImport {
-            core: self,
+        Ok(Self {
+            keys,
             store,
             state: Mutex::new(FileTranscriptState::new(user_id, pin, now_ms)),
-        }))
+        })
     }
-}
-
-impl HistoryFileImport {
     fn lock(&self) -> MutexGuard<'_, FileTranscriptState> {
         self.state
             .lock()
@@ -153,8 +145,7 @@ impl HistoryFileImport {
     pub fn accept_source(&self, known: HistoryKnownKeys) -> Result<(), HistoryFileImportError> {
         let mut state = self.lock();
         self.store.with_open(|_| {
-            self.core
-                .with_history_keys(|keys| state.accept_source(keys, &known.into()))?;
+            self.keys.accept_file(&mut state, &known.into())?;
             Ok(())
         })
     }

@@ -8,6 +8,54 @@ use crate::crypto::privacy_pass::wallet::{self, Answer, Batch, Wallet};
 use crate::rule_state::privacy_pass as rule;
 use crate::uniffi_bindings::CryptoError;
 
+pub fn pp_blind_token(nonce: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
+    crate::crypto::privacy_pass::pp_blind_token(nonce).map_err(|e| CryptoError::EncryptionFailed {
+        detail: e.to_string(),
+    })
+}
+
+pub fn pp_finalize_token(
+    evaluated_bytes: Vec<u8>,
+    blind_factor_bytes: Vec<u8>,
+    nonce: Vec<u8>,
+) -> Result<Vec<u8>, CryptoError> {
+    crate::crypto::privacy_pass::pp_finalize_token(evaluated_bytes, blind_factor_bytes, nonce)
+        .map_err(|e| CryptoError::EncryptionFailed {
+            detail: e.to_string(),
+        })
+}
+
+pub fn pp_verify_client(
+    evaluated_bytes: Vec<u8>,
+    nonce: Vec<u8>,
+    server_pubkey_bytes: Vec<u8>,
+) -> bool {
+    crate::crypto::privacy_pass::pp_verify_client(evaluated_bytes, nonce, server_pubkey_bytes)
+}
+
+/// Verify a batched DLEQ proof (`IssueTokensResponse.dleq_proof`) against the client-pinned
+/// issuer public key `K`. Returns true iff the same `k` links `K = k·G` and every
+/// `evaluated[i] = k·blinded[i]`. See `crate::crypto::privacy_pass::pp_verify_dleq`.
+pub fn pp_verify_dleq(
+    blinded: Vec<Vec<u8>>,
+    evaluated: Vec<Vec<u8>>,
+    proof: Vec<u8>,
+    issuer_public: Vec<u8>,
+) -> bool {
+    crate::crypto::privacy_pass::pp_verify_dleq(blinded, evaluated, proof, issuer_public)
+}
+
+pub fn pp_seal_token_bytes(
+    token: Vec<u8>,
+    server_encryption_key: Vec<u8>,
+) -> Result<Vec<u8>, CryptoError> {
+    crate::crypto::privacy_pass::pp_seal_token_bytes(token, server_encryption_key).map_err(|e| {
+        CryptoError::EncryptionFailed {
+            detail: e.to_string(),
+        }
+    })
+}
+
 // ── Wallet ────────────────────────────────────────────────────────────────────
 
 /// A batch `TokenWallet.deposit_batch` does not finalize.
