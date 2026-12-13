@@ -1,5 +1,5 @@
 # Existing architectural debt suppressed by `deslop-please --allow`.
-# Fixing an entry here never fails CI; new issues not listed here fail.
+# The local pre-push gate also requires removing entries that no longer occur.
 module-cycle construct_core::crypto::messaging::double_ratchet::internals,construct_core::crypto::messaging::double_ratchet::messaging
 tangle construct_core::crypto::messaging::double_ratchet::PqEpochChains,construct_core::crypto::messaging::double_ratchet::storage::SerializablePqEpochChains
 tangle construct_core::history_file_bindings::HistoryFileImport,construct_core::uniffi_bindings::HistoryReceiver,construct_core::uniffi_bindings::OrchestratorCore
@@ -25,7 +25,6 @@ wide-directory src/crypto/
 long-file src/crypto/client_api.rs
 long-file src/crypto/messaging/double_ratchet/tests.rs
 long-file src/orchestration/session_lifecycle.rs
-long-file src/rules_bindings.rs
 long-file src/uniffi_bindings.rs
 long-file store/src/store.rs
 long-file store/tests/store_test.rs

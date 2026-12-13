@@ -177,6 +177,11 @@ impl State {
         result
     }
 
+    /// Whether a read boundary is waiting to be sent to another device.
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// What is to be sent now; the pending set is emptied.
     pub fn take_pending(&mut self) -> BTreeMap<String, Boundary> {
         std::mem::take(&mut self.pending)
