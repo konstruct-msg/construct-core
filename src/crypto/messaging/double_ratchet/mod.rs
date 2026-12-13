@@ -186,7 +186,7 @@ impl Zeroize for PendingPqExchange {
 /// it yields carries on the wire; `key` derives that key and the chain's next state
 /// (`pq_chain_step`). Advancing overwrites the old key, which is what gives the post-quantum half
 /// per-message forward secrecy.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct PqChain {
     pub(super) index: u32,
     pub(super) key: Vec<u8>,
@@ -218,9 +218,11 @@ impl std::fmt::Debug for PqChain {
 /// one it receives on, both seeded from the epoch's ML-KEM secret, which is then gone
 /// (`pq_epoch_chains`). `send` is `None` once a newer epoch sends — only late messages of this
 /// one are still read.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct PqEpochChains {
     pub(super) epoch: u32,
+    /// Absent once a newer epoch sends; older blobs and wire states may omit it.
+    #[serde(default)]
     pub(super) send: Option<PqChain>,
     pub(super) recv: PqChain,
 }
