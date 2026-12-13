@@ -1,12 +1,20 @@
 //! One transaction for a verified history batch. The core decodes and projects outside the
 //! database; the batch reads and merges the current rows and notifies only after committing.
 
-use super::{
-    CALL_INSERT, CHAT_COLUMNS, CONTACT_COLUMNS, CONTACT_INSERT, CallRecord, Chat, Contact, Message,
-    PeerDevice, REACTION_INSERT, Reaction, Result, Store, Table, call_params, chat_row,
-    contact_params, contact_row, insert_message_in, reaction_params, upsert_contact_in,
-};
 use rusqlite::{OptionalExtension, Transaction, params};
+
+use crate::error::Result;
+use crate::model::{CallRecord, Chat, Contact, Message, PeerDevice, Reaction};
+use crate::observer::Table;
+
+use super::Store;
+use super::calls::{CALL_INSERT, call_params};
+use super::chats::{CHAT_COLUMNS, chat_row};
+use super::contacts::{
+    CONTACT_COLUMNS, CONTACT_INSERT, contact_params, contact_row, upsert_contact_in,
+};
+use super::messages::insert_message_in;
+use super::reactions::{REACTION_INSERT, reaction_params};
 
 /// The effect of an imported reaction. History never replaces a reaction this device holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

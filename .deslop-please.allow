@@ -24,5 +24,4 @@ wide-directory src/crypto/
 long-file src/crypto/client_api.rs
 long-file src/crypto/messaging/double_ratchet/tests.rs
 long-file src/orchestration/session_lifecycle.rs
-long-file store/src/store.rs
 long-file store/tests/store_test.rs
