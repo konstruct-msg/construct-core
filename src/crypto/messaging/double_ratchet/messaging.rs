@@ -1,3 +1,4 @@
+use super::ad::{AdHeader, associated_data};
 use super::*;
 use crate::crypto::SuiteID;
 use crate::crypto::handshake::InitiatorState;
@@ -342,13 +343,13 @@ impl<P: CryptoProvider> SecureMessaging<P> for DoubleRatchetSession<P> {
             IdentityProof::Answered { ciphertext } => Some(ciphertext.clone()),
             _ => None,
         };
-        let associated_data = super::internals::associated_data(
+        let associated_data = associated_data(
             ad_version,
             &self.local_user_id,
             &self.contact_id,
             &session_id_bytes,
             self.suite_id.is_pq_ratchet(),
-            &super::internals::AdHeader {
+            &AdHeader {
                 dh_public_key: &dh_public_key,
                 message_number,
                 pq_message_epoch,
@@ -459,54 +460,7 @@ impl<P: CryptoProvider> SecureMessaging<P> for DoubleRatchetSession<P> {
     }
 
     fn cleanup_old_skipped_keys(&mut self, max_age_seconds: i64) {
-        use tracing::debug;
-
-        let now = crate::utils::time::now();
-        let initial_count = self.skipped_message_keys.len();
-
-        // Collect keys to remove (avoids borrow conflict between two HashMaps)
-        let keys_to_remove: Vec<_> = self
-            .skipped_message_keys
-            .keys()
-            .filter(|key| match self.skipped_key_timestamps.get(*key) {
-                Some(&ts) => (now as i64 - ts as i64) >= max_age_seconds,
-                None => true, // no timestamp → remove
-            })
-            .cloned()
-            .collect();
-
-        for key in &keys_to_remove {
-            self.skipped_message_keys.remove(key);
-            self.skipped_key_timestamps.remove(key);
-        }
-
-        // The PQ half's skipped keys age out on the same clock: a message too old for its
-        // classical key cannot be read with its PQ key alone.
-        let pq_expired: Vec<_> = self
-            .pq_skipped_keys
-            .keys()
-            .filter(|key| match self.pq_skipped_key_timestamps.get(*key) {
-                Some(&ts) => (now as i64 - ts as i64) >= max_age_seconds,
-                None => true,
-            })
-            .cloned()
-            .collect();
-        for key in &pq_expired {
-            if let Some(mut k) = self.pq_skipped_keys.remove(key) {
-                k.zeroize();
-            }
-            self.pq_skipped_key_timestamps.remove(key);
-        }
-
-        let removed_count = initial_count - self.skipped_message_keys.len();
-        if removed_count > 0 {
-            debug!(
-                target: "crypto::double_ratchet",
-                removed = %removed_count,
-                remaining = %self.skipped_message_keys.len(),
-                "Cleaned up old skipped message keys"
-            );
-        }
+        self.evict_skipped_keys_older_than(max_age_seconds);
     }
 
     fn health_snapshot(&self) -> DrHealthSnapshot {

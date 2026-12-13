@@ -1,6 +1,5 @@
 # Existing architectural debt suppressed by `deslop-please --allow`.
 # The local pre-push gate also requires removing entries that no longer occur.
-module-cycle construct_core::crypto::messaging::double_ratchet::internals,construct_core::crypto::messaging::double_ratchet::messaging
 tangle construct_core::crypto::messaging::double_ratchet::PqEpochChains,construct_core::crypto::messaging::double_ratchet::storage::SerializablePqEpochChains
 field-leak construct_core::Server::delivered
 field-leak construct_core::Server::mailbox
