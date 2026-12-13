@@ -12,7 +12,6 @@ on:
   # the Android team needs a fresh build without waiting for a new commit.
   workflow_dispatch:
 
-# Единый Cargo cache key для всех jobs.
 env:
   CARGO_TERM_COLOR: always
   UNIFFI_VERSION: "0.30.0"
@@ -169,11 +168,12 @@ jobs:
         working-directory: construct-client
         run: cargo test -p construct-client --lib
 
+  # Builds do not consume the Linux test job's outputs. Run them alongside it;
+  # publication below waits for both tests and every required artifact.
   # ── 2. iOS cross-compilation + Swift bindings (macOS) ────────────────────
   build-ios:
     name: iOS Cross-compile + Swift bindings
     runs-on: macos-15 # Apple Silicon runner — faster Rust compilation
-    needs: test
     steps:
       - name: Checkout construct-core
         uses: actions/checkout@v4
@@ -199,17 +199,9 @@ jobs:
           key: macos-cargo-ios-${{ hashFiles('construct-core/Cargo.lock') }}
           restore-keys: macos-cargo-ios-
 
-      # The `uniffi-bindgen` binary ships with the `uniffi` crate behind its
-      # `cli` feature. The standalone `uniffi-bindgen-cli` crate referenced by
-      # the previous workflow does not exist on crates.io.
-      - name: Install uniffi-bindgen v${{ env.UNIFFI_VERSION }}
-        run: |
-          cargo install uniffi \
-            --force \
-            --version ${{ env.UNIFFI_VERSION }} \
-            --features cli \
-            --locked \
-            --quiet
+      - name: Ensure uniffi-bindgen v${{ env.UNIFFI_VERSION }}
+        working-directory: construct-core
+        run: bash .github/scripts/ensure-uniffi-bindgen.sh
 
       # cargo check validates the full dependency graph without linking —
       # much faster than cargo build for a cross-compilation sanity check.
@@ -336,7 +328,6 @@ jobs:
   build-android:
     name: Android Cross-compile + Kotlin bindings
     runs-on: ubuntu-latest
-    needs: test
     steps:
       - name: Checkout construct-core
         uses: actions/checkout@v4
@@ -367,14 +358,9 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --force --locked --quiet
 
-      - name: Install uniffi-bindgen v${{ env.UNIFFI_VERSION }}
-        run: |
-          cargo install uniffi \
-            --force \
-            --version ${{ env.UNIFFI_VERSION }} \
-            --features cli \
-            --locked \
-            --quiet
+      - name: Ensure uniffi-bindgen v${{ env.UNIFFI_VERSION }}
+        working-directory: construct-core
+        run: bash .github/scripts/ensure-uniffi-bindgen.sh
 
       # Build all three ABIs in one cargo-ndk invocation. `-o jniLibs/` lays the
       # output out exactly as Android Studio expects under
@@ -535,7 +521,6 @@ jobs:
   build-host-mac:
     name: Host library (darwin-aarch64)
     runs-on: macos-15
-    needs: test
     steps:
       - name: Checkout construct-core
         uses: actions/checkout@v4
@@ -599,7 +584,7 @@ jobs:
   release:
     name: Upload Release Assets
     runs-on: ubuntu-latest
-    needs: [build-ios, build-android, build-host-mac]
+    needs: [test, build-ios, build-android, build-host-mac]
     if: |
       github.event_name == 'release' ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
