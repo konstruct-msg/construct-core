@@ -8,6 +8,8 @@
 //! every failure failed, so a message lost to a dropped connection showed red where iOS showed it
 //! waiting. A platform maps its own errors to `SendError`; the decision is here.
 
+use crate::grpc_status::{CANCELLED, DEADLINE_EXCEEDED, UNAVAILABLE};
+
 /// A failed send, as a platform reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendError {
@@ -26,11 +28,6 @@ pub enum AfterSend {
     /// The send was refused; the person sees it did not go.
     Failed,
 }
-
-/// gRPC codes that say "no answer about this message".
-const CANCELLED: u32 = 1;
-const DEADLINE_EXCEEDED: u32 = 4;
-const UNAVAILABLE: u32 = 14;
 
 /// The message after `error`.
 pub fn after(error: SendError) -> AfterSend {

@@ -94,6 +94,11 @@ namespace construct_core {
     /// Server queue time of a stored key; null for local and pending rows.
     u64? transcript_server_time_ms(string key);
 
+    /// Waits in milliseconds between attempts of a media transfer, not before the first attempt.
+    sequence<u64> media_retry_delays_ms(MediaTransferDirection direction);
+    /// Whether a gRPC status allows the next media attempt within that schedule.
+    boolean media_retryable_status(u32 code);
+
     /// Why the server refused this device: from the gRPC status code and the first value of the
     /// `construct-device-refusal` trailer. Only UNAUTHENTICATED (16) carries one; never the text.
     DeviceRefusalKind device_refusal_of(u32 status_code, string? trailer);
@@ -412,6 +417,12 @@ enum DeviceRefusalKind {
     "Unspecified",
     "Removed",
     "NotFound",
+};
+
+/// The direction of a media transfer relative to this client.
+enum MediaTransferDirection {
+    "Upload",
+    "Download",
 };
 
 /// Which side of the call we are.

@@ -21,6 +21,8 @@
 //! that names its state is a refusal of one envelope (`refusal_label`), and that one is answered
 //! by paying, once.
 
+use crate::grpc_status::UNAVAILABLE;
+
 /// Blinded points a call: the server's bound on one `IssueTokens`.
 pub const BATCH: u32 = 20;
 /// The wallet is filled toward this: one hour of a mature account's issuance (120/h).
@@ -57,7 +59,6 @@ const HOUR_MS: i64 = 3_600_000;
 const FAILED_PRECONDITION: u32 = 9;
 const RESOURCE_EXHAUSTED: u32 = 8;
 const UNAUTHENTICATED: u32 = 16;
-const UNAVAILABLE: u32 = 14;
 
 /// The prefix of the server's refusal of an envelope's payment: `privacy_pass:<label>`
 /// (`missing_token`, `invalid_token`, `double_spent`, `decrypt_failed`, …).
