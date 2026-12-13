@@ -83,6 +83,17 @@ namespace construct_core {
     /// trimmed; an empty one is none.
     string shown_name(string? alias, string display_name, string username, string user_id);
 
+    /// The sortable transcript key from server metadata or a legacy cursor; null without a position.
+    string? transcript_server_key(i64 timestamp_ms, u64 sequence, string? legacy_cursor);
+    /// Order an outgoing row that is still waiting for its server position.
+    string transcript_pending_key(i64 composed_at_ms, string message_id);
+    /// Prefix of every key waiting for a server position, for indexed store queries.
+    string transcript_pending_prefix();
+    /// Order a local or imported row that has no server position.
+    string transcript_local_key(i64 timestamp_ms, string message_id);
+    /// Server queue time of a stored key; null for local and pending rows.
+    u64? transcript_server_time_ms(string key);
+
     /// Why the server refused this device: from the gRPC status code and the first value of the
     /// `construct-device-refusal` trailer. Only UNAUTHENTICATED (16) carries one; never the text.
     DeviceRefusalKind device_refusal_of(u32 status_code, string? trailer);
