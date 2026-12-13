@@ -1,6 +1,15 @@
-//! The UniFFI surface's tests, out of line: `uniffi_bindings.rs` is the binding, this is
-//! what pins it. Moved here from the middle of that file in 0.54.2 (TODO 201).
+//! Behavioral tests of the UniFFI facade and its domain adapters.
 
+use std::sync::Arc;
+
+use crate::crypto::SuiteID;
+use crate::crypto::client_api::ClassicClient;
+use crate::crypto::provider::CryptoProvider;
+use crate::crypto::suites::classic::ClassicSuiteProvider;
+
+use super::protocol::{
+    check_bundle_freshness_at, parse_fetched_bundle, pq_field_from_bytes, pq_field_to_bytes,
+};
 use super::*;
 
 mod history_file_import;
@@ -48,7 +57,7 @@ fn pq_bundle(core: &OrchestratorCore) -> BinaryKeyBundle {
             core.current_kyber_spk_upload().unwrap().unwrap()
         }
     };
-    let signing = core.inner.lock().unwrap().get_signing_key_bytes().unwrap();
+    let signing = signing_secret(core);
     let binding = ClassicSuiteProvider::sign(
         &ClassicSuiteProvider::signature_private_key_from_bytes(signing),
         &core.build_hybrid_identity_bind_message(hybrid.clone()),
@@ -149,11 +158,11 @@ fn make_orchestrator(user_id: &str) -> std::sync::Arc<OrchestratorCore> {
 // through the inner lock: nothing exported returns them since 2026-09-29.
 
 fn signing_secret(core: &OrchestratorCore) -> Vec<u8> {
-    core.inner.lock().unwrap().get_signing_key_bytes().unwrap()
+    core.with_test_orchestrator(|orch| orch.get_signing_key_bytes().unwrap())
 }
 
 fn identity_secret(core: &OrchestratorCore) -> Vec<u8> {
-    core.inner.lock().unwrap().get_identity_key_bytes().unwrap()
+    core.with_test_orchestrator(|orch| orch.get_identity_key_bytes().unwrap())
 }
 
 #[test]
@@ -676,7 +685,7 @@ fn an_mls_store_from_the_core_survives_export_and_import() {
         Zeroizing::new(identity_secret(&core)).as_slice() == keys.ik_priv.expose(),
         "legacy identity export must agree with CFE"
     );
-    let (private, public) = core.inner.lock().unwrap().mls_signer().unwrap();
+    let (private, public) = core.with_test_orchestrator(|orch| orch.mls_signer().unwrap());
     assert!(
         Zeroizing::new(private).as_slice() == keys.sk_priv.expose(),
         "MLS must receive the device's signing secret"
@@ -699,8 +708,7 @@ fn an_mls_store_from_the_core_survives_export_and_import() {
 /// crate on purpose, and widening the exported surface to observe it would be the opposite
 /// of the point.
 fn pending_for(core: &OrchestratorCore, contact_id: &str) -> usize {
-    let orch = core.inner.lock().unwrap_or_else(|p| p.into_inner());
-    orch.pending_message_count(contact_id)
+    core.with_test_orchestrator(|orch| orch.pending_message_count(contact_id))
 }
 
 fn packed(message_number: u32, kem: Option<&[u8]>) -> Vec<u8> {
