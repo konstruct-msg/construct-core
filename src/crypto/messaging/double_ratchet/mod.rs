@@ -51,6 +51,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use zeroize::Zeroize;
 
+mod ad;
 mod internals;
 mod messaging;
 mod storage;
