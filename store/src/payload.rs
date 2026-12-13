@@ -56,20 +56,7 @@ pub fn encode(kind: u8, bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-const ORDER_WIDTH: usize = 20;
-
-/// The order key of a row with no server position and none to come — a local notice, an
-/// imported row: at its own time, `<ms, 20 digits>-<20 zeros>-<id>`. The id makes the key total;
-/// a time at or before the epoch is clamped to 1 ms. iOS `ServerMessageOrder.local`.
-pub fn local_order_key(timestamp_ms: i64, message_id: &str) -> String {
-    format!(
-        "{:0width$}-{:0width$}-{}",
-        timestamp_ms.max(1),
-        0,
-        message_id.to_lowercase(),
-        width = ORDER_WIDTH
-    )
-}
+pub use construct_rules::message_order::local as local_order_key;
 
 #[cfg(test)]
 mod tests {
@@ -106,18 +93,5 @@ mod tests {
                 "{legacy:?}"
             );
         }
-    }
-
-    /// The same bytes iOS writes. Mutation: drop the clamp — a zero time keys as all zeros.
-    #[test]
-    fn a_local_key_is_the_time_then_zeros_then_the_id() {
-        assert_eq!(
-            local_order_key(1_700_000_000_123, "ABC-def"),
-            "00000001700000000123-00000000000000000000-abc-def"
-        );
-        assert_eq!(
-            local_order_key(0, "x"),
-            "00000000000000000001-00000000000000000000-x"
-        );
     }
 }
