@@ -72,11 +72,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                 Some(SerializablePqRatchetState {
                     is_initiator: self.is_pq_initiator,
                     current_epoch: self.current_pq_epoch,
-                    chains: self
-                        .pq_chains
-                        .iter()
-                        .map(SerializablePqEpochChains::from)
-                        .collect(),
+                    chains: self.pq_chains.to_vec(),
                     skipped: {
                         let mut skipped: Vec<_> = self
                             .pq_skipped_keys
@@ -107,7 +103,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                             epoch: p.epoch,
                             ek_hash: p.ek_hash.to_vec(),
                             ciphertext: p.ciphertext.clone(),
-                            chains: SerializablePqEpochChains::from(&p.chains),
+                            chains: p.chains.clone(),
                         }
                     }),
                     pending_since: self.pq_pending_since,
@@ -272,7 +268,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
 
         self.is_pq_initiator = pq.is_initiator;
         self.current_pq_epoch = pq.current_epoch;
-        self.pq_chains = pq.chains.iter().map(PqEpochChains::from).collect();
+        self.pq_chains = pq.chains.clone();
         for s in &pq.skipped {
             self.pq_skipped_keys
                 .insert((s.epoch, s.index), SecretBytes::from_slice(&s.key));
@@ -293,7 +289,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                 epoch: p.epoch,
                 ek_hash,
                 ciphertext: p.ciphertext.clone(),
-                chains: PqEpochChains::from(&p.chains),
+                chains: p.chains.clone(),
             }
         });
         self.pq_pending_since = pq.pending_since;
@@ -416,7 +412,7 @@ fn validate_pq_ratchet_state(pq: &SerializablePqRatchetState) -> Result<(), Stri
     Ok(())
 }
 
-fn validate_pq_epoch_chains(chains: &SerializablePqEpochChains) -> Result<(), String> {
+fn validate_pq_epoch_chains(chains: &PqEpochChains) -> Result<(), String> {
     let lengths = std::iter::once(&chains.recv).chain(chains.send.as_ref());
     for chain in lengths {
         if chain.key.len() != PQ_CHAIN_KEY_LEN {
@@ -566,7 +562,7 @@ pub(crate) struct SerializablePqRatchetState {
     pub(crate) is_initiator: bool,
     pub(crate) current_epoch: u32,
     #[serde(default)]
-    pub(crate) chains: Vec<SerializablePqEpochChains>,
+    pub(crate) chains: Vec<PqEpochChains>,
     #[serde(default)]
     pub(crate) skipped: Vec<SerializablePqSkippedKey>,
     #[serde(default)]
@@ -582,26 +578,6 @@ pub(crate) struct SerializablePqRatchetState {
 }
 
 #[derive(Serialize, Deserialize, Clone)]
-pub(crate) struct SerializablePqChain {
-    pub(crate) index: u32,
-    pub(crate) key: Vec<u8>,
-}
-
-impl Drop for SerializablePqChain {
-    fn drop(&mut self) {
-        self.key.zeroize();
-    }
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-pub(crate) struct SerializablePqEpochChains {
-    pub(crate) epoch: u32,
-    #[serde(default)]
-    pub(crate) send: Option<SerializablePqChain>,
-    pub(crate) recv: SerializablePqChain,
-}
-
-#[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct SerializablePqSkippedKey {
     pub(crate) epoch: u32,
     pub(crate) index: u32,
@@ -612,34 +588,6 @@ pub(crate) struct SerializablePqSkippedKey {
 impl Drop for SerializablePqSkippedKey {
     fn drop(&mut self) {
         self.key.zeroize();
-    }
-}
-
-impl From<&PqEpochChains> for SerializablePqEpochChains {
-    fn from(c: &PqEpochChains) -> Self {
-        let chain = |ch: &PqChain| SerializablePqChain {
-            index: ch.index,
-            key: ch.key.clone(),
-        };
-        Self {
-            epoch: c.epoch,
-            send: c.send.as_ref().map(chain),
-            recv: chain(&c.recv),
-        }
-    }
-}
-
-impl From<&SerializablePqEpochChains> for PqEpochChains {
-    fn from(c: &SerializablePqEpochChains) -> Self {
-        let chain = |ch: &SerializablePqChain| PqChain {
-            index: ch.index,
-            key: ch.key.clone(),
-        };
-        Self {
-            epoch: c.epoch,
-            send: c.send.as_ref().map(chain),
-            recv: chain(&c.recv),
-        }
     }
 }
 
@@ -661,7 +609,7 @@ pub(crate) struct SerializablePqPendingCiphertext {
     pub(crate) epoch: u32,
     pub(crate) ek_hash: Vec<u8>,
     pub(crate) ciphertext: Vec<u8>,
-    pub(crate) chains: SerializablePqEpochChains,
+    pub(crate) chains: PqEpochChains,
 }
 
 impl Drop for SerializableSession {
@@ -878,7 +826,7 @@ impl SerializableSession {
                 .map(|pq| crate::cfe::CfePqRatchetStateV2 {
                     is_initiator: pq.is_initiator,
                     current_epoch: pq.current_epoch,
-                    chains: pq.chains.into_iter().map(cfe_epoch_chains).collect(),
+                    chains: pq.chains.into_iter().map(PqEpochChains::into_cfe).collect(),
                     skipped: pq
                         .skipped
                         .into_iter()
@@ -901,7 +849,7 @@ impl SerializableSession {
                             epoch: p.epoch,
                             ek_hash: ByteBuf::from(p.ek_hash),
                             ciphertext: ByteBuf::from(p.ciphertext),
-                            chains: cfe_epoch_chains(p.chains),
+                            chains: p.chains.into_cfe(),
                         }
                     }),
                     pending_since: pq.pending_since,
@@ -974,7 +922,7 @@ impl SerializableSession {
             pq_ratchet: data.pqr.map(|pq| SerializablePqRatchetState {
                 is_initiator: pq.is_initiator,
                 current_epoch: pq.current_epoch,
-                chains: pq.chains.iter().map(serializable_epoch_chains).collect(),
+                chains: pq.chains.iter().map(PqEpochChains::from_cfe).collect(),
                 skipped: pq
                     .skipped
                     .iter()
@@ -997,7 +945,7 @@ impl SerializableSession {
                         epoch: p.epoch,
                         ek_hash: p.ek_hash.to_vec(),
                         ciphertext: p.ciphertext.to_vec(),
-                        chains: serializable_epoch_chains(&p.chains),
+                        chains: PqEpochChains::from_cfe(&p.chains),
                     }
                 }),
                 pending_since: pq.pending_since,
@@ -1008,27 +956,31 @@ impl SerializableSession {
     }
 }
 
-fn cfe_epoch_chains(c: SerializablePqEpochChains) -> crate::cfe::CfePqEpochChainsV2 {
-    let chain = |mut ch: SerializablePqChain| crate::cfe::CfePqChainV2 {
-        index: ch.index,
-        key: crate::crypto::SecretBytes::from(std::mem::take(&mut ch.key)),
-    };
-    crate::cfe::CfePqEpochChainsV2 {
-        epoch: c.epoch,
-        send: c.send.map(chain),
-        recv: chain(c.recv),
+impl PqEpochChains {
+    /// The persisted shape of these chains (CFE `CfePqEpochChainsV2`), consuming them: the
+    /// secret moves into `SecretBytes`, which wipes it, instead of being copied.
+    pub(super) fn into_cfe(self) -> crate::cfe::CfePqEpochChainsV2 {
+        let chain = |mut ch: PqChain| crate::cfe::CfePqChainV2 {
+            index: ch.index,
+            key: crate::crypto::SecretBytes::from(std::mem::take(&mut ch.key)),
+        };
+        crate::cfe::CfePqEpochChainsV2 {
+            epoch: self.epoch,
+            send: self.send.map(chain),
+            recv: chain(self.recv),
+        }
     }
-}
 
-fn serializable_epoch_chains(c: &crate::cfe::CfePqEpochChainsV2) -> SerializablePqEpochChains {
-    let chain = |ch: &crate::cfe::CfePqChainV2| SerializablePqChain {
-        index: ch.index,
-        key: ch.key.expose().to_vec(),
-    };
-    SerializablePqEpochChains {
-        epoch: c.epoch,
-        send: c.send.as_ref().map(chain),
-        recv: chain(&c.recv),
+    pub(super) fn from_cfe(c: &crate::cfe::CfePqEpochChainsV2) -> Self {
+        let chain = |ch: &crate::cfe::CfePqChainV2| PqChain {
+            index: ch.index,
+            key: ch.key.expose().to_vec(),
+        };
+        PqEpochChains {
+            epoch: c.epoch,
+            send: c.send.as_ref().map(chain),
+            recv: chain(&c.recv),
+        }
     }
 }
 
