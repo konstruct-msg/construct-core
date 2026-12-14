@@ -344,9 +344,6 @@ impl ClassicCryptoCore {
 /// Create a new CryptoCore instance (exported via UDL)
 /// UniFFI uses a shared `Arc<ClassicCryptoCore>` handle.
 pub fn create_crypto_core() -> Result<Arc<ClassicCryptoCore>, CryptoError> {
-    // Инициализировать конфигурацию при первом вызове
-    let _ = crate::config::Config::init();
-
     let client = ClassicClient::<ClassicSuiteProvider>::new()
         .map_err(|_| CryptoError::InitializationFailed)?;
 

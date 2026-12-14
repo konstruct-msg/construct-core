@@ -80,7 +80,6 @@ pub(super) fn client_from_key_record(
     keys: &[u8],
     context: &str,
 ) -> Result<ClassicClient<ClassicSuiteProvider>, CryptoError> {
-    let _ = crate::config::Config::init();
     let decoded = crate::cfe::decode_as::<crate::cfe::CfePrivateKeysV1>(
         keys,
         crate::cfe::CfeMessageType::PrivateKeys,
@@ -93,7 +92,6 @@ pub(super) fn client_from_key_record(
 /// Fresh device keys — identity, signing, a signed prekey — as a key record.
 /// Equivalent to `create_crypto_core()` followed by `export_private_keys()`.
 pub fn generate_private_keys() -> Result<Vec<u8>, CryptoError> {
-    let _ = crate::config::Config::init();
     let client = ClassicClient::<ClassicSuiteProvider>::new()
         .map_err(|_| CryptoError::InitializationFailed)?;
     let record = client

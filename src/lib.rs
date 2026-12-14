@@ -46,7 +46,6 @@ pub static CONSTRUCT_CORE_VERSION: &str = concat!(
 
 // Core modules (platform-independent)
 pub mod cfe;
-pub mod config;
 pub mod contact_card;
 pub mod crypto;
 pub mod device_id;
