@@ -1931,14 +1931,15 @@ fn a_wipe_that_cannot_remove_a_file_removes_the_others_and_can_be_finished() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
-/// Deleting a contact takes everything of it: its calls, its devices, the chunks of its
-/// messages still being reassembled and the resends queued to it — each announced — while the
-/// rows of another contact stay.
+/// Deleting a contact takes its calls, the chunks of its messages still being reassembled and
+/// the resends queued to it — each announced — while its device routing cache survives, so a
+/// DECRYPTION_ERROR can still reach a device that writes on a session this side forgot
+/// (`decisions/deleting-a-contact-keeps-the-device-routing-cache.md`).
 ///
-/// Mutation: delete the contact row only — the call, the device, the chunk and the resend
-/// of `peer` survive.
+/// Mutation: delete the peer_devices row too — the device cache of `peer` is lost and nothing
+/// can answer it.
 #[test]
-fn deleting_a_contact_takes_its_calls_devices_chunks_and_resends() {
+fn deleting_a_contact_keeps_its_device_routing_cache() {
     let store = Store::open_in_memory(&KEY).unwrap();
     with_chat(&store);
     store.upsert_contact(&contact("other", "Eve")).unwrap();
@@ -1994,7 +1995,10 @@ fn deleting_a_contact_takes_its_calls_devices_chunks_and_resends() {
             .collect::<Vec<_>>(),
         vec!["c-other"]
     );
-    assert!(store.peer_devices("peer").unwrap().is_empty());
+    assert_eq!(
+        store.peer_devices("peer").unwrap(),
+        vec![device("dev-peer", "peer")]
+    );
     assert_eq!(store.peer_devices("other").unwrap().len(), 1);
     assert_eq!(store.pending_chunk_count("dev-peer", "m").unwrap(), 0);
     assert_eq!(store.pending_chunk_count("dev-other", "m").unwrap(), 1);
@@ -2012,7 +2016,8 @@ fn deleting_a_contact_takes_its_calls_devices_chunks_and_resends() {
         table: Table::Calls,
         ids: vec!["c-peer".into()]
     }));
-    assert!(seen.contains(&Change {
+    // The device routing cache is not announced as removed: it stays.
+    assert!(!seen.contains(&Change {
         table: Table::PeerDevices,
         ids: vec!["dev-peer".into()]
     }));

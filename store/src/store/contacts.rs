@@ -82,7 +82,7 @@ impl Store {
     /// age, and the reason a redelivered copy is still a duplicate. Until 2026-10-20 only the
     /// contact row went, and only the contact was announced (TODO 196).
     pub fn delete_contact(&self, id: &str) -> Result<bool> {
-        let (removed, chats, messages, calls, devices) = {
+        let (removed, chats, messages, calls) = {
             let mut conn = self.lock();
             let tx = conn.transaction()?;
             let chats = ids_where(&tx, "SELECT id FROM chats WHERE peer_id = ?1", [id])?;
@@ -95,6 +95,10 @@ impl Store {
                 )?);
             }
             let calls = ids_where(&tx, "SELECT id FROM calls WHERE peer_user_id = ?1", [id])?;
+            // The peer's devices stay: their routing cache (device → account + public identity
+            // key) is what lets a DECRYPTION_ERROR reach a device that keeps writing on a session
+            // we forgot (`decisions/deleting-a-contact-keeps-the-device-routing-cache.md`). The
+            // chunks queued for their messages still go — those are message state, not an address.
             let devices = ids_where(
                 &tx,
                 "SELECT device_id FROM peer_devices WHERE account_id = ?1",
@@ -113,16 +117,14 @@ impl Store {
                     [device.as_str()],
                 )?;
             }
-            tx.execute("DELETE FROM peer_devices WHERE account_id = ?1", [id])?;
             tx.commit()?;
-            (removed, chats, messages, calls, devices)
+            (removed, chats, messages, calls)
         };
         if removed > 0 {
             self.notify(Table::Contacts, vec![id.to_string()]);
             self.notify(Table::Chats, chats);
             self.notify(Table::Messages, messages);
             self.notify(Table::Calls, calls);
-            self.notify(Table::PeerDevices, devices);
         }
         Ok(removed > 0)
     }
