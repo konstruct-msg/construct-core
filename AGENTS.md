@@ -122,7 +122,8 @@ the same change, or is removed.
 ### Code shape
 
 From the architecture lint of 2026-11-26 (vault `todo/epic-core-architecture-lint-2026-11-26.md`,
-tasks 348–366). Reviewed by hand until task 366 makes the lint a gate that only new findings fail.
+tasks 348–366, closed 2026-12-13). The lint is now the gate that only new findings fail; why the
+remaining entries stay is in `~/Code/construct-docs/decisions/architecture-lint-gate.md`.
 
 - **Layers point down:** `cfe`, `wire_payload` → `crypto` → `history` → `orchestration` →
   bindings. A lower module never names a higher one. A trait a lower layer declares is
