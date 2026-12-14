@@ -120,19 +120,24 @@ pub struct IncomingMessage {
     pub envelope_session: Option<String>,
 }
 
+/// One message waiting for a session and the instant it got here. The time is a property of the
+/// wait, not a parallel index: removing, draining or forgetting the message takes its arrival with
+/// it, and nothing has to be pruned or rebuilt.
+#[derive(Clone, Debug)]
+struct QueuedMessage {
+    message: IncomingMessage,
+    arrived_at_ms: u64,
+}
+
 // ── MessageRouter ─────────────────────────────────────────────────────────────
 
 pub struct MessageRouter {
     /// Per-contact queues for messages that arrived before session init.
-    pending_queues: HashMap<String, VecDeque<IncomingMessage>>,
+    pending_queues: HashMap<String, VecDeque<QueuedMessage>>,
     max_pending_per_user: usize,
     /// Messages awaiting a platform DB ACK-check response.
     /// Key = message_id, Value = the buffered IncomingMessage.
     pending_ack_checks: HashMap<String, IncomingMessage>,
-    /// When each queued message arrived, by id — what `handshake_arrived_within` reads. Beside the
-    /// queue rather than in `IncomingMessage`, which is built in a hundred places that have no
-    /// clock; pruned to what is still queued whenever the queue shrinks.
-    arrived_at: HashMap<String, u64>,
     clock: std::sync::Arc<dyn crate::orchestration::clock::Clock>,
 }
 
@@ -156,20 +161,8 @@ impl MessageRouter {
             pending_queues: HashMap::new(),
             max_pending_per_user: MAX_PENDING_PER_USER,
             pending_ack_checks: HashMap::new(),
-            arrived_at: HashMap::new(),
             clock,
         }
-    }
-
-    /// Forget arrival times of messages no longer queued.
-    fn prune_arrivals(&mut self) {
-        let queued: std::collections::HashSet<&str> = self
-            .pending_queues
-            .values()
-            .flatten()
-            .map(|m| m.message_id.as_str())
-            .collect();
-        self.arrived_at.retain(|id, _| queued.contains(id.as_str()));
     }
 
     /// Whether any of `devices` has a session-opening message queued that arrived within
@@ -179,12 +172,8 @@ impl MessageRouter {
         let now = self.clock.now_ms();
         devices.iter().any(|device| {
             self.pending_queues.get(device).is_some_and(|queue| {
-                queue.iter().any(|m| {
-                    opens_session(m)
-                        && self
-                            .arrived_at
-                            .get(&m.message_id)
-                            .is_some_and(|at| now.saturating_sub(*at) <= window_ms)
+                queue.iter().any(|q| {
+                    opens_session(&q.message) && now.saturating_sub(q.arrived_at_ms) <= window_ms
                 })
             })
         })
@@ -236,7 +225,7 @@ impl MessageRouter {
         contact_id: &str,
         lifecycle: &mut SessionLifecycleManager,
     ) -> Vec<RoutingDecision> {
-        let queued: Vec<IncomingMessage> = self
+        let queued: Vec<QueuedMessage> = self
             .pending_queues
             .remove(contact_id)
             .map(|q| q.into_iter().collect())
@@ -244,8 +233,8 @@ impl MessageRouter {
 
         let mut results = Vec::with_capacity(queued.len());
         let mut remaining_start = queued.len(); // index after which messages should be re-queued
-        for (i, msg) in queued.iter().enumerate() {
-            let decision = self.route_message(lifecycle, msg);
+        for (i, queued) in queued.iter().enumerate() {
+            let decision = self.route_message(lifecycle, &queued.message);
             let is_error = matches!(&decision, RoutingDecision::DecryptionErrorNeeded { .. });
             results.push(decision);
             if is_error {
@@ -260,14 +249,13 @@ impl MessageRouter {
                 queued.into_iter().skip(remaining_start).collect(),
             );
         }
-        self.prune_arrivals();
         results
     }
 
     /// Put `tail` back at the head of `contact_id`'s queue, in its own order, ahead of whatever
     /// arrived during the drain. Until 2026-10-20 it was pushed to the front one by one, which
-    /// reversed it (TODO 195).
-    fn requeue_tail(&mut self, contact_id: &str, tail: Vec<IncomingMessage>) {
+    /// reversed it (TODO 195). Each message keeps the arrival it had: the wait did not restart.
+    fn requeue_tail(&mut self, contact_id: &str, tail: Vec<QueuedMessage>) {
         let queue = self
             .pending_queues
             .entry(contact_id.to_string())
@@ -286,30 +274,26 @@ impl MessageRouter {
     pub fn pending_messages(&self, contact_id: &str) -> Vec<IncomingMessage> {
         self.pending_queues
             .get(contact_id)
-            .map(|q| q.iter().cloned().collect())
+            .map(|q| q.iter().map(|q| q.message.clone()).collect())
             .unwrap_or_default()
     }
 
     /// Take one message out of `contact_id`'s queue by id.
     pub fn remove_pending(&mut self, contact_id: &str, message_id: &str) {
         if let Some(queue) = self.pending_queues.get_mut(contact_id) {
-            queue.retain(|m| m.message_id != message_id);
+            queue.retain(|q| q.message.message_id != message_id);
             if queue.is_empty() {
                 self.pending_queues.remove(contact_id);
             }
         }
-        self.prune_arrivals();
     }
 
     /// Take `contact_id`'s whole queue.
     pub fn take_pending(&mut self, contact_id: &str) -> Vec<IncomingMessage> {
-        let taken = self
-            .pending_queues
+        self.pending_queues
             .remove(contact_id)
-            .map(|q| q.into_iter().collect())
-            .unwrap_or_default();
-        self.prune_arrivals();
-        taken
+            .map(|q| q.into_iter().map(|q| q.message).collect())
+            .unwrap_or_default()
     }
 
     /// All contact IDs that currently have at least one queued message.
@@ -328,7 +312,6 @@ impl MessageRouter {
     /// add to take the RESPONDER path.
     pub fn forget_contact(&mut self, contact_id: &str) {
         self.pending_queues.remove(contact_id);
-        self.prune_arrivals();
         self.pending_ack_checks
             .retain(|_, msg| msg.contact_id != contact_id);
     }
@@ -437,8 +420,8 @@ impl MessageRouter {
             .or_default();
 
         // A queued message is not acknowledged, so the server redelivers it while it waits; each
-        // copy must not become another carrier to try.
-        if queue.iter().any(|q| q.message_id == msg.message_id) {
+        // copy must not become another carrier to try, and must not restart its wait.
+        if queue.iter().any(|q| q.message.message_id == msg.message_id) {
             return RoutingDecision::NeedSessionInit {
                 contact_id: msg.contact_id.clone(),
                 queued_count: queue.len(),
@@ -449,12 +432,7 @@ impl MessageRouter {
         // server redelivers what was never acknowledged, so nothing is lost, and a queue of stale
         // openers no longer locks a contact out with `QueueFull` for good (TODO 195).
         let now = self.clock.now_ms();
-        let arrived_at = &self.arrived_at;
-        queue.retain(|q| {
-            arrived_at
-                .get(&q.message_id)
-                .is_none_or(|at| now.saturating_sub(*at) <= MAX_PENDING_AGE_MS)
-        });
+        queue.retain(|q| now.saturating_sub(q.arrived_at_ms) <= MAX_PENDING_AGE_MS);
 
         if queue.len() >= self.max_pending_per_user {
             return RoutingDecision::QueueFull {
@@ -462,10 +440,11 @@ impl MessageRouter {
             };
         }
 
-        queue.push_back(msg.clone());
+        queue.push_back(QueuedMessage {
+            message: msg.clone(),
+            arrived_at_ms: now,
+        });
         let queued_count = queue.len();
-        self.arrived_at
-            .insert(msg.message_id.clone(), self.clock.now_ms());
 
         RoutingDecision::NeedSessionInit {
             contact_id: msg.contact_id.clone(),
@@ -487,6 +466,7 @@ mod tests {
     use super::*;
     use crate::crypto::client_api::ClassicClient;
     use crate::crypto::suites::classic::ClassicSuiteProvider;
+    use crate::orchestration::clock::Clock;
     use crate::orchestration::session_lifecycle::SessionLifecycleManager;
 
     fn make_lifecycle(user_id: &str) -> SessionLifecycleManager {
@@ -781,20 +761,31 @@ mod tests {
     /// Mutation: push the tail to the front in forward order — `t3, t2, t1` reddens this.
     #[test]
     fn a_requeued_tail_keeps_its_order_ahead_of_new_arrivals() {
-        let mut router = MessageRouter::new();
+        let clock = std::sync::Arc::new(crate::orchestration::clock::MockClock::new(1_000));
+        let mut router = MessageRouter::with_clock(clock.clone());
         let mut lifecycle = make_lifecycle("alice");
         router.route_message(&mut lifecycle, &msg("bob", "new", 0));
+        let arrived = clock.now_ms();
         router.requeue_tail(
             "bob",
             vec![
-                msg("bob", "t1", 1),
-                msg("bob", "t2", 2),
-                msg("bob", "t3", 3),
+                QueuedMessage {
+                    message: msg("bob", "t1", 1),
+                    arrived_at_ms: arrived,
+                },
+                QueuedMessage {
+                    message: msg("bob", "t2", 2),
+                    arrived_at_ms: arrived,
+                },
+                QueuedMessage {
+                    message: msg("bob", "t3", 3),
+                    arrived_at_ms: arrived,
+                },
             ],
         );
         let ids: Vec<&str> = router.pending_queues["bob"]
             .iter()
-            .map(|m| m.message_id.as_str())
+            .map(|q| q.message.message_id.as_str())
             .collect();
         assert_eq!(ids, ["t1", "t2", "t3", "new"]);
     }
@@ -855,20 +846,28 @@ mod tests {
     /// / `i * 1`) — this reddens. `<` → `<=` is equivalent (the tail past the end is empty).
     #[test]
     fn a_drain_stopped_by_a_decryption_error_requeues_only_what_follows_it() {
-        let mut router = MessageRouter::new();
+        let clock = std::sync::Arc::new(crate::orchestration::clock::MockClock::new(1_000));
+        let mut router = MessageRouter::with_clock(clock.clone());
         let mut lifecycle = make_lifecycle("alice");
         router.route_message(&mut lifecycle, &msg("bob", "first", 0));
         // A message that asks for an error when routed; it cannot get into a queue by routing.
+        let arrived = clock.now_ms();
         router
             .pending_queues
             .get_mut("bob")
             .unwrap()
-            .push_back(headerless("bob", "unreadable"));
+            .push_back(QueuedMessage {
+                message: headerless("bob", "unreadable"),
+                arrived_at_ms: arrived,
+            });
         router
             .pending_queues
             .get_mut("bob")
             .unwrap()
-            .push_back(msg("bob", "after", 1));
+            .push_back(QueuedMessage {
+                message: msg("bob", "after", 1),
+                arrived_at_ms: arrived,
+            });
 
         let decisions = router.drain_pending("bob", &mut lifecycle);
         assert!(matches!(
@@ -928,20 +927,84 @@ mod tests {
         assert_eq!(ids, ["bob", "carol"]);
     }
 
-    /// Arrival times are kept only for what is still queued; without the prune they grow with
-    /// every message ever queued.
+    /// The server redelivers an unacknowledged message while it waits; the repeat is not a new
+    /// arrival, so it does not restart the wait that decides when the peer is "opening now".
     ///
-    /// Mutation: make `prune_arrivals` a no-op — this reddens.
+    /// Mutation: stamp the arrival again on a duplicate (move the `now` write before the early
+    /// return) — the message reads as fresh at `+500 ms` and this reddens.
     #[test]
-    fn arrival_times_go_with_the_messages_that_leave_the_queue() {
-        let mut router = MessageRouter::new();
+    fn a_duplicate_does_not_restart_its_wait() {
+        let clock = std::sync::Arc::new(crate::orchestration::clock::MockClock::new(1_000));
+        let mut router = MessageRouter::with_clock(clock.clone());
         let mut lifecycle = make_lifecycle("alice");
-        router.route_message(&mut lifecycle, &msg("bob", "b1", 0));
-        router.route_message(&mut lifecycle, &msg("bob", "b2", 1));
-        assert_eq!(router.arrived_at.len(), 2);
-        router.remove_pending("bob", "b1");
-        assert_eq!(router.arrived_at.len(), 1);
+        router.route_message(&mut lifecycle, &msg("bob", "h1", 0));
+
+        clock.advance_ms(500);
+        router.route_message(&mut lifecycle, &msg("bob", "h1", 0));
+
+        let bob = ["bob".to_string()];
+        assert!(
+            !router.handshake_arrived_within(&bob, 499),
+            "the wait is measured from the first copy, not the repeat"
+        );
+        assert!(router.handshake_arrived_within(&bob, 500), "boundary kept");
+    }
+
+    /// A drain cut short puts the tail back with the arrival it had: the messages did not arrive
+    /// twice, and a handshake held across the drain does not become fresh.
+    ///
+    /// Mutation: stamp the tail with the time of the requeue — the tail reads as fresh at
+    /// `+300 ms` with a 250 ms window and this reddens.
+    #[test]
+    fn a_requeued_tail_keeps_the_arrival_it_had() {
+        let clock = std::sync::Arc::new(crate::orchestration::clock::MockClock::new(1_000));
+        let mut router = MessageRouter::with_clock(clock.clone());
+        let mut lifecycle = make_lifecycle("alice");
+        let arrived = clock.now_ms();
+        for message in [headerless("bob", "unreadable"), msg("bob", "h1", 0)] {
+            router
+                .pending_queues
+                .entry("bob".to_string())
+                .or_default()
+                .push_back(QueuedMessage {
+                    message,
+                    arrived_at_ms: arrived,
+                });
+        }
+
+        clock.advance_ms(300);
+        let decisions = router.drain_pending("bob", &mut lifecycle);
+        assert!(matches!(
+            decisions.last(),
+            Some(RoutingDecision::DecryptionErrorNeeded { .. })
+        ));
+
+        let bob = ["bob".to_string()];
+        assert!(
+            !router.handshake_arrived_within(&bob, 250),
+            "the tail keeps the instant it arrived"
+        );
+        assert!(router.handshake_arrived_within(&bob, 300), "boundary kept");
+    }
+
+    /// A message taken out of the queue leaves no arrival behind: the id can be queued again from
+    /// scratch, and a taken queue no longer answers "the peer is opening now".
+    ///
+    /// Mutation: keep `remove_pending`/`take_pending` from dropping the record (an early return, a
+    /// leaked entry) — the removed handshake still counts and this reddens.
+    #[test]
+    fn a_message_leaves_its_arrival_behind_when_it_leaves_the_queue() {
+        let clock = std::sync::Arc::new(crate::orchestration::clock::MockClock::new(1_000));
+        let mut router = MessageRouter::with_clock(clock.clone());
+        let mut lifecycle = make_lifecycle("alice");
+        let bob = ["bob".to_string()];
+
+        router.route_message(&mut lifecycle, &msg("bob", "h1", 0));
+        router.remove_pending("bob", "h1");
+        assert!(!router.handshake_arrived_within(&bob, 1_000), "removed");
+
+        router.route_message(&mut lifecycle, &msg("bob", "h2", 0));
         router.take_pending("bob");
-        assert!(router.arrived_at.is_empty());
+        assert!(!router.handshake_arrived_within(&bob, 1_000), "taken");
     }
 }
