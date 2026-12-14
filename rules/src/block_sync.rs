@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::grpc_status::{CANCELLED, DEADLINE_EXCEEDED, UNAVAILABLE, UNKNOWN};
 use crate::send_failure::SendError;
 
 /// What the person wants the server to hold for one account.
@@ -108,12 +109,8 @@ pub enum Disposition {
 }
 
 /// gRPC codes that are the path's, not the server's verdict on the wish.
-const CANCELLED: u32 = 1;
-const UNKNOWN: u32 = 2;
-const DEADLINE_EXCEEDED: u32 = 4;
 const RESOURCE_EXHAUSTED: u32 = 8;
 const ABORTED: u32 = 10;
-const UNAVAILABLE: u32 = 14;
 const UNAUTHENTICATED: u32 = 16;
 
 /// The wish after a failed send. A platform maps a failure it cannot name to `NoAnswer`: dropping
