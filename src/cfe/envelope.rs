@@ -38,7 +38,8 @@ pub fn max_payload_len(msg_type: CfeMessageType) -> usize {
         | CfeMessageType::ClientBlockWishes
         | CfeMessageType::ClientStickerState
         | CfeMessageType::ClientVeilFronts
-        | CfeMessageType::ClientShareDraft => MAX_PAYLOAD_LEN,
+        | CfeMessageType::ClientShareDraft
+        | CfeMessageType::ClientPhotoUpload => MAX_PAYLOAD_LEN,
         CfeMessageType::PrivateKeys
         | CfeMessageType::SessionState
         | CfeMessageType::OtpkBundle

@@ -9,6 +9,9 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use construct_store as store;
 
+mod photo_uploads;
+pub use photo_uploads::LocalPhotoUpload;
+
 #[derive(Debug, thiserror::Error)]
 pub enum LocalStoreError {
     #[error("the key does not open this store")]
