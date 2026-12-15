@@ -46,6 +46,8 @@ pub enum CfeMessageType {
     ClientVeilFronts = 0x6B,
     /// A client's incoming OS share, including keys for its local sealed source files.
     ClientShareDraft = 0x6C,
+    /// A sealed outgoing photo waiting for the media service's acknowledgement.
+    ClientPhotoUpload = 0x6D,
 
     // Utilities
     Generic = 0x7F,
@@ -71,6 +73,7 @@ impl CfeMessageType {
             0x6A => Self::ClientStickerState,
             0x6B => Self::ClientVeilFronts,
             0x6C => Self::ClientShareDraft,
+            0x6D => Self::ClientPhotoUpload,
             0x7F => Self::Generic,
             _ => return None,
         })
@@ -690,7 +693,7 @@ mod tests {
     /// writes it. Mutation: drop a type's arm, or map a byte to another type.
     #[test]
     fn every_type_byte_reads_back_as_its_type() {
-        let registry: [(u8, CfeMessageType); 18] = [
+        let registry = [
             (0x01, PrivateKeys),
             (0x02, SessionState),
             (0x03, OtpkBundle),
@@ -708,6 +711,7 @@ mod tests {
             (0x6A, ClientStickerState),
             (0x6B, ClientVeilFronts),
             (0x6C, ClientShareDraft),
+            (0x6D, ClientPhotoUpload),
             (0x7F, Generic),
         ];
         for (byte, ty) in registry {

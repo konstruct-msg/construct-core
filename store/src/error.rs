@@ -11,6 +11,10 @@ pub enum StoreError {
     /// A store written by a newer build: opening it with an older schema would lose data.
     #[error("store schema {found} is newer than this build's {supported}")]
     SchemaTooNew { found: i64, supported: i64 },
+    #[error("an outgoing photo needs a file-backed store")]
+    PhotoStoreInMemory,
+    #[error("invalid outgoing photo checkpoint or message")]
+    InvalidPhotoUpload,
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("io: {0}")]

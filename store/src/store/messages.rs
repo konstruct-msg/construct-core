@@ -294,6 +294,7 @@ impl Store {
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE is_sent_by_me = 1 AND (?1 IS NULL OR chat_id = ?1)
                AND (delivery_status = ?2 OR (delivery_status = ?3 AND retry_count < ?4))
+               AND {NOT_WAITING_FOR_PHOTO_UPLOAD}
              ORDER BY order_key, id LIMIT ?5"
         ))?;
         let rows = stmt
@@ -311,8 +312,8 @@ impl Store {
         Ok(rows)
     }
 
-    /// Our messages in `status`, every chat, transcript order. A launch fails the `SENDING`
-    /// ones no send of this process owns; the store cannot know which those are.
+    /// Our messages in `status`, every chat, transcript order. Photo jobs before upload ACK
+    /// belong to their own worker, not to the normal message restart or retry pass.
     pub fn own_messages_in_status(
         &self,
         status: DeliveryStatus,
@@ -321,7 +322,7 @@ impl Store {
         let conn = self.lock();
         let mut stmt = conn.prepare(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE is_sent_by_me = 1 AND delivery_status = ?1
+             WHERE is_sent_by_me = 1 AND delivery_status = ?1 AND {NOT_WAITING_FOR_PHOTO_UPLOAD}
              ORDER BY order_key, id LIMIT ?2"
         ))?;
         let rows = stmt
@@ -453,6 +454,9 @@ pub(super) fn insert_message_in(
 /// `delivery::evidence_rank` of the stored status, in SQL — kept beside the Rust one and checked
 /// against it by `the_status_rule_is_one_rule`.
 const RANK_OF_STORED_STATUS: &str = "(CASE delivery_status WHEN 2 THEN 2 WHEN 1 THEN 1 ELSE 0 END)";
+
+const NOT_WAITING_FOR_PHOTO_UPLOAD: &str = "NOT EXISTS (SELECT 1 FROM photo_outbox p
+    WHERE p.message_id = messages.id AND p.checkpoint IS NOT NULL)";
 
 const MESSAGE_COLUMNS: &str = "id, chat_id, from_user_id, to_user_id, is_sent_by_me, timestamp,
     order_key, body, content_type, delivery_status, retry_count, suite_id, is_edited, edited_at,

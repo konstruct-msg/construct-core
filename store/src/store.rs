@@ -20,10 +20,12 @@ mod media;
 mod messages;
 mod notes;
 mod peer_devices;
+mod photo_outbox;
 mod reactions;
 mod sql;
 
 pub use history::{HistoryBatch, HistoryReaction};
+pub use photo_outbox::PendingPhotoUpload;
 
 /// Whether a write added a row or found it there already. Deliveries repeat — a stream replay, a
 /// history import over live mail — and the caller decides what a repeat means.
@@ -135,8 +137,8 @@ impl Store {
         }
     }
 
-    /// Delete the files of a store at `path` — the database, its WAL, its shared memory and its
-    /// rollback journal. Every one is tried; the first error is reported after that, so a retry
+    /// Delete the files of a store at `path` — the database, its sidecars and the photo outbox.
+    /// Every one is tried; the first error is reported after that, so a retry
     /// has less to do (TODO 196).
     pub fn remove_files(path: &Path) -> Result<()> {
         let mut first_error = None;
@@ -148,6 +150,13 @@ impl Store {
                 Err(e) => {
                     first_error.get_or_insert(e);
                 }
+            }
+        }
+        match std::fs::remove_dir_all(photo_outbox::photo_dir(path)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                first_error.get_or_insert(e);
             }
         }
         match first_error {

@@ -323,6 +323,28 @@ pub(crate) const STEPS: &[&str] = &[
         DELETE FROM note_search WHERE rowid = old.rowid;
     END;
     "#,
+    // 9 — a pending photo's permission to send is its existing transcript row. The ciphertext
+    // is a separate file named by message_id, never a blob in the database. A NULL checkpoint
+    // means the message row now holds the ready body; only the file's owner marker remains.
+    r#"
+    CREATE TABLE photo_outbox (
+        message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        checkpoint BLOB CHECK (checkpoint IS NULL OR length(checkpoint) > 0)
+    );
+    CREATE TRIGGER photo_outbox_leave_sent AFTER UPDATE OF delivery_status ON messages
+    WHEN new.delivery_status IN (1, 2) BEGIN -- SENT, DELIVERED
+        DELETE FROM photo_outbox WHERE message_id = new.id AND checkpoint IS NULL;
+    END;
+    CREATE TRIGGER photo_outbox_leave_blocked AFTER UPDATE OF is_blocked ON contacts
+    WHEN new.is_blocked = 1 BEGIN
+        DELETE FROM messages WHERE id IN (
+            SELECT p.message_id FROM photo_outbox p
+            JOIN messages m ON m.id = p.message_id
+            JOIN chats c ON c.id = m.chat_id
+            WHERE c.peer_id = new.id
+        );
+    END;
+    "#,
 ];
 
 pub(crate) const VERSION: i64 = STEPS.len() as i64;

@@ -3381,6 +3381,15 @@ dictionary LocalMediaOwner {
     string message_id;
 };
 
+/// One photo to upload. Its template is the serialized album without the server reference.
+/// The attachment key belongs inside the resulting end-to-end encrypted message, not UploadMedia.
+dictionary LocalPhotoUpload {
+    bytes ciphertext;
+    bytes sha256;
+    bytes key;
+    bytes album_template;
+};
+
 interface LocalStore {
     /// Open — creating if absent — the store at `path` under `key`. A key that does not open it
     /// is `WrongKey`, never a fresh empty store.
@@ -3548,7 +3557,26 @@ interface LocalStore {
     /// Ours, queued or failed with `retry_count < retry_ceiling`; one chat, or every chat for null.
     [Throws=LocalStoreError]
     sequence<LocalMessage> pending_sends(string? chat_id, i16 retry_ceiling, u32 limit);
-    /// Ours in `status`, every chat, transcript order.
+
+    /// Seal the prepared photo and publish the job before the first upload RPC. False if its
+    /// message already exists or the chat cannot send. The album template carries no key or URL.
+    [Throws=LocalStoreError]
+    boolean stage_photo_upload(LocalMessage placeholder, bytes photo, bytes album_template);
+    /// The jobs which still need a server upload, in transcript order.
+    [Throws=LocalStoreError]
+    sequence<string> pending_photo_ids();
+    /// Read one job's original sealed bytes, or null once it was cancelled or promoted.
+    [Throws=LocalStoreError]
+    LocalPhotoUpload? load_photo_upload(string id);
+    /// Commit the uploaded album and queue that same message. A duplicate or cancelled ACK is
+    /// false. The body is CTM1 wire MessageContent with the final media reference.
+    [Throws=LocalStoreError]
+    boolean complete_photo_upload(string id, bytes body, string? search_text);
+    /// Reclaim orphan files after cancellations, sends or a process death while staging.
+    [Throws=LocalStoreError]
+    u64 collect_photo_files();
+
+    /// Ours in `status`, every chat, transcript order, excluding photos still awaiting upload.
     [Throws=LocalStoreError]
     sequence<LocalMessage> own_messages_in_status(i16 status, u32 limit);
     [Throws=LocalStoreError]
