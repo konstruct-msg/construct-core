@@ -95,8 +95,13 @@ jobs:
   # Here the client is built against the core being changed: a branch of construct-client with the
   # same name as this one is used when it exists, so a breaking change lands with its client half;
   # otherwise the client's main.
+  # FROZEN 2026-12-14: construct-client is parked to concentrate on iOS/Android (owner). Its
+  # `deleting_a_contact_takes_its_messages_and_devices` test still asserts the pre-#206 behaviour
+  # and is red against this core; the fix is construct-client PR #75, left unmerged. Remove this
+  # `if: false` when construct-client unfreezes and #75 is merged.
   client:
     name: construct-client against this core (Linux)
+    if: false
     runs-on: ubuntu-latest
     steps:
       - name: Checkout construct-core
