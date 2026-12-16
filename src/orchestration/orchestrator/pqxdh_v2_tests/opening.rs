@@ -7,23 +7,11 @@ use super::*;
 /// `wire` repacked without the answer to the KEM identity key — what a carrier that rebuilds
 /// a message from components delivers.
 fn without_answer(wire: &[u8]) -> Vec<u8> {
-    let d = crate::wire_payload::unpack(wire).unwrap();
-    crate::wire_payload::pack(
-        &d.dh_public_key,
-        d.message_number,
-        d.one_time_prekey_id,
-        d.kyber_otpk_id,
-        d.previous_chain_length,
-        d.suite_id,
-        d.kem_ciphertext.as_deref(),
-        d.kem_identity.as_deref(),
-        None,
-        &d.sealed_box,
-        d.pq_message_epoch,
-        0,
-        d.pq_ratchet_field,
-    )
-    .unwrap()
+    let message = WireMessage {
+        identity_proof_ciphertext: None,
+        ..crate::wire_payload::unpack(wire).unwrap()
+    };
+    crate::wire_payload::pack(&message).unwrap()
 }
 
 #[test]
@@ -129,15 +117,9 @@ fn a_reply_that_lost_its_answer_does_not_read() {
 fn a_first_flight_that_names_no_kem_identity_key_is_refused() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
-    let out = alice.encrypt_message_for("bob", b"old").unwrap();
-    let mut header = out.header.clone().unwrap();
-    header.kem_identity.clear();
-    let stripped = OutgoingEncrypted {
-        header: Some(header),
-        ..out
-    }
-    .pack()
-    .unwrap();
+    let mut message = alice.encrypt_message_for("bob", b"old").unwrap();
+    assert!(message.kem_identity.take().is_some());
+    let stripped = crate::wire_payload::pack(&message).unwrap();
     let err = respond(&mut bob, &alice, "alice", &stripped).unwrap_err();
     assert!(err.starts_with("KEM_IDENTITY_REQUIRED"), "{err}");
     assert!(!bob.lifecycle.has_active_session("alice"));
@@ -149,21 +131,16 @@ fn a_first_flight_that_names_no_kem_identity_key_is_refused() {
 fn a_kem_identity_key_swapped_in_transit_fails_the_first_message() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
-    let out = alice.encrypt_message_for("bob", b"first").unwrap();
-    let mut header = out.header.clone().unwrap();
+    let mut message = alice.encrypt_message_for("bob", b"first").unwrap();
     let mut mallory = device("mallory");
-    header.kem_identity = mallory
+    let theirs = mallory
         .lifecycle
         .client
         .key_manager_mut()
         .kem_identity_public()
         .unwrap();
-    let swapped = OutgoingEncrypted {
-        header: Some(header),
-        ..out
-    }
-    .pack()
-    .unwrap();
+    assert!(message.kem_identity.replace(theirs).is_some());
+    let swapped = crate::wire_payload::pack(&message).unwrap();
     assert!(respond(&mut bob, &alice, "alice", &swapped).is_err());
     assert!(bob.lifecycle.pinned_kem_identity("alice").is_none());
 }
@@ -478,13 +455,14 @@ fn a_burned_one_time_key_cannot_open_a_second_session() {
 fn a_first_message_without_the_handshake_is_refused() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
-    let out = alice.encrypt_message_for("bob", b"old").unwrap();
-    let stripped = OutgoingEncrypted {
-        header: None,
-        ..out
-    }
-    .pack()
-    .unwrap();
+    let message = WireMessage {
+        one_time_prekey_id: 0,
+        kyber_otpk_id: 0,
+        kem_ciphertext: None,
+        kem_identity: None,
+        ..alice.encrypt_message_for("bob", b"old").unwrap()
+    };
+    let stripped = crate::wire_payload::pack(&message).unwrap();
     let err = respond(&mut bob, &alice, "alice", &stripped).unwrap_err();
     assert!(err.starts_with("PQXDH_REQUIRED"), "{err}");
 }
@@ -497,24 +475,9 @@ fn a_sealed_box_shorter_than_its_nonce_is_refused() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
     let shortened = |wire: &[u8]| {
-        let d = crate::wire_payload::unpack(wire).unwrap();
-        crate::wire_payload::pack_message(
-            d.ad_version,
-            &d.dh_public_key,
-            d.message_number,
-            d.one_time_prekey_id,
-            d.kyber_otpk_id,
-            d.previous_chain_length,
-            d.suite_id,
-            d.kem_ciphertext.as_deref(),
-            d.kem_identity.as_deref(),
-            d.identity_proof_ciphertext.as_deref(),
-            &d.sealed_box[..5],
-            d.pq_message_epoch,
-            d.pq_key_index,
-            d.pq_ratchet_field,
-        )
-        .unwrap()
+        let mut message = crate::wire_payload::unpack(wire).unwrap();
+        message.sealed_box.truncate(5);
+        crate::wire_payload::pack(&message).unwrap()
     };
     let first = alice.encrypt_text_for("bob", b"first").unwrap();
     let err = respond(&mut bob, &alice, "alice", &shortened(&first)).unwrap_err();

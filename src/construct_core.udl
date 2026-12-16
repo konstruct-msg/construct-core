@@ -389,7 +389,7 @@ namespace construct_core {
 // Wire payload framing (canonical binary layout owned by wire_payload.rs)
 // ============================================================================
 
-// Mirrors wire_payload::DecodedWirePayload. `pq_ratchet_field` is the opaque
+// Mirrors wire_payload::WireMessage. `pq_ratchet_field` is the opaque
 // serialized suite-3 field (empty = none); the core translates it to/from the
 // canonical wire encoding so platform SDKs never touch the byte layout.
 /// See `seal_media`.

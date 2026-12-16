@@ -1,7 +1,7 @@
 use super::super::error::CryptoError;
 use super::session::ReceivingInitKind;
 
-/// Mirrors the UDL `WirePayload` dictionary and `wire_payload::DecodedWirePayload`.
+/// Mirrors the UDL `WirePayload` dictionary and `wire_payload::WireMessage`.
 /// The canonical binary layout lives in `wire_payload.rs`; this is just the FFI
 /// shuttle so platform SDKs pack/unpack via the core instead of duplicating it.
 #[derive(Debug, Clone)]
@@ -59,7 +59,7 @@ pub fn wire_payload_unpack(data: Vec<u8>) -> Result<WirePayload, CryptoError> {
             detail: format!("wire_payload_unpack: {e}"),
         })?;
     Ok(WirePayload {
-        dh_public_key: decoded.dh_public_key,
+        dh_public_key: decoded.dh_public_key.to_vec(),
         message_number: decoded.message_number,
         one_time_prekey_id: decoded.one_time_prekey_id,
         kyber_otpk_id: decoded.kyber_otpk_id,

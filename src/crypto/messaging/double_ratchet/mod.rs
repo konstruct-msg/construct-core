@@ -58,6 +58,7 @@ mod messaging;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod wire;
 
 pub use crate::wire_payload::ratchet::{AD_VERSION_HEADER, AD_VERSION_LEGACY, PqRatchetWireField};
 pub use storage::{SerializableSession, SkippedKeyEntry};

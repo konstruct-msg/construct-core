@@ -176,11 +176,14 @@ fn test_new_orchestrator() {
 /// A minimal valid packed wire payload (suite 1) for router tests — the
 /// orchestrator derives msg_num/kem_ct from `data` via the canonical parser.
 fn packed_wire(msg_num: u32, kem_ct: Option<&[u8]>) -> Vec<u8> {
-    crate::wire_payload::pack(
-        &[7u8; 32], msg_num, 0, 0, 0, 1, kem_ct, None, None,
-        &[0u8; 32], // sealed box (never decrypted in these tests)
-        0, 0, None,
-    )
+    crate::wire_payload::pack(&crate::wire_payload::WireMessage {
+        dh_public_key: [7u8; 32],
+        message_number: msg_num,
+        suite_id: 1,
+        kem_ciphertext: kem_ct.map(<[u8]>::to_vec),
+        sealed_box: vec![0u8; 32],
+        ..Default::default()
+    })
     .unwrap()
 }
 
@@ -246,21 +249,14 @@ fn an_unparseable_payload_is_refused_not_routed() {
 #[test]
 fn a_message_in_a_retired_suite_is_dropped_by_name() {
     let mut o = make_orchestrator("alice");
-    let mut suite_3 = crate::wire_payload::pack(
-        &[0x11; 32],
-        3,
-        0,
-        0,
-        1,
-        1,
-        None,
-        None,
-        None,
-        &[0x44; 60],
-        0,
-        0,
-        None,
-    )
+    let mut suite_3 = crate::wire_payload::pack(&crate::wire_payload::WireMessage {
+        dh_public_key: [0x11; 32],
+        message_number: 3,
+        previous_chain_length: 1,
+        suite_id: 1,
+        sealed_box: vec![0x44; 60],
+        ..Default::default()
+    })
     .unwrap();
     let at = crate::wire_payload::HEADER_SIZE;
     suite_3[at - 2..at].copy_from_slice(&3u16.to_le_bytes());

@@ -160,48 +160,21 @@ fn bench_roundtrip(c: &mut Criterion) {
 
 /// wire_payload: pack + unpack (binary framing, no crypto).
 fn bench_wire_payload(c: &mut Criterion) {
-    let sealed_box = vec![0xABu8; 60]; // 12-byte nonce + 32-byte ct + 16-byte tag
-    let dh_pub_key = vec![0x01u8; 32];
+    let message = wire_payload::WireMessage {
+        dh_public_key: [0x01; 32],
+        message_number: 42,
+        suite_id: 1,
+        sealed_box: vec![0xAB; 60], // 12-byte nonce + 32-byte ct + 16-byte tag
+        ..Default::default()
+    };
 
     let mut group = c.benchmark_group("wire_payload");
 
     group.bench_function("pack", |b| {
-        b.iter(|| {
-            wire_payload::pack(
-                &dh_pub_key,
-                42,
-                0,
-                0,
-                0,
-                1,
-                None,
-                None,
-                None,
-                &sealed_box,
-                0,
-                0,
-                None,
-            )
-            .expect("pack failed")
-        });
+        b.iter(|| wire_payload::pack(&message).expect("pack failed"));
     });
 
-    let packed = wire_payload::pack(
-        &dh_pub_key,
-        42,
-        0,
-        0,
-        0,
-        1,
-        None,
-        None,
-        None,
-        &sealed_box,
-        0,
-        0,
-        None,
-    )
-    .unwrap();
+    let packed = wire_payload::pack(&message).unwrap();
     group.bench_function("unpack", |b| {
         b.iter(|| wire_payload::unpack(&packed).expect("unpack failed"));
     });

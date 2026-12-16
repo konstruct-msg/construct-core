@@ -362,7 +362,7 @@ impl Orchestrator {
         content_type: u8,
     ) -> Vec<Action> {
         let payload = match self.encrypt_message_for(&contact_id, &plaintext) {
-            Ok(out) => match out.pack() {
+            Ok(message) => match crate::wire_payload::pack(&message) {
                 Ok(p) => p,
                 Err(e) => {
                     return vec![Action::NotifyError {

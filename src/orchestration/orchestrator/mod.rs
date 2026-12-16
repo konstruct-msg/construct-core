@@ -28,6 +28,7 @@ use crate::orchestration::session_lifecycle::SessionLifecycleManager;
 #[cfg(test)]
 use crate::orchestration::session_machine::Effect as SessionEffect;
 use crate::orchestration::session_machine::{Event as SessionEvent, SessionMachine};
+use crate::wire_payload::WireMessage;
 
 mod session_opening;
 
@@ -41,99 +42,6 @@ use events::{GC_SWEEP_INTERVAL_MS, decrypted_actions};
 pub use super::session_bundle::{KyberBundleKeys, SessionBundle};
 
 // ── Orchestrator ──────────────────────────────────────────────────────────────
-
-/// Binary first message for RESPONDER path — replaces JSON-encoded `&[u8]`.
-pub struct IncomingFirstMessage {
-    pub ephemeral_public_key: Vec<u8>,
-    pub message_number: u32,
-    /// Raw sealed box: nonce[12] ++ ciphertext
-    pub content: Vec<u8>,
-    pub one_time_prekey_id: u32,
-    /// DR message suite (the NEGOTIATED suite the initiator encrypted with, e.g.
-    /// `SuiteID::PQ_RATCHET`), distinct from the bundle's crypto suite. Must be carried from
-    /// the wire so the responder rebuilds the exact AEAD associated data — see task #12.
-    pub suite_id: u16,
-    /// PQ epoch tag the initiator authenticated into the AD (0 for other suites).
-    pub pq_message_epoch: u32,
-    /// Its key's index in the sender's chain of that epoch (0 with epoch 0).
-    pub pq_key_index: u32,
-    /// Sparse PQ-ratchet field (initiator KEM public / responder ciphertext); `None`
-    /// for other suites.
-    pub pq_ratchet_field: Option<crate::crypto::messaging::double_ratchet::PqRatchetWireField>,
-    /// Our Kyber prekey the initiator encapsulated to (wire `kyber_otpk_id`).
-    pub kyber_prekey_id: u32,
-    /// ML-KEM-1024 ciphertext (1568 bytes).
-    pub kem_ciphertext: Vec<u8>,
-    /// The initiator's ML-KEM-1024 identity key (1568 bytes) — pinned and answered to.
-    pub kem_identity: Option<Vec<u8>>,
-    /// The AD version the sealed box was authenticated with (`DecodedWirePayload::ad_version`).
-    pub ad_version: u8,
-}
-
-impl IncomingFirstMessage {
-    /// The first message as the envelope carries it (`encrypted_payload`), unpacked here so that
-    /// no field the responder needs — the PQXDH v2 flag, the Kyber prekey id, the KEM ciphertext,
-    /// the PQ-ratchet tags — passes through a platform copy on the way in.
-    pub fn from_wire_payload(wire_payload: &[u8]) -> Result<Self, String> {
-        let d = crate::wire_payload::unpack(wire_payload)
-            .map_err(|e| format!("wire_payload unpack failed: {e}"))?;
-        Ok(Self {
-            ephemeral_public_key: d.dh_public_key,
-            message_number: d.message_number,
-            content: d.sealed_box,
-            one_time_prekey_id: d.one_time_prekey_id,
-            suite_id: d.suite_id,
-            pq_message_epoch: d.pq_message_epoch,
-            pq_key_index: d.pq_key_index,
-            pq_ratchet_field: d.pq_ratchet_field,
-            kyber_prekey_id: d.kyber_otpk_id,
-            kem_ciphertext: d.kem_ciphertext.unwrap_or_default(),
-            kem_identity: d.kem_identity,
-            ad_version: d.ad_version,
-        })
-    }
-}
-
-/// An encrypted outgoing message and the handshake header it carries, ready to pack.
-#[derive(Debug, Clone)]
-pub struct OutgoingEncrypted {
-    pub message: crate::crypto::messaging::double_ratchet::EncryptedRatchetMessage,
-    /// `nonce || ciphertext`.
-    pub sealed_box: Vec<u8>,
-    /// Present on the initiator's first flight (`PrekeyHeader`).
-    pub header: Option<crate::crypto::messaging::double_ratchet::PrekeyHeader>,
-}
-
-impl OutgoingEncrypted {
-    /// The wire payload. What is present sets the flags (`wire_payload::pack`).
-    pub fn pack(&self) -> Result<Vec<u8>, crate::wire_payload::WirePayloadError> {
-        let (otpk_id, kyber_prekey_id, kem, kem_identity) = match &self.header {
-            Some(h) => (
-                h.one_time_prekey_id,
-                h.kyber_prekey_id,
-                (!h.kem_ciphertext.is_empty()).then_some(h.kem_ciphertext.as_slice()),
-                (!h.kem_identity.is_empty()).then_some(h.kem_identity.as_slice()),
-            ),
-            None => (0, 0, None, None),
-        };
-        crate::wire_payload::pack_message(
-            self.message.ad_version,
-            &self.message.dh_public_key,
-            self.message.message_number,
-            otpk_id,
-            kyber_prekey_id,
-            self.message.previous_chain_length,
-            self.message.suite_id,
-            kem,
-            kem_identity,
-            self.message.identity_proof_ciphertext.as_deref(),
-            &self.sealed_box,
-            self.message.pq_message_epoch,
-            self.message.pq_key_index,
-            self.message.pq_ratchet_field.clone(),
-        )
-    }
-}
 
 /// The peek's verdict on a decrypted payload, and the payload wiped: in the extension the text
 /// has no reader, so it is zeroed as soon as it is classified rather than left in freed memory.
@@ -526,10 +434,12 @@ impl Orchestrator {
         let mut prekey_missing: HashSet<String> = HashSet::new();
         let mut awaiting_server_key = false;
         for carrier in self.router.pending_messages(device) {
-            let Ok(first) = IncomingFirstMessage::from_wire_payload(&carrier.wire_payload) else {
+            let Ok(first) = crate::wire_payload::unpack(&carrier.wire_payload) else {
                 continue;
             };
-            if receiving_init_kind(&first.kem_ciphertext) != ReceivingInitKind::Handshake {
+            if receiving_init_kind(first.kem_ciphertext.as_deref().unwrap_or_default())
+                != ReceivingInitKind::Handshake
+            {
                 continue;
             }
             let checked = carrier
@@ -609,7 +519,7 @@ impl Orchestrator {
             );
             let ratchet_key = crate::wire_payload::unpack(&message.wire_payload)
                 .ok()
-                .map(|header| header.dh_public_key);
+                .map(|header| header.dh_public_key.to_vec());
             actions.extend(self.decryption_error_for(
                 device,
                 &message.message_id,
@@ -943,30 +853,23 @@ impl Orchestrator {
             .unwrap_or_default())
     }
 
-    /// Encrypt for `contact_id`: the ratchet message, its sealed box, and the handshake header it
-    /// must carry (the initiator's first flight, until the peer answers).
+    /// Encrypt for `contact_id`: the message to pack, with the handshake header while it must
+    /// carry one (the initiator's first flight, until the peer answers).
     pub fn encrypt_message_for(
         &mut self,
         contact_id: &str,
         plaintext: &[u8],
-    ) -> Result<OutgoingEncrypted, String> {
+    ) -> Result<WireMessage, String> {
         let (message, header) = self
             .lifecycle
             .encrypt_with_prekey_header(contact_id, plaintext)?;
-        let mut sealed_box = Vec::with_capacity(message.nonce.len() + message.ciphertext.len());
-        sealed_box.extend_from_slice(&message.nonce);
-        sealed_box.extend_from_slice(&message.ciphertext);
-        Ok(OutgoingEncrypted {
-            message,
-            sealed_box,
-            header,
-        })
+        Ok(message.into_wire(header))
     }
 
     /// Encrypt for `contact_id` and pack the wire payload (`wire_payload::pack`), header included.
     fn encrypt_to_wire(&mut self, contact_id: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
-        let out = self.encrypt_message_for(contact_id, plaintext)?;
-        out.pack().map_err(|e| e.to_string())
+        let message = self.encrypt_message_for(contact_id, plaintext)?;
+        crate::wire_payload::pack(&message).map_err(|e| e.to_string())
     }
 
     /// Encrypt arbitrary binary bytes using the Double Ratchet session and pack
@@ -990,37 +893,7 @@ impl Orchestrator {
         contact_id: &str,
         wire_payload: &[u8],
     ) -> Result<Vec<u8>, String> {
-        use crate::crypto::messaging::double_ratchet::EncryptedRatchetMessage;
-
-        let decoded = crate::wire_payload::unpack(wire_payload).map_err(|e| e.to_string())?;
-
-        if decoded.sealed_box.len() < 12 {
-            return Err("sealed_box too short".to_string());
-        }
-        let nonce = decoded.sealed_box[..12].to_vec();
-        let ciphertext = decoded.sealed_box[12..].to_vec();
-
-        let dh_public_key: [u8; 32] = decoded
-            .dh_public_key
-            .try_into()
-            .map_err(|_| "dh_public_key must be 32 bytes".to_string())?;
-
-        let encrypted_message = EncryptedRatchetMessage {
-            dh_public_key,
-            message_number: decoded.message_number,
-            ciphertext,
-            nonce,
-            previous_chain_length: decoded.previous_chain_length,
-            suite_id: decoded.suite_id,
-            pq_message_epoch: decoded.pq_message_epoch,
-            pq_key_index: decoded.pq_key_index,
-            pq_ratchet_field: decoded.pq_ratchet_field,
-            identity_proof_ciphertext: decoded.identity_proof_ciphertext,
-            ad_version: decoded.ad_version,
-        };
-
-        self.lifecycle
-            .decrypt_ratchet_message(contact_id, &encrypted_message)
+        self.lifecycle.open_wire_payload(contact_id, wire_payload)
     }
 }
 

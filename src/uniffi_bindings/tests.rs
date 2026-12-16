@@ -705,21 +705,14 @@ fn pending_for(core: &OrchestratorCore, contact_id: &str) -> usize {
 }
 
 fn packed(message_number: u32, kem: Option<&[u8]>) -> Vec<u8> {
-    crate::wire_payload::pack(
-        &[7u8; 32],
+    crate::wire_payload::pack(&crate::wire_payload::WireMessage {
+        dh_public_key: [7u8; 32],
         message_number,
-        0,
-        0,
-        0,
-        1,
-        kem,
-        None,
-        None,
-        &[0u8; 32],
-        0,
-        0,
-        None,
-    )
+        suite_id: 1,
+        kem_ciphertext: kem.map(<[u8]>::to_vec),
+        sealed_box: vec![0u8; 32],
+        ..Default::default()
+    })
     .unwrap()
 }
 
@@ -770,21 +763,13 @@ fn queued_first_message(id: &str, from: &str) -> CfeIncomingEvent {
     CfeIncomingEvent::MessageReceived {
         message_id: id.to_string(),
         from: from.to_string(),
-        data: crate::wire_payload::pack(
-            &[7u8; 32],
-            0,
-            0,
-            0,
-            0,
-            1,
-            Some(&[5u8; 1568]),
-            None,
-            None,
-            &[0u8; 32], // sealed box — never decrypted here
-            0,
-            0,
-            None,
-        )
+        data: crate::wire_payload::pack(&crate::wire_payload::WireMessage {
+            dh_public_key: [7u8; 32],
+            suite_id: 1,
+            kem_ciphertext: Some(vec![5u8; 1568]),
+            sealed_box: vec![0u8; 32],
+            ..Default::default()
+        })
         .unwrap(),
         sender_certificate: None,
         envelope_session: None,
@@ -1412,21 +1397,22 @@ fn test_wire_payload_pack_roundtrip_pq_ratchet() {
         pq_key_index: 300,
     };
 
-    let bytes = crate::wire_payload::pack(
-        &original.dh_public_key,
-        original.message_number,
-        original.one_time_prekey_id,
-        original.kyber_otpk_id,
-        original.previous_chain_length,
-        original.suite_id,
-        original.kem_ciphertext.as_deref(),
-        original.kem_identity.as_deref(),
-        original.identity_proof_ciphertext.as_deref(),
-        &original.sealed_box,
-        original.pq_message_epoch,
-        original.pq_key_index,
-        Some(field.clone()),
-    )
+    let bytes = crate::wire_payload::pack(&crate::wire_payload::WireMessage {
+        dh_public_key: [0x11; 32],
+        message_number: original.message_number,
+        one_time_prekey_id: original.one_time_prekey_id,
+        kyber_otpk_id: original.kyber_otpk_id,
+        previous_chain_length: original.previous_chain_length,
+        suite_id: original.suite_id,
+        kem_ciphertext: original.kem_ciphertext.clone(),
+        kem_identity: original.kem_identity.clone(),
+        identity_proof_ciphertext: original.identity_proof_ciphertext.clone(),
+        sealed_box: original.sealed_box.clone(),
+        pq_message_epoch: original.pq_message_epoch,
+        pq_key_index: original.pq_key_index,
+        pq_ratchet_field: Some(field.clone()),
+        ..Default::default()
+    })
     .expect("pack must succeed");
     let decoded = wire_payload_unpack(bytes).expect("unpack must succeed");
     assert_eq!(decoded.kem_identity, original.kem_identity);
