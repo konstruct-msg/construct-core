@@ -56,7 +56,7 @@ use crate::crypto::keys::{KeyManager, OtpkImport};
 use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
 use crate::crypto::messaging::SecureMessaging;
 use crate::crypto::messaging::double_ratchet::{
-    DoubleRatchetSession, EncryptedRatchetMessage, PrekeyHeader, SerializableSession,
+    DoubleRatchetSession, EncryptedRatchetMessage, PrekeyHeader, verify_record_identity,
 };
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::session_api::Session;
@@ -1528,9 +1528,9 @@ impl ClassicClient<crate::crypto::suites::classic::ClassicSuiteProvider> {
     pub(crate) fn verify_session_record_identity(
         &self,
         contact_id: &str,
-        record: &SerializableSession,
+        record: &crate::cfe::CfeSessionStateV1,
     ) -> Result<(), String> {
-        record.verify_identity(contact_id, &self.local_user_id)
+        verify_record_identity(record, contact_id, &self.local_user_id)
     }
 
     pub(crate) fn session_suite(&self, contact_id: &str) -> Option<crate::crypto::SuiteID> {

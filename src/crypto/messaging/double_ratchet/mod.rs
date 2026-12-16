@@ -61,7 +61,7 @@ mod tests;
 mod wire;
 
 pub use crate::wire_payload::ratchet::{AD_VERSION_HEADER, AD_VERSION_LEGACY, PqRatchetWireField};
-pub use storage::{SerializableSession, SkippedKeyEntry};
+pub(crate) use storage::verify_record_identity;
 
 /// Prefix of the error for a message whose position on the **current** receiving chain has no
 /// key left: the key was used — this message, or a copy of it, already decrypted — or a skipped
@@ -188,7 +188,7 @@ impl Zeroize for PendingPqExchange {
 /// it yields carries on the wire; `key` derives that key and the chain's next state
 /// (`pq_chain_step`). Advancing overwrites the old key, which is what gives the post-quantum half
 /// per-message forward secrecy.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub(super) struct PqChain {
     pub(super) index: u32,
     pub(super) key: Vec<u8>,
@@ -220,11 +220,10 @@ impl std::fmt::Debug for PqChain {
 /// one it receives on, both seeded from the epoch's ML-KEM secret, which is then gone
 /// (`pq_epoch_chains`). `send` is `None` once a newer epoch sends — only late messages of this
 /// one are still read.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub(super) struct PqEpochChains {
     pub(super) epoch: u32,
-    /// Absent once a newer epoch sends; older blobs and wire states may omit it.
-    #[serde(default)]
+    /// Absent once a newer epoch sends.
     pub(super) send: Option<PqChain>,
     pub(super) recv: PqChain,
 }
@@ -275,8 +274,7 @@ pub(super) const PQ_CHAIN_RETENTION: usize = 2;
 /// handshake. Running the same HKDF on that shared secret yields an identical
 /// 16-byte `session_id` on both sides **without any extra round-trip**.
 ///
-/// The result is hex-encoded (32 hex chars) so it can be stored in
-/// `SerializableSession.session_id` as a plain string without format changes.
+/// The result is hex-encoded (32 hex chars).
 ///
 /// Used as additional context in Associated Data (AD) of every AEAD message,
 /// binding ciphertexts to the specific session they were created in.

@@ -244,4 +244,4 @@ pub trait SecureMessaging<P: CryptoProvider>: Sized {
 pub mod double_ratchet;
 
 // Backward compatibility
-pub use double_ratchet::{DoubleRatchetSession, EncryptedRatchetMessage, SerializableSession};
+pub use double_ratchet::{DoubleRatchetSession, EncryptedRatchetMessage};

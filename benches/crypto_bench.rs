@@ -182,47 +182,20 @@ fn bench_wire_payload(c: &mut Criterion) {
     group.finish();
 }
 
-/// session_serialize: DR session to CFE v1 and back.
+/// session_serialize: DR session to its stored record and back.
 fn bench_session_serialize(c: &mut Criterion) {
     let mut group = c.benchmark_group("session_serialize");
+    let (alice, _) = setup_sessions();
 
-    group.bench_function("to_cfe_v1", |b| {
-        let (alice, _) = setup_sessions();
-        b.iter(|| {
-            alice
-                .to_serializable()
-                .to_cfe_v1()
-                .expect("to_cfe_v1 failed")
-        });
+    group.bench_function("to_record", |b| {
+        b.iter(|| alice.to_record().expect("to_record failed"));
     });
 
-    group.bench_function("to_json_legacy", |b| {
-        let (alice, _) = setup_sessions();
-        b.iter(|| serde_json::to_string(&alice.to_serializable()).expect("json failed"));
-    });
-
-    group.bench_function("from_cfe_v1", |b| {
-        let (alice, _) = setup_sessions();
-        let cfe = alice
-            .to_serializable()
-            .to_cfe_v1()
-            .expect("to_cfe_v1 failed");
+    group.bench_function("from_record", |b| {
+        let record = alice.to_record().expect("to_record failed");
         b.iter(|| {
-            use construct_core::crypto::messaging::SerializableSession;
-            let snap = SerializableSession::from_cfe_v1(cfe.clone()).expect("from_cfe_v1 failed");
-            DoubleRatchetSession::<Provider>::from_serializable(snap)
-                .expect("from_serializable failed")
-        });
-    });
-
-    group.bench_function("from_json_legacy", |b| {
-        let (alice, _) = setup_sessions();
-        let json = serde_json::to_string(&alice.to_serializable()).expect("json failed");
-        b.iter(|| {
-            use construct_core::crypto::messaging::SerializableSession;
-            let snap: SerializableSession = serde_json::from_str(&json).expect("json parse failed");
-            DoubleRatchetSession::<Provider>::from_serializable(snap)
-                .expect("from_serializable failed")
+            DoubleRatchetSession::<Provider>::from_record(record.clone())
+                .expect("from_record failed")
         });
     });
 

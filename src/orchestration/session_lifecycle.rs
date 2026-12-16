@@ -1089,22 +1089,12 @@ impl SessionLifecycleManager {
         // No current state: the newest previous one stands at the top of the record, marked
         // retired, so a record the peer's decryption error emptied survives a restart.
         let (mut cfe_state, rest) = match self.client.get_session(contact_id) {
-            Some(session) => (
-                session
-                    .messaging_session()
-                    .to_serializable()
-                    .into_cfe_v1()?,
-                previous,
-            ),
+            Some(session) => (session.messaging_session().to_record()?, previous),
             None => {
                 let (newest, rest) = previous
                     .split_first()
                     .ok_or_else(|| format!("Session not found: {}", contact_id))?;
-                let mut top = newest
-                    .session
-                    .messaging_session()
-                    .to_serializable()
-                    .into_cfe_v1()?;
+                let mut top = newest.session.messaging_session().to_record()?;
                 top.retired = Some(crate::cfe::CfeRetiredMarkV1 {
                     retired_at: newest.retired_at,
                     held_back: newest.held_back,
@@ -1115,11 +1105,7 @@ impl SessionLifecycleManager {
         for state in rest {
             cfe_state.previous.push(crate::cfe::CfePreviousStateV1 {
                 retired_at: state.retired_at,
-                state: state
-                    .session
-                    .messaging_session()
-                    .to_serializable()
-                    .into_cfe_v1()?,
+                state: state.session.messaging_session().to_record()?,
                 held_back: state.held_back,
             });
         }
@@ -1131,20 +1117,18 @@ impl SessionLifecycleManager {
     pub fn import_session_bytes(&mut self, contact_id: &str, data: &[u8]) -> Result<(), String> {
         use crate::cfe::{CfeMessageType, decode_as};
         use crate::crypto::messaging::SecureMessaging;
-        use crate::crypto::messaging::double_ratchet::{DoubleRatchetSession, SerializableSession};
+        use crate::crypto::messaging::double_ratchet::DoubleRatchetSession;
 
         let mut record =
             decode_as::<crate::cfe::CfeSessionStateV1>(data, CfeMessageType::SessionState)
                 .map_err(|e| format!("decode_as: {}", e))?;
         let previous = std::mem::take(&mut record.previous);
         let retired = record.retired.take();
-        let serializable =
-            SerializableSession::from_cfe_v1(record).map_err(|e| format!("from_cfe_v1: {}", e))?;
 
         // Check the names in every restored state before installing any of them. Otherwise a
         // record loaded under the wrong name fails later as a permanent AEAD error.
         self.client
-            .verify_session_record_identity(contact_id, &serializable)?;
+            .verify_session_record_identity(contact_id, &record)?;
         let mut states = Vec::with_capacity(previous.len());
         for entry in previous {
             // A previous state of the retired epoch-granular PQ ratchet reads nothing a peer on
@@ -1156,12 +1140,10 @@ impl SessionLifecycleManager {
                 );
                 continue;
             }
-            let state = SerializableSession::from_cfe_v1(entry.state)
-                .map_err(|e| format!("from_cfe_v1 (previous): {}", e))?;
             self.client
-                .verify_session_record_identity(contact_id, &state)?;
-            let ratchet = DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(state)
-                .map_err(|e| format!("from_serializable (previous): {}", e))?;
+                .verify_session_record_identity(contact_id, &entry.state)?;
+            let ratchet = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(entry.state)
+                .map_err(|e| format!("from_record (previous): {}", e))?;
             // Made by a core older than the envelope: nothing can be sealed on it, and what the
             // peer writes on it arrives as an envelope it cannot be found by. Dropped, as a
             // retired suite's states are.
@@ -1179,8 +1161,8 @@ impl SessionLifecycleManager {
             });
         }
 
-        let ratchet = DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(serializable)
-            .map_err(|e| format!("from_serializable: {}", e))?;
+        let ratchet = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(record)
+            .map_err(|e| format!("from_record: {}", e))?;
         // Refuse an unusable top state (current or retired): the platform will open a new one.
         self.client
             .verify_restored_session_envelope(&ratchet)
@@ -1865,7 +1847,7 @@ mod tests {
     // also takes a `contact_id` argument. Until 2026-08-26 the argument simply won: a blob
     // loaded under the wrong name was imported without complaint and failed later, as a
     // permanent AEAD error on a session that looked healthy. Each test below names the
-    // mutation of `SerializableSession::verify_identity` that must redden it.
+    // mutation of `verify_record_identity` that must redden it.
 
     /// Mutation: drop the `contact_id` comparison — this reddens.
     #[test]

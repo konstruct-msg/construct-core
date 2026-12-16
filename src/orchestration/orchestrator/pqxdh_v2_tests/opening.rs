@@ -593,9 +593,10 @@ fn diagnostics_report_only_the_active_session() {
         .get_session("carol")
         .unwrap()
         .messaging_session()
-        .to_serializable();
-    legacy.suite_id = SuiteID::CLASSIC.as_u16();
-    let legacy = DoubleRatchetSession::from_serializable(legacy).unwrap();
+        .to_record()
+        .unwrap();
+    legacy.suite_id = SuiteID::CLASSIC.as_u16() as u8;
+    let legacy = DoubleRatchetSession::from_record(legacy).unwrap();
     alice.lifecycle.client.import_session("carol", legacy);
 
     open(&mut alice, &mut bob, false);
@@ -629,19 +630,18 @@ fn diagnostics_report_only_the_active_session() {
 
 /// A session whose v1 deferred contribution did land, as its record reads after the upgrade.
 fn deferred_v1(me: &mut Orchestrator, peer: &mut Orchestrator, contact_id: &str) {
-    use crate::crypto::messaging::double_ratchet::{DoubleRatchetSession, SerializableSession};
+    use crate::crypto::messaging::double_ratchet::DoubleRatchetSession;
     classical(me, peer, contact_id);
-    let record = me
+    let mut record = me
         .lifecycle
         .client
         .get_session(contact_id)
         .unwrap()
         .messaging_session()
-        .to_serializable();
-    let mut json = serde_json::to_value(&record).unwrap();
-    json["pq_handshake"] = serde_json::json!(PqHandshake::DeferredV1.as_u8());
-    let record: SerializableSession = serde_json::from_value(json).unwrap();
-    let session = DoubleRatchetSession::from_serializable(record).unwrap();
+        .to_record()
+        .unwrap();
+    record.pq_handshake = Some(PqHandshake::DeferredV1.as_u8());
+    let session = DoubleRatchetSession::from_record(record).unwrap();
     me.lifecycle.client.remove_session(contact_id);
     me.lifecycle.client.import_session(contact_id, session);
     assert_eq!(
