@@ -8,6 +8,7 @@ use crate::crypto::CryptoProvider;
 use crate::crypto::SuiteID;
 use crate::crypto::handshake::signing;
 use crate::utils::error::{ConstructError, Result};
+use crate::utils::time;
 use ed25519_dalek::SigningKey;
 use rand::RngCore;
 use std::collections::HashMap;
@@ -338,14 +339,14 @@ impl<P: CryptoProvider> KeyManager<P> {
         let prekey_store = PrekeyStore {
             key_pair,
             signature,
-            created_at: crate::utils::time::current_timestamp(),
+            created_at: time::now() as i64,
             key_id,
             retired_at: None,
         };
 
         // Сохраняем старый prekey в историю
         if let Some(mut old_prekey) = self.current_signed_prekey.take() {
-            old_prekey.retired_at = Some(crate::utils::time::current_timestamp());
+            old_prekey.retired_at = Some(time::now() as i64);
             self.old_prekeys.insert(old_prekey.key_id, old_prekey);
         }
 
@@ -376,7 +377,7 @@ impl<P: CryptoProvider> KeyManager<P> {
 
     /// Очистка старых prekeys
     fn cleanup_old_prekeys(&mut self, max_age_seconds: i64) {
-        let now = crate::utils::time::current_timestamp();
+        let now = time::now() as i64;
         self.old_prekeys.retain(|_, prekey| {
             now - prekey.retired_at.unwrap_or(prekey.created_at) < max_age_seconds
         });
@@ -653,7 +654,7 @@ impl<P: CryptoProvider> KeyManager<P> {
         count: u32,
     ) -> Result<Vec<crate::crypto::kyber_prekeys::KyberPrekeyUpload>> {
         self.require_hybrid_key()?;
-        let now = Self::now();
+        let now = time::now();
         let keys = self
             .kyber_prekeys
             .generate_otpks(count, now)
@@ -683,14 +684,14 @@ impl<P: CryptoProvider> KeyManager<P> {
         self.require_hybrid_key()?;
         let prekey = self
             .kyber_prekeys
-            .begin_spk_rotation(Self::now())
+            .begin_spk_rotation(time::now())
             .map_err(Self::crypto_err)?;
         self.kyber_prekey_upload(&prekey)
     }
 
     /// The server confirmed the pending Kyber SPK. `false` if nothing was pending.
     pub fn commit_kyber_spk_rotation(&mut self) -> bool {
-        self.kyber_prekeys.commit_spk_rotation(Self::now())
+        self.kyber_prekeys.commit_spk_rotation(time::now())
     }
 
     pub fn rollback_kyber_spk_rotation(&mut self) {
@@ -778,7 +779,7 @@ impl<P: CryptoProvider> KeyManager<P> {
     /// Replace the Kyber prekeys from a snapshot (`KyberPrivateKeys` CFE).
     pub fn import_kyber_prekeys(&mut self, record: &CfeKyberPrekeysV1) {
         self.kyber_prekeys =
-            crate::crypto::kyber_prekeys::KyberPrekeyStore::from_cfe(record, Self::now());
+            crate::crypto::kyber_prekeys::KyberPrekeyStore::from_cfe(record, time::now());
     }
 
     /// Checked before a key is generated, so a refusal leaves no unsigned key in the store.
@@ -791,10 +792,6 @@ impl<P: CryptoProvider> KeyManager<P> {
             ));
         }
         Ok(())
-    }
-
-    fn now() -> u64 {
-        crate::utils::time::now()
     }
 
     fn crypto_err(message: String) -> ConstructError {
@@ -832,7 +829,7 @@ impl<P: CryptoProvider> KeyManager<P> {
         retired_at: Option<i64>,
     ) -> Result<()> {
         let max_age = SPK_RETENTION_AFTER_ROTATION_SECS as i64;
-        let now = crate::utils::time::current_timestamp();
+        let now = time::now() as i64;
         let retired_at = retired_at.unwrap_or(now);
         if now - retired_at >= max_age {
             return Ok(());
@@ -1098,7 +1095,7 @@ mod tests {
 
         #[test]
         fn a_restored_old_spk_is_judged_by_its_retirement() {
-            let now = crate::utils::time::current_timestamp();
+            let now = crate::utils::time::now() as i64;
             let day = 24 * 3600;
             let mut km = Km::new();
             km.initialize().unwrap();
@@ -1249,7 +1246,7 @@ mod tests {
         #[test]
         fn a_retired_signed_prekey_is_dropped_when_its_window_ends() {
             let day = 24 * 3600;
-            let now = crate::utils::time::current_timestamp();
+            let now = time::now() as i64;
             let mut km = initialized();
             let spk = km.current_signed_prekey().unwrap();
             let (secret, sig) = (spk.key_pair.0.as_ref().to_vec(), spk.signature.clone());

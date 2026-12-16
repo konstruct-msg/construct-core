@@ -86,7 +86,7 @@ impl Pair {
         let server = SigningKey::from_bytes(&[7; 32]);
         self.bob
             .set_trusted_server_keys(vec![server.verifying_key().to_bytes().to_vec()]);
-        let now = construct_core::utils::time::current_timestamp();
+        let now = construct_core::utils::time::now() as i64;
         let signed = build_cert_sign_payload(
             "fixture",
             "bench.invalid",

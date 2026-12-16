@@ -1,15 +1,10 @@
-/// Monotonic-safe clock abstraction for the orchestration layer.
-///
-/// All TTL checks (init-lock timeouts, previous-state expiry, ACK expiry) go through this trait
-/// instead of calling `SystemTime::now()` directly.  This protects against:
-///
-/// - **NTP jump backwards** — an init lock or a previous state outlives its window.
-/// - **NTP jump forwards** — previous states and ACKs instantly expire.
-/// - **Testability** — `MockClock` lets unit tests control time without sleep.
-///
-/// Platform code uses `SystemClock`.  Integration tests inject `MockClock`.
+//! The clock the orchestration layer asks, injected so that a test can move time.
+//!
+//! Every expiry it decides (previous states, held messages, ACKs) goes through this trait. It is
+//! the wall clock, because the moments are persisted and outlive the process; a jump of the system
+//! time moves the expiries with it.
+
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub trait Clock: Send + Sync {
     /// Milliseconds since Unix epoch (wall clock — suitable for persisted
@@ -22,20 +17,13 @@ pub trait Clock: Send + Sync {
     }
 }
 
-// ── Production implementation ─────────────────────────────────────────────────
-
 pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now_ms(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64
+        crate::utils::time::now_ms()
     }
 }
-
-// ── Test helpers ──────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 pub struct MockClock(std::sync::atomic::AtomicU64);

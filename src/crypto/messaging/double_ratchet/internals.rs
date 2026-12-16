@@ -80,7 +80,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     pub(super) fn evict_skipped_keys_older_than(&mut self, max_age_seconds: i64) {
         use tracing::debug;
 
-        let now = crate::utils::time::now();
+        let now = time::now();
         let initial_count = self.skipped_message_keys.len();
 
         // Collect keys to remove (avoids borrow conflict between two HashMaps)
@@ -407,7 +407,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         self.dh_ratchet_private = Some(new_dh_private);
         self.dh_ratchet_public = new_dh_public;
         self.remote_dh_public = Some(new_remote_dh.clone());
-        self.last_ratchet_at = unix_now();
+        self.last_ratchet_at = time::now();
 
         // Post-condition invariant: a DH ratchet step resets both chains to zero (the old
         // sending length was captured into previous_sending_length above). If this ever fails,
@@ -481,7 +481,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     }
 
     pub(super) fn pq_epoch_is_old(&self) -> bool {
-        unix_now().saturating_sub(self.pq_epoch_since) >= limits::PQ_RATCHET_MAX_AGE_SECONDS
+        time::now().saturating_sub(self.pq_epoch_since) >= limits::PQ_RATCHET_MAX_AGE_SECONDS
     }
 
     /// Abandon an exchange nobody answered — bandwidth hygiene only. Safe because nothing was
@@ -490,7 +490,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     fn abandon_unanswered_pq_exchange(&mut self) {
         let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS as u64;
         if self.pq_pending_since != 0
-            && unix_now().saturating_sub(self.pq_pending_since) > max_age
+            && time::now().saturating_sub(self.pq_pending_since) > max_age
             && let Some(mut ex) = self.pending_pq_exchange.take()
         {
             ex.zeroize();
@@ -513,7 +513,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                 secret: keypair.secret_key.into_vec(),
             },
         });
-        self.pq_pending_since = unix_now();
+        self.pq_pending_since = time::now();
         self.pq_turns_since_mix = 0;
         Ok(())
     }
@@ -553,7 +553,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             let p = self.pending_pq_ciphertext.take().expect("checked above");
             self.current_pq_epoch = self.current_pq_epoch.max(p.epoch);
             self.insert_pq_epoch_chains(p.chains.clone());
-            self.pq_epoch_since = unix_now();
+            self.pq_epoch_since = time::now();
         }
 
         // 2. Field ingestion.
@@ -647,7 +647,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                         self.current_pq_epoch = *epoch;
                         self.insert_pq_epoch_chains(chains);
                         self.pq_pending_since = 0;
-                        self.pq_epoch_since = unix_now();
+                        self.pq_epoch_since = time::now();
                     }
                     Err(e) => {
                         tracing::warn!(
@@ -829,7 +829,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             }
         };
         self.make_room_for_pq_skipped(kept.len());
-        let now = crate::utils::time::now();
+        let now = time::now();
         for (i, key) in kept {
             self.pq_skipped_keys
                 .insert((epoch, i), SecretBytes::new(key));

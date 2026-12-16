@@ -105,11 +105,11 @@ impl<P: CryptoProvider> SecureMessaging<P> for DoubleRatchetSession<P> {
             pending_pq_exchange: None,
             pending_pq_ciphertext: None,
             pq_pending_since: 0,
-            pq_epoch_since: unix_now(),
+            pq_epoch_since: time::now(),
             session_id: shared_session_id,
             contact_id,
             local_user_id,
-            last_ratchet_at: unix_now(),
+            last_ratchet_at: time::now(),
             peer_ad_version: AD_VERSION_LEGACY,
             pq_authentication: PqAuthentication::Classic,
             pq_applied: Some(false),
@@ -223,11 +223,11 @@ impl<P: CryptoProvider> SecureMessaging<P> for DoubleRatchetSession<P> {
             pending_pq_exchange: None,
             pending_pq_ciphertext: None,
             pq_pending_since: 0,
-            pq_epoch_since: unix_now(),
+            pq_epoch_since: time::now(),
             session_id: shared_session_id,
             contact_id: contact_id.clone(),
             local_user_id,
-            last_ratchet_at: unix_now(),
+            last_ratchet_at: time::now(),
             peer_ad_version: AD_VERSION_LEGACY,
             pq_authentication: PqAuthentication::Classic,
             pq_applied: Some(false),
@@ -647,7 +647,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                             self.restore_snapshot(snapshot.clone());
                             format!("KDF_CK failed: {}", e)
                         })?;
-                    let timestamp = crate::utils::time::now();
+                    let timestamp = time::now();
                     self.skipped_message_keys.insert(
                         (old_chain_key_bytes.clone(), self.receiving_chain_length),
                         msg_key,
@@ -720,7 +720,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                 // Store skipped key keyed by (remote_dh_chain, msg_number)
                 // so keys from different DH chains never collide.
                 if self.receiving_chain_length >= keep_from {
-                    let timestamp = crate::utils::time::now();
+                    let timestamp = time::now();
                     let chain_key = encrypted.dh_public_key.to_vec();
                     self.skipped_message_keys
                         .insert((chain_key.clone(), self.receiving_chain_length), msg_key);

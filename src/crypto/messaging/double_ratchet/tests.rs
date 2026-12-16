@@ -9,6 +9,7 @@ use crate::crypto::messaging::SecureMessaging;
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::limits;
+use crate::utils::time;
 
 // ── Shared test helper ────────────────────────────────────────────────────
 //
@@ -2252,7 +2253,7 @@ fn test_pq_ratchet_stale_ct_for_abandoned_keypair_ignored() {
     // Alice's exchange times out and is abandoned; the next cadence firing
     // re-proposes the same epoch id with a fresh keypair.
     let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS as u64;
-    alice.pq_pending_since = super::unix_now().saturating_sub(max_age + 3600);
+    alice.pq_pending_since = time::now().saturating_sub(max_age + 3600);
     alice.pq_turns_since_mix = interval - 1;
     let old_public = alice
         .pending_pq_exchange
@@ -2926,7 +2927,7 @@ fn test_pqr1_a_one_way_conversation_rekeys_once_the_epoch_is_old() {
     }
 
     let max_age = limits::PQ_RATCHET_MAX_AGE_SECONDS;
-    alice.pq_epoch_since = super::unix_now().saturating_sub(max_age + 1);
+    alice.pq_epoch_since = time::now().saturating_sub(max_age + 1);
     let m = alice.encrypt(b"old epoch").unwrap();
     assert!(
         matches!(
@@ -2977,7 +2978,7 @@ fn test_pqr1_a_responder_only_conversation_rekeys_through_the_initiators_receipt
         "bbbbbbbb-0000-4000-8000-0000000001b8",
     );
     let max_age = limits::PQ_RATCHET_MAX_AGE_SECONDS;
-    alice.pq_epoch_since = super::unix_now().saturating_sub(max_age + 1);
+    alice.pq_epoch_since = time::now().saturating_sub(max_age + 1);
 
     // Bob writes; Alice only acknowledges. Three rounds: proposal, ciphertext, promotion.
     for round in 0..3 {
@@ -3447,7 +3448,7 @@ fn test_pq_skipped_key_past_the_age_bound_is_dropped() {
     assert_eq!(bob.pq_skipped_keys.len(), 2);
 
     let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS;
-    let now = crate::utils::time::now();
+    let now = time::now();
     let mut slots: Vec<_> = bob.pq_skipped_keys.keys().copied().collect();
     slots.sort();
     bob.pq_skipped_key_timestamps
@@ -3481,10 +3482,8 @@ fn test_decrypt_ages_out_skipped_keys_on_the_hundredth_position() {
     assert_eq!(bob.skipped_message_keys.len(), 1);
     let slot = bob.skipped_message_keys.keys().next().unwrap().clone();
     let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS;
-    bob.skipped_key_timestamps.insert(
-        slot.clone(),
-        crate::utils::time::now() - max_age as u64 - 10,
-    );
+    bob.skipped_key_timestamps
+        .insert(slot.clone(), time::now() - max_age as u64 - 10);
 
     while !bob.receiving_chain_length.is_multiple_of(100) {
         let m = alice.encrypt(b"filler").unwrap();
@@ -3623,7 +3622,7 @@ fn test_each_broken_pq_invariant_is_refused_on_load() {
                     epoch: pq.current_epoch,
                     index: i,
                     key: vec![1; 32],
-                    at: crate::utils::time::now(),
+                    at: time::now(),
                 })
                 .collect();
         }),

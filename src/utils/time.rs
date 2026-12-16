@@ -1,23 +1,23 @@
-// Время и таймеры
+//! The wall clock: the one place in the crate that reads it.
+//!
+//! The orchestration layer asks an injected `orchestration::clock::Clock` instead, so that tests
+//! can move time; its production implementation reads this one.
 
-/// Получить текущее время в секундах с UNIX epoch (u64)
-///
-/// ✅ SECURITY: Safe fallback to 0 if system clock is before epoch
-/// Ref: SECURITY_AUDIT.md #11 - SystemTime::unwrap() panic
-pub fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Time since the Unix epoch; zero when the system clock stands before it.
+fn since_epoch() -> Duration {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
 }
 
-/// Получить текущий timestamp в секундах с UNIX epoch (i64)
-///
-/// ✅ SECURITY: Safe fallback to 0 if system clock is before epoch
-/// Ref: SECURITY_AUDIT.md #11 - SystemTime::unwrap() panic
-pub fn current_timestamp() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+/// Seconds since the Unix epoch.
+pub fn now() -> u64 {
+    since_epoch().as_secs()
+}
+
+/// Milliseconds since the Unix epoch.
+pub fn now_ms() -> u64 {
+    since_epoch().as_millis() as u64
 }
