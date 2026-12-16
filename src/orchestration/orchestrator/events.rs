@@ -1,9 +1,8 @@
 //! Dispatch incoming events and translate routing decisions into ordered platform actions.
 
 use super::{
-    DECRYPT_FAILED, DecryptedKind, OpenRefusal, Orchestrator, PQ_UPGRADE_BATCH,
-    PQ_UPGRADE_BATCH_INTERVAL_MS, PQ_UPGRADE_SWEEP_DELAY_MS, SessionBundle, decrypted_kind,
-    take_frame_body,
+    DECRYPT_FAILED, OpenRefusal, Orchestrator, PQ_UPGRADE_BATCH, PQ_UPGRADE_BATCH_INTERVAL_MS,
+    PQ_UPGRADE_SWEEP_DELAY_MS, SessionBundle,
 };
 use crate::orchestration::actions::{Action, IncomingEvent, SecureStoreSlot};
 use crate::orchestration::decryption_error::{DecryptionError, DecryptionErrorHint};
@@ -43,14 +42,12 @@ impl Orchestrator {
                 message_id,
                 from,
                 data,
-                content_type,
                 sender_certificate,
                 envelope_session,
             } => self.handle_message_received(
                 message_id,
                 from,
                 data,
-                content_type,
                 sender_certificate.map(|c| *c),
                 envelope_session,
             ),
@@ -310,25 +307,11 @@ impl Orchestrator {
             .map_err(|e| e.to_string())
     }
 
-    /// The verdict, then the reason for the log. The verdict is what the platform acts on.
-    fn malformed(message_id: &str, from: &str, reason: String) -> Vec<Action> {
-        vec![
-            Action::MalformedDropped {
-                message_id: message_id.to_string(),
-            },
-            Action::NotifyError {
-                code: "MALFORMED_WIRE_PAYLOAD".to_string(),
-                message: format!("{reason} (message {message_id} from {from})"),
-            },
-        ]
-    }
-
     fn handle_message_received(
         &mut self,
         message_id: String,
         from: String,
         data: Vec<u8>,
-        content_type: u8,
         sender_certificate: Option<crate::crypto::sealed_sender::SenderCertificate>,
         envelope_session: Option<String>,
     ) -> Vec<Action> {
@@ -336,7 +319,7 @@ impl Orchestrator {
         // decapsulates it itself, when this message opens a session.
         let msg_num = match Self::routing_message_number(&data) {
             Ok(n) => n,
-            Err(e) => return Self::malformed(&message_id, &from, e),
+            Err(e) => return malformed(&message_id, &from, e),
         };
 
         // All content types — including CALL_SIGNAL (12) — go through the full
@@ -348,7 +331,6 @@ impl Orchestrator {
             wire_payload: data,
             message_id,
             msg_number: msg_num,
-            content_type,
         };
 
         let mut actions = Vec::new();
@@ -757,10 +739,9 @@ impl Orchestrator {
     ) -> Vec<Action> {
         let msg_num = match Self::routing_message_number(&data) {
             Ok(n) => n,
-            Err(e) => return Self::malformed(&message_id, &contact_id, e),
+            Err(e) => return malformed(&message_id, &contact_id, e),
         };
         // Route the heartbeat through the normal decrypt path.
-        // A content_type we treat as "heartbeat" — content type 13.
         let msg = crate::orchestration::message_router::IncomingMessage {
             sender_certificate: None,
             // A heartbeat's envelope is not carried here: an unreadable one is not answered.
@@ -769,7 +750,6 @@ impl Orchestrator {
             contact_id: contact_id.clone(),
             wire_payload: data,
             msg_number: msg_num,
-            content_type: 13, // HEARTBEAT content type
         };
         let decision = self.router.route_message(&mut self.lifecycle, &msg);
         match decision {
@@ -825,10 +805,9 @@ impl Orchestrator {
                 actions,
                 contact_id: cid,
                 message_id: mid,
-                content_type,
             } => {
                 let mut all = actions;
-                all.extend(decrypted_actions(cid, mid, plaintext, content_type));
+                all.extend(decrypted_actions(cid, mid, plaintext));
                 all
             }
             RoutingDecision::NeedSessionInit {
@@ -939,6 +918,19 @@ fn preview(plaintext: &[u8]) -> String {
     chars
 }
 
+/// The verdict, then the reason for the log. The verdict is what the platform acts on.
+fn malformed(message_id: &str, from: &str, reason: String) -> Vec<Action> {
+    vec![
+        Action::MalformedDropped {
+            message_id: message_id.to_string(),
+        },
+        Action::NotifyError {
+            code: "MALFORMED_WIRE_PAYLOAD".to_string(),
+            message: format!("{reason} (message {message_id} from {from})"),
+        },
+    ]
+}
+
 fn decrypt_failed(reason: String) -> Action {
     Action::NotifyError {
         code: DECRYPT_FAILED.to_string(),
@@ -946,57 +938,51 @@ fn decrypt_failed(reason: String) -> Action {
     }
 }
 
-/// What a decrypted message becomes.
+/// What a decrypted message becomes. Its type is read from the frame alone: a sealed envelope says
+/// GENERIC, and what an unsealed one says is the server's to write.
 ///
-/// A call signal is recognised by its type in the KNST frame as well as by the envelope's: a
-/// sealed envelope says GENERIC, and the real type is only in byte 5 of the decrypted frame.
-/// Until 0.29 only the envelope's was read, so every sealed call signal — and iOS seals them all —
-/// left here as `MessageDecrypted`, and each client looked inside the frame itself (iOS
-/// `handleFramedSideChannel`, Android `onDecrypted`; without that branch Android lost every call
-/// from iOS). The body handed over is the frame's, not the frame. TODO 94.
+/// Every sender frames what it encrypts, so a plaintext that is no frame is damaged, or of a frame
+/// version this build does not read. It is dropped by name, like a payload that does not parse:
+/// shown as text it would be noise, and held it would never complete.
 ///
-/// Content types 13 and 14 are silent control payloads — no notification. Decrypting them does
-/// advance the Double Ratchet chain (receiving_chain_length, possibly last_ratchet_at on a DH
-/// step): heartbeats must exercise the real path so session health is accurate, and
-/// last_ratchet_at is local-only, never sent to the server.
+/// Decrypting a silent control frame does advance the Double Ratchet chain
+/// (receiving_chain_length, possibly last_ratchet_at on a DH step): heartbeats must exercise the
+/// real path so session health is accurate, and last_ratchet_at is local-only, never sent to the
+/// server.
 pub(super) fn decrypted_actions(
     contact_id: String,
     message_id: String,
     mut plaintext: Vec<u8>,
-    content_type: u8,
 ) -> Vec<Action> {
-    match decrypted_kind(&plaintext, content_type) {
-        DecryptedKind::FramedCallSignal => vec![Action::CallSignalDecrypted {
-            contact_id,
-            message_id,
-            proto_bytes: take_frame_body(&mut plaintext),
-        }],
-        DecryptedKind::ControlFrame(content_type) => vec![Action::ControlFrameDecrypted {
-            contact_id,
-            message_id,
-            content_type,
-            body: take_frame_body(&mut plaintext),
-        }],
-        // An identified envelope whose body is the signal itself, unframed.
-        DecryptedKind::UnframedCallSignal => vec![Action::CallSignalDecrypted {
-            contact_id,
-            message_id,
-            proto_bytes: plaintext,
-        }],
-        DecryptedKind::Message { announced } => {
-            let mut actions = Vec::new();
-            if announced {
-                actions.push(Action::NotifyNewMessage {
-                    chat_id: contact_id.clone(),
-                    preview: preview(&plaintext),
-                });
-            }
-            actions.push(Action::MessageDecrypted {
+    use zeroize::Zeroize;
+    let actions = match crate::knst::Frame::parse(&plaintext) {
+        Err(refusal) => malformed(&message_id, &contact_id, refusal.to_string()),
+        Ok(frame) if !frame.is_silent_control() => vec![
+            Action::NotifyNewMessage {
+                chat_id: contact_id.clone(),
+                preview: preview(frame.body),
+            },
+            Action::MessageDecrypted {
                 contact_id,
                 message_id,
-                plaintext,
-            });
-            actions
+                part: frame.into(),
+            },
+        ],
+        Ok(frame) if frame.content_type == crate::knst::CONTENT_TYPE_CALL_SIGNAL => {
+            vec![Action::CallSignalDecrypted {
+                contact_id,
+                message_id,
+                proto_bytes: frame.body.to_vec(),
+            }]
         }
-    }
+        Ok(frame) => vec![Action::ControlFrameDecrypted {
+            contact_id,
+            message_id,
+            content_type: frame.content_type,
+            body: frame.body.to_vec(),
+        }],
+    };
+    // Only the body leaves, copied out; the frame it came from is zeroed, not merely freed.
+    plaintext.zeroize();
+    actions
 }

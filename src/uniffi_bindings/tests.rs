@@ -793,7 +793,6 @@ fn queued_first_message(id: &str, from: &str) -> CfeIncomingEvent {
             None,
         )
         .unwrap(),
-        content_type: 0,
         sender_certificate: None,
         envelope_session: None,
     }

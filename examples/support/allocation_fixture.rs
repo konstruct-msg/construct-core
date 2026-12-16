@@ -75,7 +75,7 @@ impl Pair {
             .unwrap();
         let first = self
             .alice
-            .encrypt_bytes_for(&self.bob_id, b"opening")
+            .encrypt_bytes_for(&self.bob_id, &framed(b"opening"))
             .unwrap();
         let identity = self
             .alice
@@ -117,7 +117,6 @@ impl Pair {
             message_id: id.clone(),
             from: self.alice_id.clone(),
             data: first,
-            content_type: 0,
             sender_certificate: Some(Box::new(certificate)),
             envelope_session: None,
         });
@@ -197,9 +196,8 @@ impl Pair {
             from: self.alice_id.clone(),
             data: self
                 .alice
-                .encrypt_bytes_for(&self.bob_id, plaintext)
+                .encrypt_bytes_for(&self.bob_id, &framed(plaintext))
                 .unwrap(),
-            content_type: 0,
             sender_certificate: None,
             envelope_session: None,
         }
@@ -270,6 +268,11 @@ impl ReaderSnapshot {
     }
 }
 
+/// `text` as a sender writes it: one KNST frame.
+fn framed(text: &[u8]) -> Vec<u8> {
+    construct_core::knst::frame_whole(text, 1, &[0x5a; 16]).unwrap()
+}
+
 pub fn validate_actions(actions: &[Action], plaintext: &[u8], id: &str) {
     assert_eq!(
         actions
@@ -279,7 +282,7 @@ pub fn validate_actions(actions: &[Action], plaintext: &[u8], id: &str) {
         1,
         "unexpected receive actions: {actions:?}"
     );
-    assert!(actions.iter().any(|a| matches!(a, Action::MessageDecrypted { message_id, plaintext: p, .. } if message_id == id && p == plaintext)));
+    assert!(actions.iter().any(|a| matches!(a, Action::MessageDecrypted { message_id, part, .. } if message_id == id && part.body == plaintext)));
     assert!(actions.iter().any(|a| matches!(a, Action::SaveToSecureStore { slot: SecureStoreSlot::Session { .. }, data } if !data.is_empty())));
     assert!(!actions.iter().any(|a| matches!(
         a,

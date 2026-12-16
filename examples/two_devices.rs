@@ -38,6 +38,7 @@ use construct_core::crypto::client_api::ClassicClient;
 use construct_core::crypto::handshake::x3dh::X3DHPublicKeyBundle;
 use construct_core::crypto::sealed_sender::{SenderCertificate, build_cert_sign_payload};
 use construct_core::crypto::suites::classic::ClassicSuiteProvider;
+use construct_core::knst;
 use construct_core::orchestration::orchestrator::{KyberBundleKeys, Orchestrator, SessionBundle};
 use construct_core::orchestration::{Action, IncomingEvent, SecureStoreSlot};
 use ed25519_dalek::{Signer, SigningKey};
@@ -256,7 +257,6 @@ struct Delivery {
     to: String,
     from: String,
     message_id: String,
-    content_type: u8,
     payload: Vec<u8>,
     certificate: SenderCertificate,
 }
@@ -484,7 +484,6 @@ impl Server {
             message_id: d.message_id,
             from: d.from,
             data: d.payload,
-            content_type: d.content_type,
             sender_certificate: Some(Box::new(d.certificate)),
             envelope_session: None,
         });
@@ -535,7 +534,6 @@ fn execute(device: &mut Device, server: &mut Server, actions: Vec<Action>) {
                     to,
                     from: device.id.clone(),
                     message_id,
-                    content_type,
                     payload,
                     certificate,
                 });
@@ -623,13 +621,13 @@ fn execute(device: &mut Device, server: &mut Server, actions: Vec<Action>) {
             Action::MessageDecrypted {
                 contact_id,
                 message_id,
-                plaintext,
+                part,
             } => {
                 println!(
                     "    {} ✉ от {} [{message_id}]: {:?}",
                     device.label,
                     short(&contact_id),
-                    String::from_utf8_lossy(&plaintext)
+                    String::from_utf8_lossy(&part.body)
                 );
             }
             Action::NotifyNewMessage { chat_id, preview } => {
@@ -744,7 +742,9 @@ fn send(device: &mut Device, server: &mut Server, to: &str, message_id: &str, te
     let actions = device.core.handle_event(IncomingEvent::OutgoingMessage {
         contact_id: to.to_string(),
         message_id: message_id.to_string(),
-        plaintext: text.as_bytes().to_vec(),
+        // Любой открытый текст перед шифрованием кладётся в кадр KNST: получатель читает тип и id
+        // из него, а не из конверта. Всё, что не кадр, он отбрасывает.
+        plaintext: knst::frame_whole(text.as_bytes(), 1, &[0x5a; 16]).unwrap(),
         content_type: 0,
     });
     execute(device, server, actions);

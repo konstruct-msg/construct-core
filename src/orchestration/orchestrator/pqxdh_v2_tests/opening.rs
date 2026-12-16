@@ -30,7 +30,7 @@ fn without_answer(wire: &[u8]) -> Vec<u8> {
 fn the_responder_knows_the_initiator_once_it_reads_the_answer() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
-    let msg0 = alice.encrypt_bytes_for("bob", b"first").unwrap();
+    let msg0 = alice.encrypt_text_for("bob", b"first").unwrap();
     let first = crate::wire_payload::unpack(&msg0).unwrap();
     assert_eq!(
         first.kem_identity,
@@ -51,21 +51,21 @@ fn the_responder_knows_the_initiator_once_it_reads_the_answer() {
         "not proven by the first flight"
     );
 
-    let reply = bob.encrypt_bytes_for("alice", b"reply").unwrap();
+    let reply = bob.encrypt_text_for("alice", b"reply").unwrap();
     let answer = crate::wire_payload::unpack(&reply).unwrap();
     assert_eq!(
         answer.identity_proof_ciphertext.map(|c| c.len()),
         Some(1568)
     );
-    assert_eq!(alice.decrypt_bytes_for("bob", &reply).unwrap(), b"reply");
+    assert_eq!(alice.decrypt_text_for("bob", &reply).unwrap(), b"reply");
 
-    let proof = alice.encrypt_bytes_for("bob", b"proof").unwrap();
-    assert_eq!(bob.decrypt_bytes_for("alice", &proof).unwrap(), b"proof");
+    let proof = alice.encrypt_text_for("bob", b"proof").unwrap();
+    assert_eq!(bob.decrypt_text_for("alice", &proof).unwrap(), b"proof");
     assert_eq!(
         bob.get_session_health("alice").unwrap().pq_authentication,
         PqAuthentication::ReceivedProven
     );
-    let after = bob.encrypt_bytes_for("alice", b"after").unwrap();
+    let after = bob.encrypt_text_for("alice", b"after").unwrap();
     assert_eq!(
         crate::wire_payload::unpack(&after)
             .unwrap()
@@ -73,7 +73,7 @@ fn the_responder_knows_the_initiator_once_it_reads_the_answer() {
         None,
         "the answer stops once the initiator proved itself"
     );
-    assert_eq!(alice.decrypt_bytes_for("bob", &after).unwrap(), b"after");
+    assert_eq!(alice.decrypt_text_for("bob", &after).unwrap(), b"after");
 }
 
 /// The point of it: a sender holding everything but the KEM identity key — the X25519 key and
@@ -86,14 +86,14 @@ fn an_initiator_without_the_kem_identity_key_cannot_read_the_answer() {
         .import_hybrid_signature_private_key(original.expose().to_vec())
         .unwrap();
     open(&mut alice, &mut bob, false);
-    let msg0 = alice.encrypt_bytes_for("bob", b"first").unwrap();
+    let msg0 = alice.encrypt_text_for("bob", b"first").unwrap();
     respond(&mut bob, &alice, "alice", &msg0).unwrap();
-    let reply = bob.encrypt_bytes_for("alice", b"reply").unwrap();
+    let reply = bob.encrypt_text_for("alice", b"reply").unwrap();
 
     alice
         .import_hybrid_signature_private_key(another_hybrid_key())
         .unwrap();
-    assert!(alice.decrypt_bytes_for("bob", &reply).is_err());
+    assert!(alice.decrypt_text_for("bob", &reply).is_err());
     assert_eq!(
         bob.get_session_health("alice").unwrap().pq_authentication,
         PqAuthentication::Received
@@ -102,7 +102,7 @@ fn an_initiator_without_the_kem_identity_key_cannot_read_the_answer() {
         .import_hybrid_signature_private_key(original.expose().to_vec())
         .unwrap();
     assert_eq!(
-        alice.decrypt_bytes_for("bob", &reply).unwrap(),
+        alice.decrypt_text_for("bob", &reply).unwrap(),
         b"reply",
         "a refusal must not consume the reply"
     );
@@ -114,15 +114,15 @@ fn an_initiator_without_the_kem_identity_key_cannot_read_the_answer() {
 fn a_reply_that_lost_its_answer_does_not_read() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
-    let msg0 = alice.encrypt_bytes_for("bob", b"first").unwrap();
+    let msg0 = alice.encrypt_text_for("bob", b"first").unwrap();
     respond(&mut bob, &alice, "alice", &msg0).unwrap();
-    let reply = bob.encrypt_bytes_for("alice", b"reply").unwrap();
+    let reply = bob.encrypt_text_for("alice", b"reply").unwrap();
 
     let err = alice
-        .decrypt_bytes_for("bob", &without_answer(&reply))
+        .decrypt_text_for("bob", &without_answer(&reply))
         .unwrap_err();
     assert!(err.contains("KEM identity answer missing"), "{err}");
-    assert_eq!(alice.decrypt_bytes_for("bob", &reply).unwrap(), b"reply");
+    assert_eq!(alice.decrypt_text_for("bob", &reply).unwrap(), b"reply");
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn a_kem_identity_key_swapped_in_transit_fails_the_first_message() {
 fn a_changed_kem_identity_key_is_refused_and_the_held_session_kept() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
-    let msg0 = alice.encrypt_bytes_for("bob", b"first").unwrap();
+    let msg0 = alice.encrypt_text_for("bob", b"first").unwrap();
     respond(&mut bob, &alice, "alice", &msg0).unwrap();
     let held = bob.lifecycle.active_session_id("alice");
 
@@ -186,7 +186,7 @@ fn a_changed_kem_identity_key_is_refused_and_the_held_session_kept() {
         .unwrap();
     alice.lifecycle.client.remove_session("bob");
     open(&mut alice, &mut bob, false);
-    let renewal = alice.encrypt_bytes_for("bob", b"renewal").unwrap();
+    let renewal = alice.encrypt_text_for("bob", b"renewal").unwrap();
     let err = respond(&mut bob, &alice, "alice", &renewal).unwrap_err();
     assert!(err.starts_with("KEM_IDENTITY_CHANGED"), "{err}");
     assert_eq!(bob.lifecycle.active_session_id("alice"), held);
@@ -198,7 +198,7 @@ fn a_changed_kem_identity_key_is_refused_and_the_held_session_kept() {
 fn the_proof_survives_a_restart_on_both_sides() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
-    let msg0 = alice.encrypt_bytes_for("bob", b"first").unwrap();
+    let msg0 = alice.encrypt_text_for("bob", b"first").unwrap();
     respond(&mut bob, &alice, "alice", &msg0).unwrap();
 
     let restart = |o: &mut Orchestrator, peer: &str| {
@@ -209,17 +209,17 @@ fn the_proof_survives_a_restart_on_both_sides() {
     restart(&mut alice, "bob");
     restart(&mut bob, "alice");
 
-    let reply = bob.encrypt_bytes_for("alice", b"reply").unwrap();
+    let reply = bob.encrypt_text_for("alice", b"reply").unwrap();
     assert!(
         crate::wire_payload::unpack(&reply)
             .unwrap()
             .identity_proof_ciphertext
             .is_some()
     );
-    assert_eq!(alice.decrypt_bytes_for("bob", &reply).unwrap(), b"reply");
+    assert_eq!(alice.decrypt_text_for("bob", &reply).unwrap(), b"reply");
     restart(&mut alice, "bob");
-    let proof = alice.encrypt_bytes_for("bob", b"proof").unwrap();
-    assert_eq!(bob.decrypt_bytes_for("alice", &proof).unwrap(), b"proof");
+    let proof = alice.encrypt_text_for("bob", b"proof").unwrap();
+    assert_eq!(bob.decrypt_text_for("alice", &proof).unwrap(), b"proof");
     assert_eq!(
         bob.get_session_health("alice").unwrap().pq_authentication,
         PqAuthentication::ReceivedProven
@@ -231,7 +231,7 @@ fn the_proof_survives_a_restart_on_both_sides() {
 fn the_kem_identity_pin_survives_a_restart() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
-    let msg0 = alice.encrypt_bytes_for("bob", b"first").unwrap();
+    let msg0 = alice.encrypt_text_for("bob", b"first").unwrap();
     respond(&mut bob, &alice, "alice", &msg0).unwrap();
     let pinned = *bob.lifecycle.pinned_kem_identity("alice").unwrap();
 
@@ -272,7 +272,7 @@ fn a_session_is_post_quantum_from_the_first_message() {
     open(&mut alice, &mut bob, true);
     let otpks_before = bob.kyber_one_time_prekey_count();
 
-    let msg0 = alice.encrypt_bytes_for("bob", b"first").unwrap();
+    let msg0 = alice.encrypt_text_for("bob", b"first").unwrap();
     let wire = crate::wire_payload::unpack(&msg0).unwrap();
     assert!(wire.pqxdh_v2, "the first flight carries the v2 flag");
     assert_eq!(
@@ -339,9 +339,9 @@ fn a_session_is_post_quantum_from_the_first_message() {
 fn the_first_flight_repeats_the_header_until_the_peer_answers() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
-    let lost = alice.encrypt_bytes_for("bob", b"lost").unwrap();
+    let lost = alice.encrypt_text_for("bob", b"lost").unwrap();
     let wire0 = crate::wire_payload::unpack(&lost).unwrap();
-    let msg1 = alice.encrypt_bytes_for("bob", b"second").unwrap();
+    let msg1 = alice.encrypt_text_for("bob", b"second").unwrap();
     let wire1 = crate::wire_payload::unpack(&msg1).unwrap();
     assert!(wire1.pqxdh_v2 && wire1.kem_ciphertext.is_some());
     assert!(wire0.pqxdh_v2 && wire0.kem_identity.is_some());
@@ -365,30 +365,25 @@ fn the_first_flight_repeats_the_header_until_the_peer_answers() {
     assert_eq!(plaintext, b"second", "opened from the second message");
 
     let err = bob
-        .encrypt_bytes_for("bob-to-alice-unused", b"x")
+        .encrypt_text_for("bob-to-alice-unused", b"x")
         .unwrap_err();
     assert_eq!(err, "No session with contact: bob-to-alice-unused");
-    let reply = bob.encrypt_bytes_for("alice", b"reply").unwrap();
+    let reply = bob.encrypt_text_for("alice", b"reply").unwrap();
     assert!(
         !crate::wire_payload::unpack(&reply).unwrap().pqxdh_v2,
         "the responder sends no header"
     );
     let decrypted = alice.lifecycle.decrypt_wire_payload("bob", &reply).unwrap();
-    assert_eq!(decrypted.plaintext, b"reply");
+    assert_eq!(text_of(&decrypted.plaintext), b"reply");
 
-    let after = alice.encrypt_bytes_for("bob", b"after").unwrap();
+    let after = alice.encrypt_text_for("bob", b"after").unwrap();
     let wire = crate::wire_payload::unpack(&after).unwrap();
     assert!(
         !wire.pqxdh_v2 && wire.kem_ciphertext.is_none(),
         "answered: no header"
     );
-    assert_eq!(
-        bob.lifecycle
-            .decrypt_wire_payload("alice", &after)
-            .unwrap()
-            .plaintext,
-        b"after"
-    );
+    let decrypted = bob.lifecycle.decrypt_wire_payload("alice", &after).unwrap();
+    assert_eq!(text_of(&decrypted.plaintext), b"after");
 }
 
 /// The first message's key depends on the ML-KEM secret: a different ciphertext (a different
@@ -397,7 +392,7 @@ fn the_first_flight_repeats_the_header_until_the_peer_answers() {
 fn the_first_message_cannot_be_opened_without_the_kem_secret() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
-    let mut msg0 = alice.encrypt_bytes_for("bob", b"secret").unwrap();
+    let mut msg0 = alice.encrypt_text_for("bob", b"secret").unwrap();
     // The ciphertext starts right after the 52-byte header.
     msg0[crate::wire_payload::HEADER_SIZE + 10] ^= 0x01;
     assert!(respond(&mut bob, &alice, "alice", &msg0).is_err());
@@ -468,7 +463,7 @@ fn a_changed_hybrid_identity_is_refused_across_a_restart() {
 fn a_burned_one_time_key_cannot_open_a_second_session() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, true);
-    let msg0 = alice.encrypt_bytes_for("bob", b"once").unwrap();
+    let msg0 = alice.encrypt_text_for("bob", b"once").unwrap();
     let key_id = crate::wire_payload::unpack(&msg0).unwrap().kyber_otpk_id;
     assert_eq!(respond(&mut bob, &alice, "alice", &msg0).unwrap(), b"once");
     bob.lifecycle.client.remove_session("alice");
@@ -502,7 +497,7 @@ fn a_first_message_without_the_handshake_is_refused() {
 fn a_kem_ciphertext_without_the_v2_flag_is_refused() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
-    let d = crate::wire_payload::unpack(&alice.encrypt_bytes_for("bob", b"x").unwrap()).unwrap();
+    let d = crate::wire_payload::unpack(&alice.encrypt_text_for("bob", b"x").unwrap()).unwrap();
     assert!(d.kem_ciphertext.is_some());
     let mut wire = crate::wire_payload::pack(
         &d.dh_public_key,
@@ -554,17 +549,17 @@ fn a_sealed_box_shorter_than_its_nonce_is_refused() {
         )
         .unwrap()
     };
-    let first = alice.encrypt_bytes_for("bob", b"first").unwrap();
+    let first = alice.encrypt_text_for("bob", b"first").unwrap();
     let err = respond(&mut bob, &alice, "alice", &shortened(&first)).unwrap_err();
     assert!(err.contains("sealed_box too short"), "{err}");
 
     respond(&mut bob, &alice, "alice", &first).unwrap();
-    let reply = bob.encrypt_bytes_for("alice", b"reply").unwrap();
+    let reply = bob.encrypt_text_for("alice", b"reply").unwrap();
     let err = alice
-        .decrypt_bytes_for("bob", &shortened(&reply))
+        .decrypt_text_for("bob", &shortened(&reply))
         .unwrap_err();
     assert!(err.contains("sealed_box too short"), "{err}");
-    assert_eq!(alice.decrypt_bytes_for("bob", &reply).unwrap(), b"reply");
+    assert_eq!(alice.decrypt_text_for("bob", &reply).unwrap(), b"reply");
 }
 
 /// A session still in its first flights — the initiator before the answer, the responder
@@ -578,7 +573,7 @@ fn a_session_in_its_first_flights_without_their_key_is_refused() {
     use crate::crypto::kyber_prekey_auth::PqAuthentication;
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
-    let msg0 = alice.encrypt_bytes_for("bob", b"first").unwrap();
+    let msg0 = alice.encrypt_text_for("bob", b"first").unwrap();
     respond(&mut bob, &alice, "alice", &msg0).unwrap();
 
     for (o, peer, initiator) in [(&mut alice, "bob", true), (&mut bob, "alice", false)] {
@@ -619,7 +614,7 @@ fn the_header_survives_a_session_restore() {
     let saved = alice.lifecycle.export_session_bytes_for("bob").unwrap();
     alice.lifecycle.client.remove_session("bob");
     alice.lifecycle.import_session_bytes("bob", &saved).unwrap();
-    let msg0 = alice.encrypt_bytes_for("bob", b"after restart").unwrap();
+    let msg0 = alice.encrypt_text_for("bob", b"after restart").unwrap();
     assert!(crate::wire_payload::unpack(&msg0).unwrap().pqxdh_v2);
     let plaintext = respond(&mut bob, &alice, "alice", &msg0).unwrap();
     assert_eq!(plaintext, b"after restart");
@@ -670,7 +665,7 @@ fn diagnostics_report_only_the_active_session() {
 
     open(&mut alice, &mut bob, false);
     let sent_before = alice.get_session_health("bob").unwrap().messages_sent;
-    let wire = alice.encrypt_bytes_for("bob", b"hello").unwrap();
+    let wire = alice.encrypt_text_for("bob", b"hello").unwrap();
     assert_eq!(respond(&mut bob, &alice, "alice", &wire).unwrap(), b"hello");
     assert_eq!(
         alice.get_session_suite_id("carol"),
@@ -845,7 +840,7 @@ fn a_refused_reopen_keeps_the_session_held() {
         zed.get_session_health("bob").unwrap().pq_handshake,
         PqHandshake::None
     );
-    zed.encrypt_bytes_for("bob", b"still here").unwrap();
+    zed.encrypt_text_for("bob", b"still here").unwrap();
 
     // The PQ bundle now passes planning, but X3DH must still reject the SPK signature.
     let (mut x3dh, kyber) = bundle_of(&mut bob, false);
@@ -879,7 +874,7 @@ fn an_accepted_reopen_is_v2_and_the_peer_opens_it() {
     );
     assert!(zed.pq_upgrade_candidates().is_empty());
 
-    let msg0 = zed.encrypt_bytes_for("bob", b"upgraded").unwrap();
+    let msg0 = zed.encrypt_text_for("bob", b"upgraded").unwrap();
     let plaintext = respond(&mut bob, &zed, "zed", &msg0).unwrap();
     assert_eq!(plaintext, b"upgraded");
     assert_eq!(
@@ -1034,7 +1029,7 @@ fn what_waited_behind_the_open_is_read_once_it_is_answered() {
     let (x3dh, kyber) = bundle_of(&mut alice, true);
     bob.reopen_session_with_bundle(&alice_id, x3dh, kyber, false)
         .unwrap();
-    let crossing = bob.encrypt_bytes_for(&alice_id, b"crossing").unwrap();
+    let crossing = bob.encrypt_text_for(&alice_id, b"crossing").unwrap();
     let waited = receive(&mut alice, &bob, &bob_id, &server, "crossing", crossing);
     assert!(
         waited

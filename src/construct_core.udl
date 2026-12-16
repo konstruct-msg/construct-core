@@ -355,8 +355,6 @@ namespace construct_core {
     /// One frame holding the whole payload — a control carrier, never split. Null when
     /// `message_id` is not a UUID.
     bytes? knst_frame_whole(bytes payload, u8 content_type, string message_id);
-    /// The header and payload of a frame; null when `frame` is not one (magic, version, length).
-    KnstFrame? knst_parse(bytes frame);
 
     /// Whether to open a session with a device now.
     ///
@@ -401,9 +399,6 @@ namespace construct_core {
 // Mirrors wire_payload::DecodedWirePayload. `pq_ratchet_field` is the opaque
 // serialized suite-3 field (empty = none); the core translates it to/from the
 // canonical wire encoding so platform SDKs never touch the byte layout.
-/// A parsed KNST frame. `message_id` is the dashed lowercase UUID; `payload` is everything after
-/// the header — for a control frame (`total_chunks == 1`) the body is its first
-/// `plaintext_length` bytes.
 /// See `seal_media`.
 /// The account's intake key at a generation. `key` is 32 bytes.
 dictionary IntakeKeyState {
@@ -1134,15 +1129,6 @@ dictionary SealedMedia {
     bytes sha256;
 };
 
-dictionary KnstFrame {
-    u8 content_type;
-    string message_id;
-    u16 chunk_index;
-    u16 total_chunks;
-    u32 plaintext_length;
-    bytes payload;
-};
-
 dictionary WirePayload {
     bytes dh_public_key;        // 32-byte X25519 ephemeral public key
     u32 message_number;
@@ -1812,13 +1798,28 @@ interface RustAckStore {
 
 // ── Typed event bus ──────────────────────────────────────────────────────────
 
+/// A decrypted message body, or the share of it one frame carries. An index is inside its count,
+/// and `total` distinct parts of one message, in order, are exactly `length` bytes; parts of one
+/// message agree on every field but `index` and `body`.
+dictionary MessagePart {
+    u8 content_type;
+    string e2e_message_id;   // the sender's id of the message, a dashed lowercase UUID
+    u16 index;
+    u16 total;               // 1 for a message sent whole, at most 256
+    u32 length;              // of the whole message
+    bytes body;              // without padding; the whole message when `total` is 1
+};
+
 /// Typed replacement for `IncomingEvent` JSON strings.
 /// Platform creates one of these variants and passes to `handle_event()`.
 [Enum]
 interface CfeIncomingEvent {
+    /// The message's type is read from its frame after decryption, never from the envelope.
     /// `envelope_session`: the session whose envelope the message came in (`open_envelope`),
     /// set instead of `sender_certificate`.
-    MessageReceived(string message_id, string from, bytes data, u8 content_type, SenderCertificate? sender_certificate, string? envelope_session);
+    MessageReceived(string message_id, string from, bytes data, SenderCertificate? sender_certificate, string? envelope_session);
+    /// `plaintext` and `proto_bytes` are whole KNST frames (`knst_encode_chunks`, `knst_frame_whole`):
+    /// a receiver drops anything else.
     OutgoingMessage(string contact_id, string message_id, bytes plaintext, u8 content_type);
     OutgoingCallSignal(string contact_id, string message_id, bytes proto_bytes);
     SessionInitCompleted(string contact_id, bytes session_data);
@@ -1866,7 +1867,10 @@ interface CfeSecureStoreSlot {
 /// Platform receives these from `handle_event()` and executes each one.
 [Enum]
 interface CfeAction {
-    MessageDecrypted(string contact_id, string message_id, bytes plaintext);
+    /// A message, or one part of a split one; `message_id` is the envelope's. The core has read and
+    /// checked the KNST frame, so there is no header to parse; a plaintext that is no frame is
+    /// `MalformedDropped`.
+    MessageDecrypted(string contact_id, string message_id, MessagePart part);
     /// Open a new session with `contact_id` — a device — as INITIATOR over the one held: fetch
     /// that device's bundle and answer with `SessionBundleFetched` (or `SessionBundleUnavailable`).
     /// Do not call `reopen_session` for it: the event's answer carries the save and the drained

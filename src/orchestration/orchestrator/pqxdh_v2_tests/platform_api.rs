@@ -129,7 +129,7 @@ fn an_outgoing_message_is_saved_then_sent_and_reads() {
     let actions = alice.handle_event(IncomingEvent::OutgoingMessage {
         contact_id: "bob".to_string(),
         message_id: "m1".to_string(),
-        plaintext: b"hello".to_vec(),
+        plaintext: crate::knst::frame_whole(b"hello", 1, &[0x5a; 16]).unwrap(),
         content_type: 0,
     });
     assert_eq!(actions.len(), 2, "{actions:?}");
@@ -163,7 +163,7 @@ fn an_outgoing_call_signal_is_saved_then_sent_as_a_call_signal() {
     let actions = alice.handle_event(IncomingEvent::OutgoingCallSignal {
         contact_id: "bob".to_string(),
         message_id: "c1".to_string(),
-        proto_bytes: vec![1, 2, 3],
+        proto_bytes: crate::knst::frame_whole(&[1, 2, 3], 12, &[0x5a; 16]).unwrap(),
     });
     assert_eq!(actions.len(), 2, "{actions:?}");
     assert!(saves_the_record(&actions[..1], "bob"));
@@ -185,7 +185,7 @@ fn an_outgoing_call_signal_is_saved_then_sent_as_a_call_signal() {
 fn after_a_restart_the_platforms_ack_store_decides() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
-    let first = alice.encrypt_bytes_for("bob", b"first").unwrap();
+    let first = alice.encrypt_text_for("bob", b"first").unwrap();
     respond(&mut bob, &alice, "alice", &first).unwrap();
     let blob = bob.export_orchestrator_state_cfe().unwrap();
     bob.import_orchestrator_state_cfe(&blob).unwrap();
@@ -202,8 +202,8 @@ fn after_a_restart_the_platforms_ack_store_decides() {
         })
     };
     for (id, text) in [("m2", &b"second"[..]), ("m3", &b"third"[..])] {
-        let wire = alice.encrypt_bytes_for("bob", text).unwrap();
-        let asked = deliver(&mut bob, "alice", id, wire, 0);
+        let wire = alice.encrypt_text_for("bob", text).unwrap();
+        let asked = deliver(&mut bob, "alice", id, wire);
         assert!(
             matches!(&asked[..], [Action::CheckAckInDb { message_id }] if message_id == id),
             "{asked:?}"

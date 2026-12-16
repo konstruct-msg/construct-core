@@ -4,6 +4,8 @@ use super::super::sealed::SenderCertificate;
 
 use super::OrchestratorCore;
 
+pub use crate::orchestration::MessagePart;
+
 // These are the UDL-exposed counterparts of the Rust-internal
 // `orchestration::IncomingEvent` and `orchestration::Action` enums.
 // They mirror every variant 1:1 so we can convert without heap allocations.
@@ -14,7 +16,6 @@ pub enum CfeIncomingEvent {
         message_id: String,
         from: String,
         data: Vec<u8>,
-        content_type: u8,
         sender_certificate: Option<SenderCertificate>,
         envelope_session: Option<String>,
     },
@@ -81,14 +82,12 @@ impl CfeIncomingEvent {
                 message_id,
                 from,
                 data,
-                content_type,
                 sender_certificate,
                 envelope_session,
             } => MessageReceived {
                 message_id,
                 from,
                 data,
-                content_type,
                 sender_certificate: sender_certificate.map(Box::new),
                 envelope_session,
             },
@@ -186,7 +185,7 @@ pub enum CfeAction {
     MessageDecrypted {
         contact_id: String,
         message_id: String,
-        plaintext: Vec<u8>,
+        part: MessagePart,
     },
     SaveToSecureStore {
         slot: CfeSecureStoreSlot,
@@ -298,11 +297,11 @@ impl CfeAction {
             MessageDecrypted {
                 contact_id,
                 message_id,
-                plaintext,
+                part,
             } => Self::MessageDecrypted {
                 contact_id,
                 message_id,
-                plaintext,
+                part,
             },
             SaveToSecureStore { slot, data } => Self::SaveToSecureStore {
                 slot: slot.into(),
