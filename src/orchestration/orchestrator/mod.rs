@@ -60,8 +60,6 @@ pub struct IncomingFirstMessage {
     /// Sparse PQ-ratchet field (initiator KEM public / responder ciphertext); `None`
     /// for other suites.
     pub pq_ratchet_field: Option<crate::crypto::messaging::double_ratchet::PqRatchetWireField>,
-    /// The wire carried `PQXDH_V2_FLAG` (`DecodedWirePayload::pqxdh_v2`).
-    pub pqxdh_v2: bool,
     /// Our Kyber prekey the initiator encapsulated to (wire `kyber_otpk_id`).
     pub kyber_prekey_id: u32,
     /// ML-KEM-1024 ciphertext (1568 bytes).
@@ -88,7 +86,6 @@ impl IncomingFirstMessage {
             pq_message_epoch: d.pq_message_epoch,
             pq_key_index: d.pq_key_index,
             pq_ratchet_field: d.pq_ratchet_field,
-            pqxdh_v2: d.pqxdh_v2,
             kyber_prekey_id: d.kyber_otpk_id,
             kem_ciphertext: d.kem_ciphertext.unwrap_or_default(),
             kem_identity: d.kem_identity,
@@ -676,13 +673,6 @@ impl Orchestrator {
         }
     }
 
-    /// PQXDH v2 responder: the ML-KEM part of a first message, decapsulated with our own Kyber
-    /// prekey. Returns the Kyber public key and the shared secret for `PqxdhInput`.
-    ///
-    /// `pqxdh_v2` is the wire flag; a first message without it, or without a ciphertext, comes
-    /// from a build this one does not talk to (`PQXDH_REQUIRED`). A prekey this device no longer
-    /// holds — a one-time key already burned, a signed prekey past its 14 days — means the
-    /// session cannot be derived at all (`PQXDH_KEY_UNAVAILABLE`).
     /// Drop the current ratchet locally, leaving its retired envelope pair and other state.
     pub fn remove_session_by_contact(&mut self, contact_id: &str) -> bool {
         self.lifecycle.remove_current(contact_id)

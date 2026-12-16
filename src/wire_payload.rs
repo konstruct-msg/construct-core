@@ -111,8 +111,6 @@ pub struct DecodedWirePayload {
     pub suite_id: u16,
     /// ML-KEM-1024 ciphertext (1568 bytes) on the initiator's first flight; `None` otherwise.
     pub kem_ciphertext: Option<Vec<u8>>,
-    /// The wire `suite_id` carried `PQXDH_V2_FLAG` (stripped from `suite_id` above).
-    pub pqxdh_v2: bool,
     /// The initiator's ML-KEM-1024 identity key (1568 bytes), first flight only.
     pub kem_identity: Option<Vec<u8>>,
     /// The responder's ML-KEM-1024 answer to the initiator's identity key (1568 bytes).
@@ -342,7 +340,6 @@ pub fn unpack(data: &[u8]) -> Result<DecodedWirePayload, WirePayloadError> {
             .try_into()
             .unwrap(),
     );
-    let pqxdh_v2 = wire_suite_id & PQXDH_V2_FLAG != 0;
     let has_kem_identity = wire_suite_id & KEM_IDENTITY_FLAG != 0;
     let has_identity_proof = wire_suite_id & IDENTITY_PROOF_FLAG != 0;
     let ad_version = if wire_suite_id & AD_V4_FLAG != 0 {
@@ -351,10 +348,10 @@ pub fn unpack(data: &[u8]) -> Result<DecodedWirePayload, WirePayloadError> {
         AD_VERSION_LEGACY
     };
     let suite_id = wire_suite_id & !WIRE_FLAGS;
-    if pqxdh_v2 && kem_len == 0 {
-        return Err(WirePayloadError::PqxdhFlagWithoutCiphertext);
+    if (wire_suite_id & PQXDH_V2_FLAG != 0) != (kem_len > 0) {
+        return Err(WirePayloadError::PqxdhFlagMismatch);
     }
-    if has_kem_identity && !pqxdh_v2 {
+    if has_kem_identity && kem_len == 0 {
         return Err(WirePayloadError::KemIdentityWithoutHandshake);
     }
 
@@ -474,7 +471,6 @@ pub fn unpack(data: &[u8]) -> Result<DecodedWirePayload, WirePayloadError> {
         previous_chain_length,
         suite_id,
         kem_ciphertext,
-        pqxdh_v2,
         kem_identity,
         identity_proof_ciphertext,
         sealed_box,
@@ -538,8 +534,8 @@ pub enum WirePayloadError {
     InvalidPqFieldType(u8),
     #[error("Payload too short: {0} bytes")]
     TooShort(usize),
-    #[error("PQXDH v2 flag set without a KEM ciphertext")]
-    PqxdhFlagWithoutCiphertext,
+    #[error("the PQXDH v2 flag and a KEM ciphertext come only together")]
+    PqxdhFlagMismatch,
     #[error("a KEM identity key outside a handshake header")]
     KemIdentityWithoutHandshake,
     #[error("KEM identity key or answer of {0} bytes (expected 1568)")]
@@ -562,8 +558,10 @@ mod tests {
     }
 
     /// PQXDH v2: a KEM ciphertext sets the flag on the wire and nowhere else; `unpack` strips it
-    /// back off. A caller cannot set it without a ciphertext, and the wire cannot carry it
-    /// without one.
+    /// back off. A caller cannot set it without a ciphertext, and the wire cannot carry one
+    /// without the other.
+    ///
+    /// Mutation: check either half of the pair alone in `unpack` — the other one reddens.
     #[test]
     fn the_pqxdh_v2_flag_follows_the_ciphertext() {
         let dh_key = vec![0xAA; 32];
@@ -594,7 +592,6 @@ mod tests {
             "an older core sees suite 0x0104 and refuses"
         );
         let decoded = unpack(&packed).unwrap();
-        assert!(decoded.pqxdh_v2);
         assert_eq!(
             decoded.suite_id, 4,
             "stripped: the AEAD authenticated the PQ-ratchet suite"
@@ -618,14 +615,23 @@ mod tests {
         )
         .unwrap();
         let decoded = unpack(&plain).unwrap();
-        assert!(!decoded.pqxdh_v2, "the caller's bit is not the wire's");
+        assert!(
+            decoded.kem_ciphertext.is_none(),
+            "the caller's bit is not the wire's"
+        );
         assert_eq!(decoded.suite_id, 4);
 
         let mut forged = plain.clone();
         forged[HEADER_SIZE - 2..HEADER_SIZE].copy_from_slice(&(4 | PQXDH_V2_FLAG).to_le_bytes());
         assert!(matches!(
             unpack(&forged),
-            Err(WirePayloadError::PqxdhFlagWithoutCiphertext)
+            Err(WirePayloadError::PqxdhFlagMismatch)
+        ));
+        let mut stripped = packed.clone();
+        stripped[HEADER_SIZE - 2..HEADER_SIZE].copy_from_slice(&4u16.to_le_bytes());
+        assert!(matches!(
+            unpack(&stripped),
+            Err(WirePayloadError::PqxdhFlagMismatch)
         ));
     }
 
@@ -686,7 +692,7 @@ mod tests {
         .unwrap();
         assert_eq!(suite_of(&reply), 4 | IDENTITY_PROOF_FLAG);
         let d = unpack(&reply).unwrap();
-        assert!(!d.pqxdh_v2);
+        assert!(d.kem_ciphertext.is_none());
         assert_eq!(
             d.identity_proof_ciphertext.as_deref(),
             Some(answer.as_slice())

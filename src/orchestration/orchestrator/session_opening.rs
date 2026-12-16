@@ -261,14 +261,20 @@ impl Orchestrator {
         )
     }
 
+    /// PQXDH v2 responder: the ML-KEM part of a first message, decapsulated with our own Kyber
+    /// prekey. Returns the Kyber public key and the shared secret for `PqxdhInput`.
+    ///
+    /// A first message without a ciphertext comes from a build this one does not talk to
+    /// (`PQXDH_REQUIRED`). A prekey this device no longer
+    /// holds — a one-time key already burned, a signed prekey past its 14 days — means the
+    /// session cannot be derived at all (`PQXDH_KEY_UNAVAILABLE`).
     fn responder_kem(
         lifecycle: &SessionLifecycleManager,
         ratchet_suite_id: u16,
-        pqxdh_v2: bool,
         kyber_prekey_id: u32,
         kem_ciphertext: &[u8],
     ) -> Result<(Vec<u8>, crate::crypto::SecretBytes), String> {
-        if !pqxdh_v2 || kem_ciphertext.is_empty() {
+        if kem_ciphertext.is_empty() {
             return Err(
                 "PQXDH_REQUIRED: first message without a PQXDH v2 handshake — the sender's \
                  build predates the cutover"
@@ -397,7 +403,6 @@ impl Orchestrator {
         let (kyber_public, shared) = Self::responder_kem(
             lifecycle,
             encrypted_first_message.suite_id,
-            first_message.pqxdh_v2,
             kyber_prekey_id,
             kem_ciphertext,
         )?;

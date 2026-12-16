@@ -274,7 +274,6 @@ fn a_session_is_post_quantum_from_the_first_message() {
 
     let msg0 = alice.encrypt_text_for("bob", b"first").unwrap();
     let wire = crate::wire_payload::unpack(&msg0).unwrap();
-    assert!(wire.pqxdh_v2, "the first flight carries the v2 flag");
     assert_eq!(
         wire.suite_id,
         crate::crypto::SuiteID::PQ_RATCHET.as_u16(),
@@ -343,8 +342,8 @@ fn the_first_flight_repeats_the_header_until_the_peer_answers() {
     let wire0 = crate::wire_payload::unpack(&lost).unwrap();
     let msg1 = alice.encrypt_text_for("bob", b"second").unwrap();
     let wire1 = crate::wire_payload::unpack(&msg1).unwrap();
-    assert!(wire1.pqxdh_v2 && wire1.kem_ciphertext.is_some());
-    assert!(wire0.pqxdh_v2 && wire0.kem_identity.is_some());
+    assert!(wire1.kem_ciphertext.is_some());
+    assert!(wire0.kem_identity.is_some());
     assert_eq!(
         wire1.kyber_otpk_id, wire0.kyber_otpk_id,
         "same Kyber prekey throughout the first flight"
@@ -370,7 +369,10 @@ fn the_first_flight_repeats_the_header_until_the_peer_answers() {
     assert_eq!(err, "No session with contact: bob-to-alice-unused");
     let reply = bob.encrypt_text_for("alice", b"reply").unwrap();
     assert!(
-        !crate::wire_payload::unpack(&reply).unwrap().pqxdh_v2,
+        crate::wire_payload::unpack(&reply)
+            .unwrap()
+            .kem_ciphertext
+            .is_none(),
         "the responder sends no header"
     );
     let decrypted = alice.lifecycle.decrypt_wire_payload("bob", &reply).unwrap();
@@ -378,10 +380,7 @@ fn the_first_flight_repeats_the_header_until_the_peer_answers() {
 
     let after = alice.encrypt_text_for("bob", b"after").unwrap();
     let wire = crate::wire_payload::unpack(&after).unwrap();
-    assert!(
-        !wire.pqxdh_v2 && wire.kem_ciphertext.is_none(),
-        "answered: no header"
-    );
+    assert!(wire.kem_ciphertext.is_none(), "answered: no header");
     let decrypted = bob.lifecycle.decrypt_wire_payload("alice", &after).unwrap();
     assert_eq!(text_of(&decrypted.plaintext), b"after");
 }
@@ -490,38 +489,6 @@ fn a_first_message_without_the_handshake_is_refused() {
     assert!(err.starts_with("PQXDH_REQUIRED"), "{err}");
 }
 
-/// A KEM ciphertext on the wire without the PQXDH v2 flag is not a v2 handshake either: the
-/// flag is what says the ciphertext is one. The wire refuses a KEM identity key without the
-/// flag, so the message carries none. Mutation: `||` → `&&` in `responder_kem`.
-#[test]
-fn a_kem_ciphertext_without_the_v2_flag_is_refused() {
-    let (mut alice, mut bob) = (device("alice"), device("bob"));
-    open(&mut alice, &mut bob, false);
-    let d = crate::wire_payload::unpack(&alice.encrypt_text_for("bob", b"x").unwrap()).unwrap();
-    assert!(d.kem_ciphertext.is_some());
-    let mut wire = crate::wire_payload::pack(
-        &d.dh_public_key,
-        d.message_number,
-        d.one_time_prekey_id,
-        d.kyber_otpk_id,
-        d.previous_chain_length,
-        d.suite_id,
-        d.kem_ciphertext.as_deref(),
-        None,
-        None,
-        &d.sealed_box,
-        d.pq_message_epoch,
-        d.pq_key_index,
-        d.pq_ratchet_field,
-    )
-    .unwrap();
-    let at = crate::wire_payload::HEADER_SIZE - 2;
-    let suite = u16::from_le_bytes([wire[at], wire[at + 1]]) & !crate::wire_payload::PQXDH_V2_FLAG;
-    wire[at..at + 2].copy_from_slice(&suite.to_le_bytes());
-    let err = respond(&mut bob, &alice, "alice", &wire).unwrap_err();
-    assert!(err.starts_with("PQXDH_REQUIRED"), "{err}");
-}
-
 /// A sealed box shorter than its nonce is refused, on the first message and on a later one,
 /// and nothing reads past it. Mutation: `<` → `==` in either length check (a box of 5 bytes
 /// then slices 12).
@@ -615,7 +582,12 @@ fn the_header_survives_a_session_restore() {
     alice.lifecycle.client.remove_session("bob");
     alice.lifecycle.import_session_bytes("bob", &saved).unwrap();
     let msg0 = alice.encrypt_text_for("bob", b"after restart").unwrap();
-    assert!(crate::wire_payload::unpack(&msg0).unwrap().pqxdh_v2);
+    assert!(
+        crate::wire_payload::unpack(&msg0)
+            .unwrap()
+            .kem_ciphertext
+            .is_some()
+    );
     let plaintext = respond(&mut bob, &alice, "alice", &msg0).unwrap();
     assert_eq!(plaintext, b"after restart");
     assert_eq!(

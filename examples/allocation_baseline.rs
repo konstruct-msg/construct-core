@@ -26,7 +26,7 @@ fn payload(c: &mut Criterion) {
             d.suite_id,
             d.pq_message_epoch,
             d.pq_ratchet_field.is_some(),
-            d.pqxdh_v2
+            d.kem_ciphertext.is_some()
         );
         assert_eq!(
             pair.bob.decrypt_bytes_for(&pair.alice_id, wire).unwrap(),
