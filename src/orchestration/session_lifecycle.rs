@@ -1129,27 +1129,17 @@ impl SessionLifecycleManager {
 
     /// Import a session from CFE binary bytes.
     pub fn import_session_bytes(&mut self, contact_id: &str, data: &[u8]) -> Result<(), String> {
-        use crate::cfe::{CfeError, CfeMessageType, decode_as};
+        use crate::cfe::{CfeMessageType, decode_as};
         use crate::crypto::messaging::SecureMessaging;
         use crate::crypto::messaging::double_ratchet::{DoubleRatchetSession, SerializableSession};
 
-        let (serializable, previous, retired) =
-            match decode_as::<crate::cfe::CfeSessionStateV1>(data, CfeMessageType::SessionState) {
-                Ok(mut cfe_state) => {
-                    let previous = std::mem::take(&mut cfe_state.previous);
-                    let retired = cfe_state.retired.take();
-                    let current = SerializableSession::from_cfe_v1(cfe_state)
-                        .map_err(|e| format!("from_cfe_v1: {}", e))?;
-                    (current, previous, retired)
-                }
-                Err(CfeError::LegacyJson) => {
-                    let s = std::str::from_utf8(data).map_err(|_| "not utf8".to_string())?;
-                    let current =
-                        serde_json::from_str(s).map_err(|e| format!("json fallback: {}", e))?;
-                    (current, Vec::new(), None)
-                }
-                Err(e) => return Err(format!("decode_as: {}", e)),
-            };
+        let mut record =
+            decode_as::<crate::cfe::CfeSessionStateV1>(data, CfeMessageType::SessionState)
+                .map_err(|e| format!("decode_as: {}", e))?;
+        let previous = std::mem::take(&mut record.previous);
+        let retired = record.retired.take();
+        let serializable =
+            SerializableSession::from_cfe_v1(record).map_err(|e| format!("from_cfe_v1: {}", e))?;
 
         // Check the names in every restored state before installing any of them. Otherwise a
         // record loaded under the wrong name fails later as a permanent AEAD error.
@@ -1245,12 +1235,6 @@ mod tests {
     use super::*;
     use crate::crypto::client_api::ClassicClient;
     use crate::crypto::suites::classic::ClassicSuiteProvider;
-
-    /// The pre-CFE JSON form of a session record, which `import_session_bytes` still reads.
-    fn legacy_session_json(mgr: &SessionLifecycleManager, contact_id: &str) -> String {
-        let session = mgr.client.get_session(contact_id).expect("session");
-        serde_json::to_string(&session.messaging_session().to_serializable()).unwrap()
-    }
 
     /// What the platform does before restoring any session: load the orchestrator state, which
     /// carries the envelope book. A session restored without it is refused
@@ -2002,30 +1986,26 @@ mod tests {
         assert!(restored.has_active_session(&bob_device_id));
     }
 
-    /// A legacy JSON blob predates `local_user_id` (the field carries `#[serde(default)]`).
-    /// Empty on the record's side means "this predates the field", not "this belongs to
-    /// someone else".
+    /// A session made before `set_local_user_id` ran has no local id in its record. Empty means
+    /// "not known then", not "this belongs to someone else".
     ///
-    /// Mutation: reject a record with an empty `local_user_id` — this reddens.
+    /// Mutation: reject a record with an empty `local_uid` — this reddens.
     #[test]
-    fn test_import_accepts_a_legacy_record_with_no_local_user_id() {
+    fn test_import_accepts_a_record_with_no_local_user_id() {
+        use crate::cfe::{CfeMessageType, CfeSessionStateV1, decode_as, encode};
         let (alice, _bob, alice_id, bob_device_id) = make_session_pair();
-        let json = legacy_session_json(&alice, &bob_device_id);
-
-        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        value
-            .as_object_mut()
-            .unwrap()
-            .remove("local_user_id")
-            .expect("the exported JSON should carry the field this test removes");
-        let legacy = serde_json::to_vec(&value).unwrap();
+        let bytes = alice.export_session_bytes_for(&bob_device_id).unwrap();
+        let mut record: CfeSessionStateV1 =
+            decode_as(&bytes, CfeMessageType::SessionState).unwrap();
+        record.local_uid.clear();
+        let bytes = encode(CfeMessageType::SessionState, &record).unwrap();
 
         let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
         let mut restored = SessionLifecycleManager::new(client, alice_id);
         carry_orchestrator_state(&alice, &mut restored);
         restored
-            .import_session_bytes(&bob_device_id, &legacy)
-            .expect("a pre-field record must still load");
+            .import_session_bytes(&bob_device_id, &bytes)
+            .expect("a record with no local id must still load");
         assert!(restored.has_active_session(&bob_device_id));
     }
 

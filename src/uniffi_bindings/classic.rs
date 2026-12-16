@@ -92,23 +92,17 @@ impl ClassicCryptoCore {
             .map_err(|e| serialization_failed("classic export_session/encode", e))
     }
 
-    /// Import session from CFE bytes (with legacy JSON fallback).
+    /// Import session from CFE bytes .
     pub fn import_session(&self, contact_id: String, data: Vec<u8>) -> Result<String, CryptoError> {
         use crate::crypto::messaging::double_ratchet::{DoubleRatchetSession, SerializableSession};
 
-        let serializable = match crate::cfe::decode_as::<crate::cfe::CfeSessionStateV1>(
+        let record = crate::cfe::decode_as::<crate::cfe::CfeSessionStateV1>(
             &data,
             crate::cfe::CfeMessageType::SessionState,
-        ) {
-            Ok(cfe_state) => SerializableSession::from_cfe_v1(cfe_state)
-                .map_err(|e| serialization_failed("classic import_session/from_cfe_v1", e))?,
-            Err(crate::cfe::CfeError::LegacyJson) => {
-                let s = std::str::from_utf8(&data).map_err(|_| CryptoError::InvalidKeyData)?;
-                serde_json::from_str(s)
-                    .map_err(|e| serialization_failed("classic import_session/legacy_json", e))?
-            }
-            Err(e) => return Err(serialization_failed("classic import_session/decode", e)),
-        };
+        )
+        .map_err(|e| serialization_failed("classic import_session/decode", e))?;
+        let serializable = SerializableSession::from_cfe_v1(record)
+            .map_err(|e| serialization_failed("classic import_session/from_cfe_v1", e))?;
 
         let mut client = self
             .inner

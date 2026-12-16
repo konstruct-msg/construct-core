@@ -8,9 +8,6 @@ pub enum CfeError {
     #[error("Invalid magic bytes (expected 0x4346)")]
     InvalidMagic,
 
-    #[error("Legacy JSON detected — use migration path")]
-    LegacyJson,
-
     #[error("Unsupported CFE version {0}")]
     UnsupportedVersion(u8),
 

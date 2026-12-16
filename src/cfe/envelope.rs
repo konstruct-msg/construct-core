@@ -1,4 +1,3 @@
-use super::compat::legacy_json_error_if_detected;
 use super::error::CfeError;
 use super::types::CfeMessageType;
 use serde::Serialize;
@@ -132,7 +131,6 @@ pub fn decode_as<T: DeserializeOwned>(
 /// Check the header, the length and the checksum.
 pub fn decode(data: &[u8]) -> Result<CfeEnvelope<'_>, CfeError> {
     if data.len() < CFE_HEADER_LEN {
-        legacy_json_error_if_detected(data)?;
         return Err(CfeError::TooShort {
             min: CFE_HEADER_LEN,
             got: data.len(),
@@ -140,7 +138,6 @@ pub fn decode(data: &[u8]) -> Result<CfeEnvelope<'_>, CfeError> {
     }
 
     if data[0..2] != CFE_MAGIC {
-        legacy_json_error_if_detected(data)?;
         return Err(CfeError::InvalidMagic);
     }
 
@@ -301,10 +298,10 @@ mod tests {
     }
 
     #[test]
-    fn test_legacy_json_detected() {
-        let data = br#"{"k":"v"}"#;
+    fn json_is_refused() {
+        let data = br#"{"key":"a value past the header"}"#;
         let err = decode(data).expect_err("must fail");
-        assert!(matches!(err, CfeError::LegacyJson), "got {err:?}");
+        assert!(matches!(err, CfeError::InvalidMagic), "got {err:?}");
     }
 
     #[test]

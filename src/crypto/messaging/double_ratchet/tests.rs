@@ -2701,25 +2701,6 @@ fn test_pq_ratchet_corrupted_state_dropped_on_restore() {
     assert!(restored.pending_pq_exchange.is_none());
 }
 
-/// The legacy JSON import path (`import_session` fallback) round-trips the PQ
-/// state too — `SerializableSession` carries it in both encodings.
-#[test]
-fn test_pq_ratchet_state_survives_json_round_trip() {
-    let (mut alice, mut bob) = make_pq_session_pair(
-        "aaaaaaaa-0000-4000-8000-0000000000f5",
-        "bbbbbbbb-0000-4000-8000-0000000000f6",
-    );
-    pq_drive_to_epoch(&mut alice, &mut bob, 1);
-
-    let json = serde_json::to_string(&alice.to_serializable()).unwrap();
-    let ser: super::SerializableSession = serde_json::from_str(&json).unwrap();
-    let alice2 = DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(ser).unwrap();
-
-    assert!(alice2.is_pq_initiator);
-    assert_eq!(alice2.current_pq_epoch, 1);
-    assert_pq_epoch_agrees(&alice2, &alice, 1);
-}
-
 // ── PQR-2: one PQ key per message ─────────────────────────────────────────────
 //
 // construct-docs `decisions/pq-ratchet-per-message-chain.md`. Suite 3 keyed every message of an
