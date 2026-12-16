@@ -71,11 +71,12 @@ impl<'a> Frame<'a> {
         })
     }
 
-    /// The body of a control frame — one message, never split: `total_chunks` is 1 and
-    /// `plaintext_length` fits the payload. `None` for anything else; a reader must not guess.
+    /// The body of a control frame. It occupies one chunk at index zero, with
+    /// `plaintext_length` bytes before any trailing padding.
     pub fn control_body(&self) -> Option<&'a [u8]> {
         let length = usize::try_from(self.plaintext_length).ok()?;
-        (self.total_chunks == 1 && length <= self.payload.len()).then(|| &self.payload[..length])
+        (self.total_chunks == 1 && self.chunk_index == 0 && length <= self.payload.len())
+            .then(|| &self.payload[..length])
     }
 }
 
@@ -163,6 +164,21 @@ pub fn control_frame(plaintext: &[u8]) -> Option<(u8, &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_single_chunk_body_requires_index_zero() {
+        let header = Frame {
+            content_type: 12,
+            message_id: [0; 16],
+            chunk_index: 1,
+            total_chunks: 1,
+            plaintext_length: 4,
+            payload: b"body",
+        };
+        assert_eq!(header.control_body(), None);
+        let bytes = frame(b"body", 12, &[0; 16], 1, 1, 4);
+        assert_eq!(control_frame(&bytes), None);
+    }
 
     fn cases() -> Vec<serde_json::Value> {
         let text = include_str!(concat!(
