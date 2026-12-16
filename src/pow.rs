@@ -1,13 +1,11 @@
 // Proof of Work (PoW) implementation using Argon2id
 // Memory-hard, ASIC-resistant PoW for anti-bot registration
 
-use argon2::{
-    Argon2, Params, Version,
-    password_hash::{PasswordHasher, SaltString},
-};
+use argon2::{Algorithm, Argon2, Params, Version, password_hash::SaltString};
 use serde::{Deserialize, Serialize};
 
 const POW_SALT_PREFIX: &str = "kpow2:";
+const POW_HASH_LENGTH: usize = 32;
 
 /// The most leading zero bits a challenge may ask for. A 32-byte hash has 256, so anything
 /// past that can never be met and the search never ended; and a search of 2^32 attempts at
@@ -24,9 +22,37 @@ pub enum PowError {
     Hash(String),
 }
 
-fn derive_pow_salt(challenge: &str) -> String {
-    let prefix: String = challenge.chars().take(16).collect();
-    format!("{}{}", POW_SALT_PREFIX, prefix)
+struct PreparedPow<'a> {
+    challenge: &'a str,
+    argon2: Argon2<'static>,
+    salt: String,
+}
+
+impl<'a> PreparedPow<'a> {
+    fn new(challenge: &'a str) -> Result<Self, PowError> {
+        let params = Params::new(32 * 1024, 2, 1, Some(POW_HASH_LENGTH))
+            .map_err(|error| PowError::Hash(error.to_string()))?;
+        let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+        let challenge_prefix: String = challenge.chars().take(16).collect();
+        let salt = format!("{POW_SALT_PREFIX}{challenge_prefix}");
+        // Preserve the salt length accepted by hash_password's PHC interface.
+        SaltString::encode_b64(salt.as_bytes())
+            .map_err(|error| PowError::Hash(error.to_string()))?;
+        Ok(Self {
+            challenge,
+            argon2,
+            salt,
+        })
+    }
+
+    fn hash(&self, nonce: u64) -> Result<[u8; POW_HASH_LENGTH], PowError> {
+        let input = format!("{}{nonce}", self.challenge);
+        let mut hash = [0; POW_HASH_LENGTH];
+        self.argon2
+            .hash_password_into(input.as_bytes(), self.salt.as_bytes(), &mut hash)
+            .map_err(|error| PowError::Hash(error.to_string()))?;
+        Ok(hash)
+    }
 }
 
 /// PoW challenge from server
@@ -89,24 +115,7 @@ pub fn compute_pow_with_progress(
             max: MAX_POW_DIFFICULTY,
         });
     }
-    // Argon2id parameters optimized for mobile devices
-    // memory_cost: 32 MB (32768 KiB) - balance between security and UX
-    // time_cost: 2 iterations - ~1.5 seconds per attempt on iPhone
-    // parallelism: 1 thread - no multi-threading for simplicity
-    let params = Params::new(
-        32 * 1024, // 32 MB
-        2,         // 2 iterations
-        1,         // single thread
-        Some(32),  // 32 byte output
-    )
-    .map_err(|e| PowError::Hash(e.to_string()))?;
-
-    let argon2 = Argon2::new(argon2::Algorithm::Argon2id, Version::V0x13, params);
-
-    // Derive salt from challenge prefix (kpow2:<first16>)
-    let salt_string = derive_pow_salt(challenge);
-    let salt = SaltString::encode_b64(salt_string.as_bytes())
-        .map_err(|e| PowError::Hash(e.to_string()))?;
+    let proof = PreparedPow::new(challenge)?;
 
     const PROGRESS_INTERVAL_ATTEMPTS: u64 = 10;
     let estimated_max_attempts = estimate_max_attempts(difficulty);
@@ -114,23 +123,8 @@ pub fn compute_pow_with_progress(
     let mut nonce: u64 = 0;
 
     loop {
-        // Combine challenge + nonce as password input
-        let input = format!("{}{}", challenge, nonce);
-
-        // Compute Argon2id hash
-        let hash_result = argon2
-            .hash_password(input.as_bytes(), &salt)
-            .map_err(|e| PowError::Hash(e.to_string()))?;
-
-        // Extract raw hash bytes and convert to owned Vec
-        let hash_bytes: Vec<u8> = hash_result
-            .hash
-            .ok_or_else(|| PowError::Hash("no hash output".to_string()))?
-            .as_bytes()
-            .to_vec();
-
-        // Count leading zero bits
-        let leading_zeros = count_leading_zero_bits(&hash_bytes);
+        let hash = proof.hash(nonce)?;
+        let leading_zeros = count_leading_zero_bits(&hash);
 
         let attempts = nonce + 1;
 
@@ -149,7 +143,7 @@ pub fn compute_pow_with_progress(
             }
             return Ok(PowSolution {
                 nonce,
-                hash: hex::encode(&hash_bytes),
+                hash: hex::encode(hash),
             });
         }
 
@@ -193,39 +187,10 @@ fn estimate_progress(attempts: u64, estimated_max_attempts: u64) -> f32 {
 /// * `true` if solution is valid and meets difficulty
 /// * `false` if solution is invalid or insufficient
 pub fn verify_pow(challenge: &str, solution: &PowSolution, required_difficulty: u32) -> bool {
-    // Same parameters as compute_pow
-    let params = match Params::new(32 * 1024, 2, 1, Some(32)) {
-        Ok(p) => p,
-        Err(_) => return false,
-    };
-
-    let argon2 = Argon2::new(argon2::Algorithm::Argon2id, Version::V0x13, params);
-
-    let salt_string = derive_pow_salt(challenge);
-    let salt = match SaltString::encode_b64(salt_string.as_bytes()) {
-        Ok(s) => s,
-        Err(_) => return false,
-    };
-
-    // Recompute hash with provided nonce
-    let input = format!("{}{}", challenge, solution.nonce);
-
-    let hash_result = match argon2.hash_password(input.as_bytes(), &salt) {
-        Ok(h) => h,
-        Err(_) => return false,
-    };
-
-    let hash_bytes: Vec<u8> = hash_result.hash.unwrap().as_bytes().to_vec();
-    let hash_hex = hex::encode(&hash_bytes);
-
-    // Verify hash matches claimed hash
-    if hash_hex != solution.hash {
+    let Ok(hash) = PreparedPow::new(challenge).and_then(|proof| proof.hash(solution.nonce)) else {
         return false;
-    }
-
-    // Verify difficulty requirement
-    let leading_zeros = count_leading_zero_bits(&hash_bytes);
-    leading_zeros >= required_difficulty
+    };
+    count_leading_zero_bits(&hash) >= required_difficulty && hex::encode(hash) == solution.hash
 }
 
 /// Count leading zero bits in a byte array
@@ -311,16 +276,16 @@ mod tests {
     }
 
     #[test]
-    fn test_verify_pow_rejects_insufficient_difficulty() {
-        let challenge = "test_challenge_abc";
-        let solution = compute_pow(challenge, 4).unwrap();
-
-        // Should pass for difficulty 4
-        assert!(verify_pow(challenge, &solution, 4));
-
-        // Should fail for higher difficulty (unlikely to have 8 leading zeros)
-        // Note: might randomly pass, but very unlikely
-        // assert!(!verify_pow(challenge, &solution, 8));
+    fn registration_proof_matches_the_fixed_difficulty_boundary() {
+        let challenge = "0123456789abcdef0123456789abcdef";
+        let mut solution = PowSolution {
+            nonce: 27,
+            hash: "06f9a6c975aab0a2c4962cfa6f6e3fe5d286236383d13ba8661e63f5acf37d20".into(),
+        };
+        assert!(verify_pow(challenge, &solution, 5));
+        assert!(!verify_pow(challenge, &solution, 6));
+        solution.hash.replace_range(..2, "00");
+        assert!(!verify_pow(challenge, &solution, 5));
     }
 
     #[test]
@@ -382,20 +347,15 @@ mod tests {
     }
 
     #[test]
-    fn test_deterministic_hash() {
-        let challenge = "deterministic_test";
-        let nonce = 12345;
-
-        let input = format!("{}{}", challenge, nonce);
-        let params = Params::new(32 * 1024, 2, 1, Some(32)).unwrap();
-        let argon2 = Argon2::new(argon2::Algorithm::Argon2id, Version::V0x13, params);
-        let salt = SaltString::from_b64("a29uc3RydWN0LnBvdy52MS5zYWx0").unwrap();
-
-        let hash1 = argon2.hash_password(input.as_bytes(), &salt).unwrap();
-        let hash2 = argon2.hash_password(input.as_bytes(), &salt).unwrap();
-
-        // Same input should produce same hash
-        assert_eq!(hash1.to_string(), hash2.to_string());
+    fn solver_matches_the_original_hash_with_a_unicode_challenge() {
+        let solution = compute_pow("é漢字-challenge-0123-and-tail", 0).unwrap();
+        assert_eq!(solution.nonce, 0);
+        assert_eq!(
+            solution.hash,
+            "f9e44096d45b3aece10fb041a11233a3d628e6cc5d3742165605c4614e530951"
+        );
+        let long_salt = "🦀".repeat(16);
+        assert!(matches!(compute_pow(&long_salt, 0), Err(PowError::Hash(_))));
     }
 
     /// A difficulty no hash can meet, or one past the limit, is refused before any work.
