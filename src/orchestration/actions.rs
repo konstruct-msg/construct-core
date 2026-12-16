@@ -28,18 +28,46 @@ pub enum SecureStoreSlot {
     OrchestratorState,
 }
 
+/// A decrypted message body, or the share of it one KNST frame carries. Checked by the core: an
+/// index is inside its count, and `total` distinct parts in order are exactly `length` bytes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MessagePart {
+    pub content_type: u8,
+    /// The id the sender gave the message, the same in each of its parts; a dashed lowercase UUID.
+    pub e2e_message_id: String,
+    pub index: u16,
+    /// 1 for a message sent whole, at most 256.
+    pub total: u16,
+    /// The whole message's length, the same in each of its parts.
+    pub length: u32,
+    /// Without trailing padding; the whole message when `total` is 1.
+    pub body: Vec<u8>,
+}
+
+impl From<crate::knst::Frame<'_>> for MessagePart {
+    fn from(frame: crate::knst::Frame<'_>) -> Self {
+        Self {
+            content_type: frame.content_type,
+            e2e_message_id: crate::knst::message_id_string(&frame.message_id),
+            index: frame.chunk_index,
+            total: frame.total_chunks,
+            length: frame.plaintext_length,
+            body: frame.body.to_vec(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
-    /// Emitted when a message has been successfully decrypted.
-    /// Carries the raw plaintext bytes so the platform can parse them (protobuf,
-    /// plain UTF-8, or chunked-KNST binary frame) without any lossy conversion.
+    /// A message, or one part of a split one, decrypted and its KNST frame read: the platform
+    /// reads no header. `message_id` is the envelope's.
     MessageDecrypted {
         contact_id: String,
         message_id: String,
-        plaintext: Vec<u8>,
+        part: MessagePart,
     },
 
-    /// Binary payload decrypted from a CALL_SIGNAL envelope (content_type = 12).
+    /// A CALL_SIGNAL (12) control frame's body.
     /// Carries raw proto bytes — `WebRTCSignal` serialized with protobuf.
     /// Never saved to Core Data; routed directly to the platform call manager.
     CallSignalDecrypted {
@@ -252,9 +280,6 @@ pub enum IncomingEvent {
         /// 2026-09-29; the core ignored two and used the third only when `data` did not parse,
         /// which is exactly when nothing could decrypt it).
         data: Vec<u8>,
-        /// Content-type from the server envelope (proto ContentType enum value).
-        /// 0 = regular E2EE message; 12 = CALL_SIGNAL.
-        content_type: u8,
         /// The sender certificate the envelope was sealed with, as unsealed and not yet checked.
         /// `None` for a message that was not sealed. The only thing a first message can open a
         /// session from — see `SenderCertificate::identity_for_opening`.
@@ -275,7 +300,7 @@ pub enum IncomingEvent {
         contact_id: String,
         /// Platform-generated message UUID for deduplication / ACK tracking.
         message_id: String,
-        /// Raw plaintext bytes — may be serialised protobuf, plain UTF-8, or binary.
+        /// The plaintext to encrypt: one KNST frame. A receiver drops anything else.
         plaintext: Vec<u8>,
         /// Content-type discriminator (matches proto ContentType enum).
         /// 0 = regular E2EE message.
@@ -289,7 +314,7 @@ pub enum IncomingEvent {
         contact_id: String,
         /// Platform-generated message UUID for deduplication / ACK tracking.
         message_id: String,
-        /// Serialised `WebRTCSignal` protobuf bytes — encrypted opaquely by Rust.
+        /// The plaintext to encrypt: a whole KNST frame of type 12 around the `WebRTCSignal`.
         proto_bytes: Vec<u8>,
     },
     SessionInitCompleted {

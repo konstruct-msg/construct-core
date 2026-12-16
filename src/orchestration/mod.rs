@@ -39,7 +39,7 @@ pub mod session_machine;
 pub mod stale_spk_plan;
 
 pub use ack_store::{AckCheckResult, AckStore};
-pub use actions::{Action, IncomingEvent, SecureStoreSlot};
+pub use actions::{Action, IncomingEvent, MessagePart, SecureStoreSlot};
 pub use clock::{Clock, SystemClock, system_clock};
 pub use initiation_plan::{InitiationContext, InitiationDecision, plan_initiation};
 pub use message_router::{IncomingMessage, MessageRouter, RoutingDecision};

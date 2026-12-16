@@ -46,7 +46,6 @@ pub enum RoutingDecision {
         contact_id: String,
         message_id: String,
         plaintext: Vec<u8>,
-        content_type: u8,
         actions: Vec<Action>,
     },
     /// No active session; message queued — caller must fetch bundle and init session.
@@ -108,8 +107,6 @@ pub struct IncomingMessage {
     pub wire_payload: Vec<u8>,
     pub message_id: String,
     pub msg_number: u32,
-    /// Original content_type from the wire envelope (e.g. 12 = CALL_SIGNAL).
-    pub content_type: u8,
     /// The sender certificate this message was sealed with, unchecked. What lets it open a
     /// session: the key the session is opened with is the one it names. Checked where it is used,
     /// in `Orchestrator::open_receiving`, against the server keys held then — a message that
@@ -367,7 +364,6 @@ impl MessageRouter {
                     contact_id: msg.contact_id.clone(),
                     message_id: msg.message_id.clone(),
                     plaintext: result.plaintext,
-                    content_type: msg.content_type,
                     actions,
                 }
             }
@@ -499,7 +495,6 @@ mod tests {
             wire_payload,
             message_id: msg_id.to_string(),
             msg_number: msg_num,
-            content_type: 0,
             envelope_session: None,
         }
     }
@@ -582,7 +577,6 @@ mod tests {
             wire_payload: vec![],
             message_id: "dup-msg".to_string(),
             msg_number: 1,
-            content_type: 0,
             envelope_session: None,
         };
         let decision = router.route_message(&mut lifecycle, &m);
@@ -608,7 +602,6 @@ mod tests {
             wire_payload: vec![],
             message_id: "dup-across-restart".to_string(),
             msg_number: 1,
-            content_type: 0,
             envelope_session: None,
         };
 
@@ -638,7 +631,6 @@ mod tests {
             wire_payload: vec![],
             message_id: "fresh-after-restart".to_string(),
             msg_number: 1,
-            content_type: 0,
             envelope_session: None,
         };
         router.route_message(&mut lifecycle, &m);
@@ -681,7 +673,6 @@ mod tests {
             wire_payload: vec![],
             message_id: "bad-msg".to_string(),
             msg_number: 5,
-            content_type: 0,
             envelope_session: None,
         };
         let decision = router.route_message(&mut lifecycle, &m);
@@ -721,7 +712,6 @@ mod tests {
             wire_payload,
             message_id: "unread".to_string(),
             msg_number: 5,
-            content_type: 0,
             envelope_session: None,
         };
         match router.route_message(&mut lifecycle, &m) {
@@ -832,7 +822,6 @@ mod tests {
             wire_payload: vec![],
             message_id: msg_id.to_string(),
             msg_number: 5,
-            content_type: 0,
             envelope_session: None,
         }
     }

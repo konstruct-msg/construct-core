@@ -1,27 +1,5 @@
 use super::*;
 
-/// An unframed payload whose envelope names a silent control type is not announced — every
-/// type of the silent table, not only 13 and 14, which were the two the rule used to name.
-#[test]
-fn an_unframed_payload_of_any_silent_type_is_not_announced() {
-    for content_type in crate::knst::SILENT_CONTROL_TYPES {
-        if content_type == crate::knst::CONTENT_TYPE_CALL_SIGNAL {
-            continue; // has its own kind
-        }
-        assert_eq!(
-            decrypted_kind(b"body", content_type),
-            DecryptedKind::Message { announced: false },
-            "{content_type}"
-        );
-    }
-    for content_type in [0u8, 1, 2, 11, 15, 24, 28, 31] {
-        assert_eq!(
-            decrypted_kind(b"body", content_type),
-            DecryptedKind::Message { announced: true },
-            "{content_type}"
-        );
-    }
-}
 use crate::crypto::client_api::ClassicClient;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 
@@ -33,39 +11,21 @@ fn control_frame(content_type: u8, body: &[u8]) -> Vec<u8> {
 }
 
 const SIGNAL: &[u8] = b"\x0a\x06call-1";
-/// The content type a sealed envelope carries: absent, the generic baseline.
-const SEALED: u8 = 0;
 
-// ── Decrypted text is wiped, not merely freed ─────────────────────────────
-
-/// Only the body leaves a control frame; the frame it came from is zeroed. `zeroize` on a
-/// `Vec` writes zeros over its whole capacity and then empties it, so an emptied buffer is
-/// the observable trace of the wipe.
-///
-/// Mutation: drop `plaintext.zeroize()` in `take_frame_body` — this reddens.
-#[test]
-fn a_frame_body_is_copied_out_and_the_frame_wiped() {
-    let mut frame = control_frame(14, b"receipt");
-    let body = take_frame_body(&mut frame);
-    assert_eq!(body, b"receipt");
-    assert!(
-        frame.is_empty(),
-        "the decrypted frame is wiped once its body is out"
-    );
-}
-
-/// The extension's peek classifies, then wipes: the text has no reader there.
+/// The extension's peek classifies, then wipes: the text has no reader there. `zeroize` on a `Vec`
+/// writes zeros over its whole capacity and then empties it, so an emptied buffer is the
+/// observable trace of the wipe.
 ///
 /// Mutation: drop `plaintext.zeroize()` in `peek_verdict` — this reddens.
 #[test]
 fn a_peek_wipes_what_it_decrypted() {
-    for (mut plaintext, content_type, expected) in [
-        (b"hello".to_vec(), SEALED, PeekVerdict::Visible),
-        (control_frame(14, b"receipt"), SEALED, PeekVerdict::Control),
-        (control_frame(12, SIGNAL), SEALED, PeekVerdict::Control),
-        (b"heartbeat".to_vec(), 13, PeekVerdict::Control),
+    for (mut plaintext, expected) in [
+        (control_frame(1, b"hello"), PeekVerdict::Visible),
+        (control_frame(14, b"receipt"), PeekVerdict::Control),
+        (control_frame(12, SIGNAL), PeekVerdict::Control),
+        (b"hello".to_vec(), PeekVerdict::Unreadable),
     ] {
-        assert_eq!(peek_verdict(&mut plaintext, content_type), expected);
+        assert_eq!(peek_verdict(&mut plaintext), expected);
         assert!(
             plaintext.is_empty(),
             "wiped after classification ({expected:?})"
@@ -77,32 +37,48 @@ fn a_peek_wipes_what_it_decrypted() {
 /// peek calls visible.
 #[test]
 fn the_peek_and_the_receive_path_agree() {
-    for (plaintext, content_type) in [
-        (b"hello".to_vec(), SEALED),
-        (b"typing".to_vec(), 30),
-        (control_frame(14, b"receipt"), SEALED),
-        (control_frame(12, SIGNAL), SEALED),
-        (b"heartbeat".to_vec(), 13),
-        (SIGNAL.to_vec(), 12),
+    for plaintext in [
+        b"hello".to_vec(),
+        control_frame(1, b"hello"),
+        control_frame(23, b"copy"),
+        control_frame(14, b"receipt"),
+        control_frame(12, SIGNAL),
     ] {
-        let announced = decrypted_actions("d".into(), "m".into(), plaintext.clone(), content_type)
+        let announced = decrypted_actions("d".into(), "m".into(), plaintext.clone())
             .iter()
             .any(|a| matches!(a, Action::NotifyNewMessage { .. }));
-        let mut copy = plaintext.clone();
-        assert_eq!(
-            peek_verdict(&mut copy, content_type) == PeekVerdict::Visible,
-            announced,
-            "{plaintext:?} / {content_type}"
+        let visible = peek_verdict(&mut plaintext.clone()) == PeekVerdict::Visible;
+        assert_eq!(visible, announced, "{plaintext:?}");
+    }
+}
+
+/// What is no frame is dropped by name, with the reason for the log: never announced, never
+/// handed over as a message. Until 0.98 it was both, as text of a build from before the frame.
+///
+/// Mutation: answer a refusal with an empty list — this reddens.
+#[test]
+fn a_plaintext_that_is_no_frame_is_dropped_by_name() {
+    let mut damaged = control_frame(1, b"hello");
+    damaged[29] = 200;
+    for plaintext in [b"hello".to_vec(), SIGNAL.to_vec(), damaged] {
+        let actions = decrypted_actions("dev".into(), "m".into(), plaintext);
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [Action::MalformedDropped { message_id }, Action::NotifyError { code, .. }]
+                    if message_id == "m" && code == "MALFORMED_WIRE_PAYLOAD"
+            ),
+            "{actions:?}"
         );
     }
 }
 
 /// The defect: a sealed call signal (every one iOS sends) said GENERIC on the envelope and
-/// left as `MessageDecrypted`, with a notification. Mutation: read only `content_type` again
-/// — this reddens.
+/// left as `MessageDecrypted`, with a notification. Mutation: drop the call-signal arm — this
+/// reddens.
 #[test]
 fn a_sealed_call_signal_is_named_by_its_frame() {
-    let actions = decrypted_actions("dev".into(), "m".into(), control_frame(12, SIGNAL), SEALED);
+    let actions = decrypted_actions("dev".into(), "m".into(), control_frame(12, SIGNAL));
     assert_eq!(
         actions,
         vec![Action::CallSignalDecrypted {
@@ -114,37 +90,36 @@ fn a_sealed_call_signal_is_named_by_its_frame() {
     );
 }
 
-/// An identified envelope of type 12 whose body is the signal itself still reads as one.
+/// Anything else framed is a message, announced and handed over read: no header is left in it.
+/// SENDER_SYNC among them — the table does not call it silent, the transcript pipeline reads it.
 #[test]
-fn an_identified_unframed_call_signal_is_still_one() {
-    let actions = decrypted_actions("dev".into(), "m".into(), SIGNAL.to_vec(), 12);
-    assert_eq!(
-        actions,
-        vec![Action::CallSignalDecrypted {
-            contact_id: "dev".into(),
-            message_id: "m".into(),
-            proto_bytes: SIGNAL.to_vec(),
-        }]
-    );
-}
-
-/// Anything else framed is a message as before — the frame is handed over whole.
-#[test]
-fn a_framed_message_is_still_a_message() {
-    let frame = control_frame(1, b"hello");
-    let actions = decrypted_actions("dev".into(), "m".into(), frame.clone(), SEALED);
-    assert!(matches!(
-        actions.first(),
-        Some(Action::NotifyNewMessage { .. })
-    ));
-    assert_eq!(
-        actions.last(),
-        Some(&Action::MessageDecrypted {
-            contact_id: "dev".into(),
-            message_id: "m".into(),
-            plaintext: frame
-        })
-    );
+fn a_framed_message_is_handed_over_read() {
+    for content_type in [1u8, 23] {
+        let mut frame = control_frame(content_type, b"hello");
+        frame.extend_from_slice(&[0; 7]);
+        let actions = decrypted_actions("dev".into(), "m".into(), frame);
+        assert_eq!(
+            actions,
+            vec![
+                Action::NotifyNewMessage {
+                    chat_id: "dev".into(),
+                    preview: "hello".into(),
+                },
+                Action::MessageDecrypted {
+                    contact_id: "dev".into(),
+                    message_id: "m".into(),
+                    part: MessagePart {
+                        content_type,
+                        e2e_message_id: "5a5a5a5a-5a5a-5a5a-5a5a-5a5a5a5a5a5a".into(),
+                        index: 0,
+                        total: 1,
+                        length: 5,
+                        body: b"hello".to_vec(),
+                    },
+                },
+            ]
+        );
+    }
 }
 
 /// Every other silent control frame is named too — a receipt, a card, a profile — with its
@@ -157,7 +132,6 @@ fn a_sealed_control_frame_is_named_by_its_frame() {
             "dev".into(),
             "m".into(),
             control_frame(content_type, b"body"),
-            SEALED,
         );
         assert_eq!(
             actions,
@@ -172,33 +146,18 @@ fn a_sealed_control_frame_is_named_by_its_frame() {
     }
 }
 
-/// A type the table does not call silent stays a message, framed whole: the transcript
-/// pipeline reassembles it.
+/// A part of a split message is not a control frame, whatever its type says: it is handed over
+/// as a part, with its place in the whole.
 #[test]
-fn sender_sync_stays_a_message() {
-    let frame = control_frame(23, b"copy");
-    let actions = decrypted_actions("dev".into(), "m".into(), frame.clone(), SEALED);
-    assert_eq!(
-        actions.last(),
-        Some(&Action::MessageDecrypted {
-            contact_id: "dev".into(),
-            message_id: "m".into(),
-            plaintext: frame
-        })
-    );
-}
-
-/// A chunk of a split message is not a control frame, whatever its byte 5 says.
-#[test]
-fn a_chunk_naming_call_signal_is_not_taken_for_one() {
-    let mut frame = control_frame(12, SIGNAL);
-    frame[24..26].copy_from_slice(&2u16.to_be_bytes());
-    let actions = decrypted_actions("dev".into(), "m".into(), frame, SEALED);
-    assert!(
-        actions
-            .iter()
-            .all(|a| !matches!(a, Action::CallSignalDecrypted { .. }))
-    );
+fn a_part_naming_call_signal_is_not_taken_for_one() {
+    let body = vec![7u8; crate::knst::CHUNK_PAYLOAD_SIZE + 1];
+    let frames = crate::knst::encode_chunks(&body, 12, &[0x5a; 16]).unwrap();
+    let actions = decrypted_actions("dev".into(), "m".into(), frames[1].clone());
+    let Some(Action::MessageDecrypted { part, .. }) = actions.last() else {
+        panic!("{actions:?}");
+    };
+    assert_eq!((part.index, part.total, part.length), (1, 2, 3771));
+    assert_eq!(part.body, [7]);
 }
 
 fn make_orchestrator(user_id: &str) -> Orchestrator {
@@ -233,7 +192,6 @@ fn test_message_received_no_session_fetches_bundle() {
         message_id: "msg-001".to_string(),
         from: "bob".to_string(),
         data: packed_wire(0, Some(&[5; 1568])),
-        content_type: 0,
         envelope_session: None,
     });
     // A handshake with no session: open from it (no active session → NeedSessionInit).
@@ -261,7 +219,6 @@ fn an_unparseable_payload_is_refused_not_routed() {
             message_id: "m-garbage".to_string(),
             from: "bob".to_string(),
             data: garbage.clone(),
-            content_type: 0,
             envelope_session: None,
         }),
         o.handle_event(IncomingEvent::HeartbeatReceived {
@@ -313,7 +270,6 @@ fn a_message_in_a_retired_suite_is_dropped_by_name() {
         message_id: "m-suite-3".to_string(),
         from: "bob".to_string(),
         data: suite_3,
-        content_type: 0,
         envelope_session: None,
     });
     assert!(
@@ -339,7 +295,6 @@ fn forget_contact_state_clears_pending_router_state_before_re_add() {
         message_id: "old-backlog".to_string(),
         from: "bob".to_string(),
         data: packed_wire(0, Some(&[5; 1568])),
-        content_type: 0,
         envelope_session: None,
     });
     assert!(
@@ -370,7 +325,6 @@ fn a_kem_ciphertext_on_the_wire_is_not_handed_to_the_platform() {
         message_id: "msg-002".to_string(),
         from: "bob".to_string(),
         data: packed_wire(0, Some(&kem)),
-        content_type: 0,
         envelope_session: None,
     });
     let printed = format!("{actions:?}");
@@ -388,7 +342,6 @@ fn test_message_received_malformed_payload_notifies_without_heal() {
         message_id: "msg-003".to_string(),
         from: "bob".to_string(),
         data: vec![0u8; 4], // not a wire payload
-        content_type: 0,
         envelope_session: None,
     });
     assert!(

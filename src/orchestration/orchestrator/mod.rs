@@ -16,9 +16,9 @@ use std::sync::Arc;
 
 use crate::crypto::client_api::ClassicClient;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
-#[cfg(test)]
-use crate::orchestration::actions::IncomingEvent;
 use crate::orchestration::actions::{Action, SecureStoreSlot};
+#[cfg(test)]
+use crate::orchestration::actions::{IncomingEvent, MessagePart};
 use crate::orchestration::clock::{Clock, system_clock};
 #[cfg(test)]
 use crate::orchestration::decryption_error::DecryptionError;
@@ -140,14 +140,18 @@ impl OutgoingEncrypted {
 
 /// The peek's verdict on a decrypted payload, and the payload wiped: in the extension the text
 /// has no reader, so it is zeroed as soon as it is classified rather than left in freed memory.
-fn peek_verdict(plaintext: &mut Vec<u8>, content_type: u8) -> PeekVerdict {
+///
+/// What is no frame is dropped by the app (`decrypted_actions`), but a frame of a version this
+/// build does not read is a message all the same: the alert shows.
+fn peek_verdict(plaintext: &mut Vec<u8>) -> PeekVerdict {
     use zeroize::Zeroize;
-    let kind = decrypted_kind(plaintext, content_type);
+    let verdict = match crate::knst::Frame::parse(plaintext) {
+        Ok(frame) if frame.is_silent_control() => PeekVerdict::Control,
+        Ok(_) => PeekVerdict::Visible,
+        Err(_) => PeekVerdict::Unreadable,
+    };
     plaintext.zeroize();
-    match kind {
-        DecryptedKind::Message { announced: true } => PeekVerdict::Visible,
-        _ => PeekVerdict::Control,
-    }
+    verdict
 }
 
 /// What a sealed delivery is, decided without acting on it (`Orchestrator::peek_sealed`).
@@ -661,7 +665,6 @@ impl Orchestrator {
                 contact_id: device.to_string(),
                 message_id: opener.message_id.clone(),
                 plaintext,
-                content_type: opener.content_type,
                 actions: processed,
             },
             device,
@@ -911,18 +914,12 @@ impl Orchestrator {
             wire_payload: opened.body,
             message_id: message_id.to_string(),
             msg_number,
-            // An envelope's outer type is generic; the frame inside says what it is.
-            content_type: 0,
         };
         match self
             .router
             .route_after_ack_check(&mut self.lifecycle, &incoming)
         {
-            RoutingDecision::Decrypted {
-                mut plaintext,
-                content_type,
-                ..
-            } => peek_verdict(&mut plaintext, content_type),
+            RoutingDecision::Decrypted { mut plaintext, .. } => peek_verdict(&mut plaintext),
             // The key is already spent: the app read it first.
             RoutingDecision::Duplicate { .. } => PeekVerdict::AlreadyHandled,
             _ => PeekVerdict::Unreadable,
@@ -1049,52 +1046,6 @@ impl Orchestrator {
 
 /// `NotifyError` code for a decrypt the ratchet refused. The message is the ratchet's own error.
 pub const DECRYPT_FAILED: &str = "decrypt_failed";
-
-/// What a decrypted payload is, read by reference: the one classification the receive path
-/// (`decrypted_actions`) and the notification extension's peek (`peek_envelope`) both apply, so
-/// "is this announced" has a single answer. The order is the rule: a framed call signal, then a
-/// silent control frame, then a call signal named by its envelope, then a message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DecryptedKind {
-    /// A call signal in a KNST frame; the frame's body is the signal.
-    FramedCallSignal,
-    /// A silent control frame of this content type; the frame's body is its payload.
-    ControlFrame(u8),
-    /// A call signal whose envelope names it; the payload is the signal itself.
-    UnframedCallSignal,
-    /// A message, announced unless its envelope's content type is in the silent set
-    /// (`knst::SILENT_CONTROL_TYPES`): the one table, whether the type came framed or not.
-    Message { announced: bool },
-}
-
-fn decrypted_kind(plaintext: &[u8], content_type: u8) -> DecryptedKind {
-    match crate::knst::control_frame(plaintext) {
-        Some((framed, _)) if framed == crate::knst::CONTENT_TYPE_CALL_SIGNAL => {
-            DecryptedKind::FramedCallSignal
-        }
-        Some((framed, _)) if crate::knst::is_silent_control(framed) => {
-            DecryptedKind::ControlFrame(framed)
-        }
-        _ if content_type == crate::knst::CONTENT_TYPE_CALL_SIGNAL => {
-            DecryptedKind::UnframedCallSignal
-        }
-        _ => DecryptedKind::Message {
-            announced: !crate::knst::is_silent_control(content_type),
-        },
-    }
-}
-
-/// The frame's body, copied out, and the whole decrypted frame wiped. Only the body leaves; the
-/// buffer it came from is zeroed rather than merely freed, so the rest of the frame does not stay
-/// readable in released memory.
-fn take_frame_body(plaintext: &mut Vec<u8>) -> Vec<u8> {
-    use zeroize::Zeroize;
-    let body = crate::knst::control_frame(plaintext)
-        .map(|(_, body)| body.to_vec())
-        .unwrap_or_default();
-    plaintext.zeroize();
-    body
-}
 
 #[cfg(test)]
 mod tests;

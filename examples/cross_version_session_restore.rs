@@ -20,6 +20,9 @@ use construct_core::orchestration::{Action, IncomingEvent, SecureStoreSlot};
 use ed25519_dalek::{Signature, Signer, VerifyingKey};
 use zeroize::Zeroizing;
 
+#[path = "support/session_events.rs"]
+mod session_events;
+
 const DEVICE_PROBE: &[u8] = b"cross-version device-key check";
 const FLIGHT_MARKER: &[u8] = b"opaque certificate bytes for the first-flight key check";
 const FIRST: &[u8] = b"opens the responder state";
@@ -262,14 +265,12 @@ impl Pair {
             server_kid: Vec::new(),
             server_signature_hybrid: Vec::new(),
         };
-        let actions = self.bob.handle_event(IncomingEvent::MessageReceived {
-            message_id: id.into(),
-            from: device_id,
-            data: wire,
-            content_type: 0,
-            sender_certificate: Some(Box::new(certificate)),
-            envelope_session: None,
-        });
+        let actions = self.bob.handle_event(session_events::message_received(
+            id.into(),
+            device_id,
+            wire,
+            certificate,
+        ));
         resolve_acks(&mut self.bob, actions)
     }
 
@@ -285,14 +286,7 @@ impl Pair {
         let actions = resolve_acks(&mut self.bob, opened.actions);
         let decrypted: Vec<_> = actions
             .iter()
-            .filter_map(|a| match a {
-                Action::MessageDecrypted {
-                    message_id,
-                    plaintext,
-                    ..
-                } => Some((message_id.as_str(), plaintext.as_slice())),
-                _ => None,
-            })
+            .filter_map(session_events::decrypted)
             .collect();
         assert_eq!(
             decrypted, expected,
@@ -309,7 +303,7 @@ impl Pair {
     }
 
     fn open_bob(&mut self, clock: &FixtureClock) {
-        let sealed = self.first_flight(FIRST);
+        let sealed = self.first_flight(&framed(FIRST));
         let wire = unseal_first(&self.bob, &sealed);
         let session = self
             .alice
@@ -368,6 +362,11 @@ fn unseal_first(core: &Orchestrator, sealed: &[u8]) -> Vec<u8> {
         .expect("open sealed first flight");
     assert_eq!(opened.certificate, FLIGHT_MARKER);
     opened.wire_payload
+}
+
+/// `text` as a sender writes it: one KNST frame.
+fn framed(text: &[u8]) -> Vec<u8> {
+    construct_core::knst::frame_whole(text, 1, &[0x5a; 16]).unwrap()
 }
 
 fn envelope(core: &mut Orchestrator, peer: &str, text: &[u8]) -> Vec<u8> {
@@ -491,7 +490,7 @@ fn write_queue(dir: &Path, clock: &Arc<FixtureClock>) {
     for (index, (name, text)) in MAILBOX.into_iter().enumerate() {
         let wire = pair
             .alice
-            .encrypt_bytes_for(pair.bob.my_user_id(), text)
+            .encrypt_bytes_for(pair.bob.my_user_id(), &framed(text))
             .unwrap();
         // The platform keeps unacknowledged ciphertext, not the volatile core queue.
         write(dir, name, &wire);

@@ -19,8 +19,8 @@ fn a_first_contact_opens_from_the_certificate_alone() {
     alice
         .init_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
-    let msg0 = alice.encrypt_bytes_for(&bob_id, b"first").unwrap();
-    let msg1 = alice.encrypt_bytes_for(&bob_id, b"second").unwrap();
+    let msg0 = alice.encrypt_text_for(&bob_id, b"first").unwrap();
+    let msg1 = alice.encrypt_text_for(&bob_id, b"second").unwrap();
 
     let cert = certificate(&server, &alice);
     let queued = deliver_sealed(&mut bob, &alice_id, cert.clone(), "m0", msg0);
@@ -71,8 +71,7 @@ fn a_message_without_a_certificate_does_not_open() {
         &mut bob,
         &alice_id,
         "m0",
-        alice.encrypt_bytes_for(&bob_id, b"hi").unwrap(),
-        0,
+        alice.encrypt_text_for(&bob_id, b"hi").unwrap(),
     );
 
     let opened = bob.open_receiving(&alice_id);
@@ -111,7 +110,7 @@ fn a_certificate_the_server_did_not_sign_does_not_open() {
         &alice_id,
         forged,
         "m0",
-        alice.encrypt_bytes_for(&bob_id, b"hi").unwrap(),
+        alice.encrypt_text_for(&bob_id, b"hi").unwrap(),
     );
 
     let opened = bob.open_receiving(&alice_id);
@@ -141,7 +140,7 @@ fn a_message_filed_under_another_device_does_not_open() {
         &sibling_id,
         cert,
         "m0",
-        alice.encrypt_bytes_for(&bob_id, b"hi").unwrap(),
+        alice.encrypt_text_for(&bob_id, b"hi").unwrap(),
     );
 
     let opened = bob.open_receiving(&sibling_id);
@@ -176,7 +175,7 @@ fn a_certificate_waits_for_the_server_key() {
         &alice_id,
         cert,
         "m0",
-        alice.encrypt_bytes_for(&bob_id, b"hi").unwrap(),
+        alice.encrypt_text_for(&bob_id, b"hi").unwrap(),
     );
 
     let early = bob.open_receiving(&alice_id);
@@ -203,7 +202,7 @@ fn a_new_handshake_over_a_held_session_opens_beside_it() {
     alice
         .init_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
-    let msg0 = alice.encrypt_bytes_for(&bob_id, b"first").unwrap();
+    let msg0 = alice.encrypt_text_for(&bob_id, b"first").unwrap();
     respond(&mut bob, &alice, &alice_id, &msg0).unwrap();
     let before = bob.get_session_health(&alice_id).unwrap().session_id;
 
@@ -213,7 +212,7 @@ fn a_new_handshake_over_a_held_session_opens_beside_it() {
     alice
         .init_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
-    let reinit = alice.encrypt_bytes_for(&bob_id, b"again").unwrap();
+    let reinit = alice.encrypt_text_for(&bob_id, b"again").unwrap();
     let routed = deliver_sealed(
         &mut bob,
         &alice_id,
@@ -264,8 +263,8 @@ fn two_sides_opening_at_once_converge_on_one_state() {
     let (x3dh, kyber) = bundle_of(&mut alice, true);
     bob.init_session_with_bundle(&alice_id, x3dh, kyber, false)
         .unwrap();
-    let a0 = alice.encrypt_bytes_for(&bob_id, b"a0").unwrap();
-    let b0 = bob.encrypt_bytes_for(&alice_id, b"b0").unwrap();
+    let a0 = alice.encrypt_text_for(&bob_id, b"a0").unwrap();
+    let b0 = bob.encrypt_text_for(&alice_id, b"b0").unwrap();
 
     let at_bob = receive(&mut bob, &alice, &alice_id, &server, "a0", a0);
     let at_alice = receive(&mut alice, &bob, &bob_id, &server, "b0", b0);
@@ -278,10 +277,10 @@ fn two_sides_opening_at_once_converge_on_one_state() {
     assert_eq!(alice.lifecycle.previous_state_count(&bob_id), 1);
 
     // Alice answers on the state Bob opened; Bob holds it as a previous one.
-    let a1 = alice.encrypt_bytes_for(&bob_id, b"a1").unwrap();
+    let a1 = alice.encrypt_text_for(&bob_id, b"a1").unwrap();
     let at_bob = receive(&mut bob, &alice, &alice_id, &server, "a1", a1);
     assert_eq!(decrypted(&at_bob), vec![("a1".to_string(), b"a1".to_vec())]);
-    let b1 = bob.encrypt_bytes_for(&alice_id, b"b1").unwrap();
+    let b1 = bob.encrypt_text_for(&alice_id, b"b1").unwrap();
     let at_alice = receive(&mut alice, &bob, &bob_id, &server, "b1", b1);
     assert_eq!(
         decrypted(&at_alice),
@@ -311,9 +310,9 @@ fn a_lost_first_message_costs_nothing() {
     alice
         .init_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
-    let _lost = alice.encrypt_bytes_for(&bob_id, b"m0").unwrap();
-    let m1 = alice.encrypt_bytes_for(&bob_id, b"m1").unwrap();
-    let m2 = alice.encrypt_bytes_for(&bob_id, b"m2").unwrap();
+    let _lost = alice.encrypt_text_for(&bob_id, b"m0").unwrap();
+    let m1 = alice.encrypt_text_for(&bob_id, b"m1").unwrap();
+    let m2 = alice.encrypt_text_for(&bob_id, b"m2").unwrap();
 
     let first = receive(&mut bob, &alice, &alice_id, &server, "m1", m1);
     assert_eq!(decrypted(&first), vec![("m1".to_string(), b"m1".to_vec())]);
@@ -344,8 +343,8 @@ fn first_flights_are_sealed_whole_and_the_later_ones_open_after_the_prekey_burns
     alice
         .init_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
-    let m0 = alice.encrypt_bytes_for(&bob_id, b"hello").unwrap();
-    let m1 = alice.encrypt_bytes_for(&bob_id, b"again").unwrap();
+    let m0 = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
+    let m1 = alice.encrypt_text_for(&bob_id, b"again").unwrap();
     let s0 = alice
         .seal_first_flight(&bob_id, &bob_identity, &m0, b"certificate")
         .unwrap()
@@ -413,17 +412,17 @@ fn first_flights_are_sealed_whole_and_the_later_ones_open_after_the_prekey_burns
     assert!(!reports_unreadable(&actions), "{actions:?}");
 
     // Bob still needs the first-flight key to receive, but his answer is a ratchet envelope.
-    let reply = bob.encrypt_bytes_for(&alice_id, b"hi").unwrap();
+    let reply = bob.encrypt_text_for(&alice_id, b"hi").unwrap();
     let envelope = bob
         .seal_envelope(&alice_id, &reply)
         .expect("retaining the receive key must not block the responder's envelope");
     let opened = alice.open_envelope(&envelope).unwrap();
     assert_eq!(opened.body, reply);
     assert_eq!(
-        alice.decrypt_bytes_for(&bob_id, &opened.body).unwrap(),
+        alice.decrypt_text_for(&bob_id, &opened.body).unwrap(),
         b"hi"
     );
-    let m2 = alice.encrypt_bytes_for(&bob_id, b"proved").unwrap();
+    let m2 = alice.encrypt_text_for(&bob_id, b"proved").unwrap();
     assert!(handshake_of_wire(&m2).is_none());
     assert_eq!(
         alice.seal_first_flight(&bob_id, &bob_identity, &m2, b"c"),
@@ -449,7 +448,7 @@ fn first_flights_are_sealed_whole_and_the_later_ones_open_after_the_prekey_burns
     );
 
     // Alice's message on the answered chain proves her: Bob's are over too.
-    bob.decrypt_bytes_for(&alice_id, &m2).unwrap();
+    bob.decrypt_text_for(&alice_id, &m2).unwrap();
     assert!(
         bob.lifecycle
             .client
@@ -467,7 +466,7 @@ fn sealing_a_first_flight_requires_the_current_handshake() {
     alice
         .init_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
-    let old = alice.encrypt_bytes_for(&bob_id, b"old state").unwrap();
+    let old = alice.encrypt_text_for(&bob_id, b"old state").unwrap();
     assert!(
         alice
             .seal_first_flight(&bob_id, &identity, &old, b"certificate")
@@ -479,7 +478,7 @@ fn sealing_a_first_flight_requires_the_current_handshake() {
     alice
         .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
-    let current = alice.encrypt_bytes_for(&bob_id, b"current state").unwrap();
+    let current = alice.encrypt_text_for(&bob_id, b"current state").unwrap();
     let result = alice.seal_first_flight(&bob_id, &identity, &old, b"certificate");
     assert_eq!(
         result.err().as_deref(),
@@ -593,7 +592,7 @@ fn a_first_flight_to_a_prekey_not_held_does_not_open() {
     alice
         .init_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
-    let m0 = alice.encrypt_bytes_for(&bob_id, b"hello").unwrap();
+    let m0 = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
     let s0 = alice
         .seal_first_flight(&bob_id, &bob_identity, &m0, b"c")
         .unwrap()
@@ -612,7 +611,7 @@ fn an_established_session_writes_envelopes_the_reader_finds_by_tag() {
     let server = trusting_server(&mut bob);
     converged(&mut alice, &alice_id, &mut bob, &bob_id, &server);
 
-    let wire = alice.encrypt_bytes_for(&bob_id, b"m1").unwrap();
+    let wire = alice.encrypt_text_for(&bob_id, b"m1").unwrap();
     let envelope = alice
         .seal_envelope(&bob_id, &wire)
         .expect("an established session seals envelopes");
@@ -686,7 +685,7 @@ fn open_sealed_names_the_writer_on_every_route() {
     let ((mut alice, alice_id), (mut bob, bob_id)) = named_pair();
     let server = trusting_server(&mut bob);
     converged(&mut alice, &alice_id, &mut bob, &bob_id, &server);
-    let wire = alice.encrypt_bytes_for(&bob_id, b"hello").unwrap();
+    let wire = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
     let envelope = alice.seal_envelope(&bob_id, &wire).unwrap();
     match bob.open_sealed(&sealed_envelope(&envelope)).unwrap() {
         SealedOpen::SessionEnvelope {
@@ -714,7 +713,7 @@ fn open_sealed_names_the_writer_on_every_route() {
     let b2_identity = x3dh.identity_public.clone();
     a2.init_session_with_bundle(&b2_id, x3dh, kyber, false)
         .unwrap();
-    let m0 = a2.encrypt_bytes_for(&b2_id, b"first").unwrap();
+    let m0 = a2.encrypt_text_for(&b2_id, b"first").unwrap();
     let cert = certificate(&server2, &a2);
     let cert_bytes = encode_cert(&cert);
     let sealed = a2
@@ -803,7 +802,7 @@ fn a_peek_tells_a_message_from_a_receipt_and_leaves_both_to_the_app() {
     let server = trusting_server(&mut bob);
     converged(&mut alice, &alice_id, &mut bob, &bob_id, &server);
 
-    let text = alice.encrypt_bytes_for(&bob_id, b"hello").unwrap();
+    let text = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
     let text = alice.seal_envelope(&bob_id, &text).unwrap();
     let receipt_frame = crate::knst::frame_whole(b"receipt", 14, &[0x5a; 16]).unwrap();
     let receipt = alice.encrypt_bytes_for(&bob_id, &receipt_frame).unwrap();
@@ -846,7 +845,7 @@ fn a_peek_ignores_what_the_app_already_read() {
     let server = trusting_server(&mut bob);
     converged(&mut alice, &alice_id, &mut bob, &bob_id, &server);
 
-    let wire = alice.encrypt_bytes_for(&bob_id, b"read").unwrap();
+    let wire = alice.encrypt_text_for(&bob_id, b"read").unwrap();
     let envelope = alice.seal_envelope(&bob_id, &wire).unwrap();
     let (_, actions) = deliver_envelope(&mut bob, "read", &envelope);
     assert_eq!(decrypted(&actions).len(), 1);
@@ -871,7 +870,7 @@ fn a_decryption_error_is_control() {
     converged(&mut alice, &alice_id, &mut bob, &bob_id, &server);
     bob.forget_contact_state(&alice_id);
 
-    let lost = alice.encrypt_bytes_for(&bob_id, b"lost").unwrap();
+    let lost = alice.encrypt_text_for(&bob_id, b"lost").unwrap();
     let envelope = alice.seal_envelope(&bob_id, &lost).unwrap();
     let (_, actions) = deliver_envelope(&mut bob, "lost", &envelope);
     let reply = actions
@@ -900,7 +899,7 @@ fn whatever_a_peek_cannot_read_is_unreadable() {
     let ((mut alice, alice_id), (mut bob, bob_id)) = named_pair();
     let server = trusting_server(&mut bob);
     converged(&mut alice, &alice_id, &mut bob, &bob_id, &server);
-    let wire = alice.encrypt_bytes_for(&bob_id, b"m").unwrap();
+    let wire = alice.encrypt_text_for(&bob_id, b"m").unwrap();
     let envelope = alice.seal_envelope(&bob_id, &wire).unwrap();
 
     let mut peek = peek_of(&bob, &bob_id);
@@ -954,7 +953,7 @@ fn the_extension_peeks_through_the_ffi_object() {
     let receipt_frame = crate::knst::frame_whole(b"receipt", 14, &[0x5a; 16]).unwrap();
     let receipt = alice.encrypt_bytes_for(&bob_id, &receipt_frame).unwrap();
     let receipt = alice.seal_envelope(&bob_id, &receipt).unwrap();
-    let text = alice.encrypt_bytes_for(&bob_id, b"hi").unwrap();
+    let text = alice.encrypt_text_for(&bob_id, b"hi").unwrap();
     let text = alice.seal_envelope(&bob_id, &text).unwrap();
 
     let peek = crate::NotificationPeek::new(
@@ -996,7 +995,7 @@ fn a_peek_reads_a_run_of_messages_in_order() {
     let envelopes: Vec<Vec<u8>> = (0..3)
         .map(|i| {
             let wire = alice
-                .encrypt_bytes_for(&bob_id, format!("m{i}").as_bytes())
+                .encrypt_text_for(&bob_id, format!("m{i}").as_bytes())
                 .unwrap();
             alice.seal_envelope(&bob_id, &wire).unwrap()
         })
@@ -1024,7 +1023,7 @@ fn the_first_flight_is_not_an_envelope() {
     alice
         .init_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
-    let m0 = alice.encrypt_bytes_for(&bob_id, b"hello").unwrap();
+    let m0 = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
     assert!(alice.seal_envelope(&bob_id, &m0).is_none());
 }
 
@@ -1035,10 +1034,10 @@ fn local_removal_drops_the_ratchet_but_retires_its_envelope_pair() {
     converged(&mut alice, &alice_id, &mut bob, &bob_id, &server);
     let session_id = bob.lifecycle.active_session_id(&alice_id).unwrap();
     let previous_count = bob.lifecycle.previous_state_count(&alice_id);
-    let wire = alice.encrypt_bytes_for(&bob_id, b"late").unwrap();
+    let wire = alice.encrypt_text_for(&bob_id, b"late").unwrap();
     let envelope = alice.seal_envelope(&bob_id, &wire).unwrap();
     assert!(!bob.open_envelope(&envelope).unwrap().retired);
-    let reply = bob.encrypt_bytes_for(&alice_id, b"reply").unwrap();
+    let reply = bob.encrypt_text_for(&alice_id, b"reply").unwrap();
     assert!(bob.seal_envelope(&alice_id, &reply).is_some());
 
     assert!(bob.remove_session_by_contact(&alice_id));

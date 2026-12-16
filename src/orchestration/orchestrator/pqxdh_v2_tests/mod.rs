@@ -71,7 +71,9 @@ fn respond(
         .unwrap()
         .identity_public;
     let first = IncomingFirstMessage::from_wire_payload(wire)?;
-    responder.init_receiving_with_identity(as_id, &identity, &first)
+    responder
+        .init_receiving_with_identity(as_id, &identity, &first)
+        .map(|plaintext| text_of(&plaintext))
 }
 
 fn open(alice: &mut Orchestrator, bob: &mut Orchestrator, with_otpk: bool) {
@@ -116,15 +118,33 @@ fn named_pair() -> ((Orchestrator, String), (Orchestrator, String)) {
     (named_device(), named_device())
 }
 
-fn deliver(bob: &mut Orchestrator, from: &str, id: &str, wire: Vec<u8>, ct: u8) -> Vec<Action> {
+fn deliver(bob: &mut Orchestrator, from: &str, id: &str, wire: Vec<u8>) -> Vec<Action> {
     bob.handle_event(IncomingEvent::MessageReceived {
         sender_certificate: None,
         message_id: id.to_string(),
         from: from.to_string(),
         data: wire,
-        content_type: ct,
         envelope_session: None,
     })
+}
+
+impl Orchestrator {
+    /// `text` in one frame, encrypted — as every sender writes it. `decrypted` gives it back.
+    fn encrypt_text_for(&mut self, contact_id: &str, text: &[u8]) -> Result<Vec<u8>, String> {
+        let frame = crate::knst::frame_whole(text, 1, &[0x5a; 16]).unwrap();
+        self.encrypt_bytes_for(contact_id, &frame)
+    }
+
+    /// The text `encrypt_text_for` wrote, decrypted past the event path.
+    fn decrypt_text_for(&mut self, contact_id: &str, wire: &[u8]) -> Result<Vec<u8>, String> {
+        self.decrypt_bytes_for(contact_id, wire)
+            .map(|plaintext| text_of(&plaintext))
+    }
+}
+
+/// The text in a decrypted frame.
+fn text_of(plaintext: &[u8]) -> Vec<u8> {
+    crate::knst::Frame::parse(plaintext).unwrap().body.to_vec()
 }
 
 fn decrypted(actions: &[Action]) -> Vec<(String, Vec<u8>)> {
@@ -132,10 +152,8 @@ fn decrypted(actions: &[Action]) -> Vec<(String, Vec<u8>)> {
         .iter()
         .filter_map(|a| match a {
             Action::MessageDecrypted {
-                message_id,
-                plaintext,
-                ..
-            } => Some((message_id.clone(), plaintext.clone())),
+                message_id, part, ..
+            } => Some((message_id.clone(), part.body.clone())),
             _ => None,
         })
         .collect()
@@ -177,7 +195,6 @@ fn deliver_sealed(
         message_id: id.to_string(),
         from: from.to_string(),
         data: wire,
-        content_type: 0,
         envelope_session: None,
     })
 }
@@ -222,10 +239,10 @@ fn converged(
     alice
         .init_session_with_bundle(bob_id, x3dh, kyber, false)
         .unwrap();
-    let m0 = alice.encrypt_bytes_for(bob_id, b"hello").unwrap();
+    let m0 = alice.encrypt_text_for(bob_id, b"hello").unwrap();
     receive(bob, alice, alice_id, server, "m0", m0);
-    let reply = bob.encrypt_bytes_for(alice_id, b"hi").unwrap();
-    alice.decrypt_bytes_for(bob_id, &reply).unwrap();
+    let reply = bob.encrypt_text_for(alice_id, b"hi").unwrap();
+    alice.decrypt_text_for(bob_id, &reply).unwrap();
 }
 
 fn error_payload(actions: &[Action], about: &str) -> Vec<u8> {
@@ -257,7 +274,6 @@ fn deliver_envelope(
         message_id: message_id.to_string(),
         from: opened.device.clone(),
         data: opened.body.clone(),
-        content_type: 0,
         sender_certificate: None,
         envelope_session: Some(opened.session_id.clone()),
     });

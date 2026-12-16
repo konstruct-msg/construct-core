@@ -12,12 +12,11 @@
 //! [30..]   payload
 //! ```
 //!
-//! iOS, Android and the TUI each read and wrote this by hand. The core reads it since 0.29 so it
-//! can name a sealed message's real type — a sealed envelope says GENERIC, and the type is only
-//! here (TODO 94) — and since 0.31 writes it too, splitting a body into frames for every platform
-//! (`encode_chunks`, `frame_whole`), so the hand-written copies can go. The rule is fixed for every reader by `construct-protos/conformance/
-//! knst_frame.json`, vendored in `tests/conformance/`; a change there is copied here in the same
-//! change that makes the core pass it.
+//! The core writes it (`encode_chunks`, `frame_whole`) and is its one reader: a platform gets a
+//! `MessagePart` and never sees a header. A sealed envelope says GENERIC, so the type here is the
+//! only true one (TODO 94). The rule is fixed for every implementation by
+//! `construct-protos/conformance/knst_frame.json`, vendored in `tests/conformance/`; a change there
+//! is copied here in the same change that makes the core pass it.
 
 pub const MAGIC: [u8; 4] = *b"KNST";
 pub const VERSION: u8 = 0x01;
@@ -37,46 +36,87 @@ pub const CONTENT_TYPE_CALL_SIGNAL: u8 = 12;
 /// action). Pinned against that file by a test, so a type added there and not here reddens.
 pub const SILENT_CONTROL_TYPES: [u8; 8] = [12, 13, 14, 25, 26, 27, 29, 30];
 
-/// Whether `content_type` in byte 5 makes a control frame silent.
-pub fn is_silent_control(content_type: u8) -> bool {
-    SILENT_CONTROL_TYPES.contains(&content_type)
-}
-
-/// A parsed frame. The payload is borrowed from the plaintext.
+/// A frame whose header agrees with itself and with its payload: the one answer to what a decrypted
+/// plaintext is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame<'a> {
     pub content_type: u8,
     pub message_id: [u8; 16],
     pub chunk_index: u16,
     pub total_chunks: u16,
+    /// The whole body's length, the same in each of its frames.
     pub plaintext_length: u32,
-    pub payload: &'a [u8],
+    /// This frame's share of the body, without trailing padding: the whole body when
+    /// `total_chunks` is 1 (of any size), else exactly what `encode_chunks` gives this index, so
+    /// `total_chunks` distinct frames of one message always join into `plaintext_length` bytes.
+    pub body: &'a [u8],
+}
+
+/// Why a plaintext is not a frame. Nothing it holds is shown or read as text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    #[error("not a KNST frame")]
+    NotAFrame,
+    #[error("a KNST version this build does not read")]
+    Version,
+    #[error("a KNST chunk count out of range")]
+    ChunkCount,
+    #[error("a KNST chunk index outside its count")]
+    ChunkIndex,
+    #[error("a KNST length that disagrees with the count or the payload")]
+    Length,
 }
 
 impl<'a> Frame<'a> {
-    /// `None` unless the magic, the version and a whole header are there.
-    pub fn parse(data: &'a [u8]) -> Option<Self> {
-        if data.len() < HEADER_LEN || data[..4] != MAGIC || data[4] != VERSION {
-            return None;
+    /// Reads `plaintext` as a frame. The content type is returned as it came: what to do with an
+    /// unknown one is the reader's.
+    pub fn parse(plaintext: &'a [u8]) -> Result<Self, Refusal> {
+        let Some((header, payload)) = plaintext.split_first_chunk::<HEADER_LEN>() else {
+            return Err(Refusal::NotAFrame);
+        };
+        if header[..4] != MAGIC {
+            return Err(Refusal::NotAFrame);
+        }
+        if header[4] != VERSION {
+            return Err(Refusal::Version);
         }
         let mut message_id = [0u8; 16];
-        message_id.copy_from_slice(&data[6..22]);
-        Some(Self {
-            content_type: data[5],
+        message_id.copy_from_slice(&header[6..22]);
+        let chunk_index = u16::from_be_bytes([header[22], header[23]]);
+        let total_chunks = u16::from_be_bytes([header[24], header[25]]);
+        let plaintext_length = u32::from_be_bytes([header[26], header[27], header[28], header[29]]);
+
+        let (index, total) = (usize::from(chunk_index), usize::from(total_chunks));
+        if total == 0 || total > MAX_CHUNKS {
+            return Err(Refusal::ChunkCount);
+        }
+        if index >= total {
+            return Err(Refusal::ChunkIndex);
+        }
+        let length = usize::try_from(plaintext_length).map_err(|_| Refusal::Length)?;
+        let share = if total == 1 {
+            length
+        } else if length.div_ceil(CHUNK_PAYLOAD_SIZE) == total {
+            (length - index * CHUNK_PAYLOAD_SIZE).min(CHUNK_PAYLOAD_SIZE)
+        } else {
+            // The split is fixed, so the count follows from the length; a pair that disagrees
+            // could never be put together.
+            return Err(Refusal::Length);
+        };
+        Ok(Self {
+            content_type: header[5],
             message_id,
-            chunk_index: u16::from_be_bytes([data[22], data[23]]),
-            total_chunks: u16::from_be_bytes([data[24], data[25]]),
-            plaintext_length: u32::from_be_bytes([data[26], data[27], data[28], data[29]]),
-            payload: &data[HEADER_LEN..],
+            chunk_index,
+            total_chunks,
+            plaintext_length,
+            body: payload.get(..share).ok_or(Refusal::Length)?,
         })
     }
 
-    /// The body of a control frame. It occupies one chunk at index zero, with
-    /// `plaintext_length` bytes before any trailing padding.
-    pub fn control_body(&self) -> Option<&'a [u8]> {
-        let length = usize::try_from(self.plaintext_length).ok()?;
-        (self.total_chunks == 1 && self.chunk_index == 0 && length <= self.payload.len())
-            .then(|| &self.payload[..length])
+    /// Whether this is a control message: one whole frame of a silent type. A control message is
+    /// never split, so a part is not one whatever its type says.
+    pub fn is_silent_control(&self) -> bool {
+        self.total_chunks == 1 && SILENT_CONTROL_TYPES.contains(&self.content_type)
     }
 }
 
@@ -155,29 +195,85 @@ pub fn encode_chunks(body: &[u8], content_type: u8, message_id: &[u8; 16]) -> Op
     )
 }
 
-/// `(content_type, body)` when `plaintext` is a control frame.
-pub fn control_frame(plaintext: &[u8]) -> Option<(u8, &[u8])> {
-    let frame = Frame::parse(plaintext)?;
-    Some((frame.content_type, frame.control_body()?))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// What does not hold together is refused by name, never read as a body.
+    /// Mutation: drop any one check in `Frame::parse` — its row reddens.
     #[test]
-    fn a_single_chunk_body_requires_index_zero() {
-        let header = Frame {
-            content_type: 12,
-            message_id: [0; 16],
-            chunk_index: 1,
-            total_chunks: 1,
-            plaintext_length: 4,
-            payload: b"body",
-        };
-        assert_eq!(header.control_body(), None);
-        let bytes = frame(b"body", 12, &[0; 16], 1, 1, 4);
-        assert_eq!(control_frame(&bytes), None);
+    fn a_frame_that_does_not_hold_together_is_refused_by_name() {
+        let full = vec![1u8; CHUNK_PAYLOAD_SIZE];
+        let two = CHUNK_PAYLOAD_SIZE as u32 + 1;
+        let of = |body: &[u8], index, total, length| frame(body, 1, &[7; 16], index, total, length);
+        let mut version = of(b"body", 0, 1, 4);
+        version[4] = 2;
+        let mut magic = of(b"body", 0, 1, 4);
+        magic[3] = b'U';
+        use Refusal::*;
+        let rows = [
+            ("nothing", Vec::new(), NotAFrame),
+            ("text", "привет, это не кадр вовсе".into(), NotAFrame),
+            ("another magic", magic, NotAFrame),
+            ("a short header", of(b"", 0, 1, 0)[..29].to_vec(), NotAFrame),
+            ("another version", version, Version),
+            ("no chunks", of(b"body", 0, 0, 4), ChunkCount),
+            ("257 chunks", of(&full, 0, 257, 965_121), ChunkCount),
+            ("index 1 of 1", of(b"body", 1, 1, 4), ChunkIndex),
+            ("index 2 of 2", of(&full, 2, 2, two), ChunkIndex),
+            (
+                "whole, length past the payload",
+                of(b"body", 0, 1, 5),
+                Length,
+            ),
+            (
+                "two chunks for one's length",
+                of(&full, 0, 2, two - 1),
+                Length,
+            ),
+            ("two chunks for three's", of(&full, 0, 2, 2 * two), Length),
+            ("a short first part", of(&full[1..], 0, 2, two), Length),
+            ("an empty last part", of(b"", 1, 2, two), Length),
+        ];
+        for (name, bytes, refusal) in rows {
+            assert_eq!(Frame::parse(&bytes), Err(refusal), "{name}");
+        }
+    }
+
+    /// What `encode_chunks` splits, `parse` gives back part by part, padding cut off.
+    /// Mutation: return the payload uncut, or size the last part as a full one.
+    #[test]
+    fn the_parts_read_back_join_into_the_body() {
+        let id = [7u8; 16];
+        let full = CHUNK_PAYLOAD_SIZE;
+        for size in [0, full, full + 1, 2 * full, 2 * full + 1, MAX_CHUNKS * full] {
+            let whole: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            let frames = encode_chunks(&whole, 23, &id).unwrap();
+            let total = frames.len();
+            let mut joined = Vec::new();
+            for (i, mut bytes) in frames.into_iter().enumerate() {
+                bytes.extend_from_slice(&[0xee; 5]);
+                let part = Frame::parse(&bytes).unwrap();
+                assert_eq!((part.content_type, part.message_id), (23, id));
+                let (index, of) = (part.chunk_index, part.total_chunks);
+                assert_eq!((usize::from(index), usize::from(of)), (i, total));
+                assert_eq!(part.plaintext_length as usize, size);
+                joined.extend_from_slice(part.body);
+            }
+            assert_eq!(joined, whole);
+        }
+    }
+
+    /// Mutation: drop the count from `is_silent_control` — the part reddens.
+    #[test]
+    fn a_control_message_is_one_whole_frame_of_a_silent_type() {
+        let control = |bytes: &[u8]| Frame::parse(bytes).unwrap().is_silent_control();
+        assert!(control(&frame_whole(b"offer", 12, &[7; 16]).unwrap()));
+        assert!(!control(&frame_whole(b"hello", 1, &[7; 16]).unwrap()));
+        let split = vec![1u8; CHUNK_PAYLOAD_SIZE + 1];
+        assert!(!control(&encode_chunks(&split, 12, &[7; 16]).unwrap()[0]));
+        // An offer is sent whole whatever its size.
+        assert!(control(&frame_whole(&split, 12, &[7; 16]).unwrap()));
     }
 
     fn cases() -> Vec<serde_json::Value> {
@@ -192,48 +288,45 @@ mod tests {
         cases
     }
 
-    /// Every case reads as `knst_frame.json` says. Mutation: accept `total_chunks != 1`, drop the
-    /// length check, or cut the body at the payload's end — a case reddens.
+    /// Every case reads as `knst_frame.json` says. Its `is_frame` is about the header alone; what
+    /// has a header and no whole body (`control: false`) does not hold together in either case.
+    /// Mutation: drop the length check, or cut the body at the payload's end — a case reddens.
     #[test]
     fn every_vector_reads_as_stated() {
         for case in cases() {
             let name = case["name"].as_str().unwrap();
             let bytes = hex::decode(case["frame"].as_str().unwrap()).unwrap();
-            let frame = Frame::parse(&bytes);
+            let read = Frame::parse(&bytes);
+            if case["is_frame"] == false {
+                assert!(
+                    matches!(read, Err(Refusal::NotAFrame | Refusal::Version)),
+                    "{name}: {read:?}"
+                );
+                continue;
+            }
+            if case["control"] == false {
+                assert_eq!(read, Err(Refusal::Length), "{name}");
+                continue;
+            }
+            let frame = read.unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(
-                frame.is_some(),
-                case["is_frame"].as_bool().unwrap(),
-                "{name}: is_frame"
+                Some(hex::encode(frame.body).as_str()),
+                case["body"].as_str(),
+                "{name}: body"
             );
-            let Some(frame) = frame else { continue };
+            for (field, value) in [
+                ("content_type", u64::from(frame.content_type)),
+                ("chunk_index", u64::from(frame.chunk_index)),
+                ("total_chunks", u64::from(frame.total_chunks)),
+                ("plaintext_length", u64::from(frame.plaintext_length)),
+            ] {
+                assert_eq!(case[field].as_u64(), Some(value), "{name}: {field}");
+            }
             assert_eq!(
-                u64::from(frame.content_type),
-                case["content_type"].as_u64().unwrap(),
-                "{name}"
-            );
-            assert_eq!(
-                u64::from(frame.total_chunks),
-                case["total_chunks"].as_u64().unwrap(),
-                "{name}"
-            );
-            assert_eq!(
-                u64::from(frame.plaintext_length),
-                case["plaintext_length"].as_u64().unwrap(),
-                "{name}"
-            );
-            let id = uuid_string(&frame.message_id);
-            assert_eq!(
-                id,
-                case["message_id"].as_str().unwrap(),
+                case["message_id"].as_str(),
+                Some(message_id_string(&frame.message_id).as_str()),
                 "{name}: message id"
             );
-            let body = frame.control_body().map(hex::encode);
-            assert_eq!(
-                body.is_some(),
-                case["control"].as_bool().unwrap(),
-                "{name}: control"
-            );
-            assert_eq!(body.as_deref(), case["body"].as_str(), "{name}: body");
         }
     }
 
@@ -256,10 +349,6 @@ mod tests {
         table.sort_unstable();
         assert!(table.len() >= 5, "table looks truncated");
         assert_eq!(table, SILENT_CONTROL_TYPES.to_vec());
-    }
-
-    fn uuid_string(b: &[u8; 16]) -> String {
-        message_id_string(b)
     }
 
     /// Every encode case splits as `knst_frame.json` says, byte for byte — the frames iOS,
@@ -309,17 +398,6 @@ mod tests {
         );
         let past = vec![1u8; MAX_CHUNKS * CHUNK_PAYLOAD_SIZE + 1];
         assert_eq!(encode_chunks(&past, 1, &id), None);
-    }
-
-    #[test]
-    fn a_whole_frame_reads_back_as_a_control_frame() {
-        let id = message_id_bytes("0B8E2F5C-6A1D-4E7B-9C3F-1A2B3C4D5E6F").unwrap();
-        let framed = frame_whole(b"signal", 12, &id).unwrap();
-        assert_eq!(control_frame(&framed), Some((12, &b"signal"[..])));
-        assert_eq!(
-            message_id_string(&Frame::parse(&framed).unwrap().message_id),
-            "0b8e2f5c-6a1d-4e7b-9c3f-1a2b3c4d5e6f"
-        );
     }
 
     #[test]
