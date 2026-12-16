@@ -38,21 +38,9 @@ pub enum CfeError {
         got: CfeMessageType,
     },
 
-    #[error("Invalid data format")]
-    InvalidFormat,
-
     #[error("Serialize failed: {0}")]
     SerializeFailed(String),
 
     #[error("Deserialize failed: {0}")]
     DeserializeFailed(String),
-
-    #[error("Legacy JSON parse failed: {0}")]
-    LegacyJsonParseFailed(String),
-
-    #[error("Base64 decode failed: {0}")]
-    Base64DecodeFailed(String),
-
-    #[error("Invalid field: {0}")]
-    InvalidField(String),
 }

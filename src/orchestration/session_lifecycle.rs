@@ -2029,53 +2029,6 @@ mod tests {
         assert!(restored.has_active_session(&bob_device_id));
     }
 
-    #[test]
-    fn test_export_bytes_no_json_intermediate() {
-        // Verify the exported bytes are NOT a JSON string wrapped in CFE
-        // (i.e., the old CfeSessionJsonWrapperV1 path is no longer used).
-        let (alice, _bob, _alice_id, bob_device_id) = make_session_pair();
-        let bytes = alice.export_session_bytes_for(&bob_device_id).unwrap();
-        // Successfully decode as CfeSessionStateV1 (new format).
-        assert!(
-            crate::cfe::decode_as::<crate::cfe::CfeSessionStateV1>(
-                &bytes,
-                crate::cfe::CfeMessageType::SessionState,
-            )
-            .is_ok()
-        );
-        // Must NOT decode as CfeSessionJsonWrapperV1 (old format with JSON inside).
-        assert!(
-            crate::cfe::decode_as::<crate::cfe::CfeSessionJsonWrapperV1>(
-                &bytes,
-                crate::cfe::CfeMessageType::SessionState,
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn test_import_session_bytes_handles_old_json_wrapper_format() {
-        // Simulate data produced by the old export_session_cfe (JSON inside CFE wrapper).
-        let (alice, _bob, _alice_id, bob_device_id) = make_session_pair();
-        let json = legacy_session_json(&alice, &bob_device_id);
-        let wrapper = crate::cfe::CfeSessionJsonWrapperV1 {
-            contact_id: bob_device_id.clone(),
-            json_bytes: crate::crypto::SecretBytes::from(json.into_bytes()),
-        };
-        let old_bytes =
-            crate::cfe::encode(crate::cfe::CfeMessageType::SessionState, &wrapper).unwrap();
-
-        // import_session_bytes handles CfeSessionStateV1 and LegacyJson only.
-        // CfeSessionJsonWrapperV1 (old orchestrator format) is handled by import_session_cfe.
-        let alice_client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
-        let mut restored = SessionLifecycleManager::new(alice_client, "alice".to_string());
-        let result = restored.import_session_bytes(&bob_device_id, &old_bytes);
-        assert!(
-            result.is_err(),
-            "import_session_bytes does not handle CfeSessionJsonWrapperV1 — use import_session_cfe"
-        );
-    }
-
     // ── ACK cache is not snapshotted (orchestrator blob stays bounded) ────────
     //
     // Field devices were observed carrying a 90 KB orchestrator blob that grew

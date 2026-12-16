@@ -9,7 +9,7 @@ pub enum CfeMessageType {
     PrivateKeys = 0x01,
     SessionState = 0x02,
     OtpkBundle = 0x03,
-    RegistrationBundle = 0x04,
+    // 0x04 was a registration bundle nothing ever wrote. Do not reuse the number.
     OrchestratorState = 0x05,
 
     // Post-Quantum
@@ -59,7 +59,6 @@ impl CfeMessageType {
             0x01 => Self::PrivateKeys,
             0x02 => Self::SessionState,
             0x03 => Self::OtpkBundle,
-            0x04 => Self::RegistrationBundle,
             0x05 => Self::OrchestratorState,
             0x20 => Self::KyberPrivateKeys,
             0x44 => Self::MlsStore,
@@ -77,49 +76,6 @@ impl CfeMessageType {
             0x7F => Self::Generic,
             _ => return None,
         })
-    }
-}
-
-impl TryFrom<u8> for CfeMessageType {
-    type Error = ();
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        Self::from_u8(value).ok_or(())
-    }
-}
-
-// ============================================================================
-// Storage CFE types
-// ============================================================================
-
-/// Registration bundle for sharing with contacts
-///_msg_type = 0x04
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CfeRegistrationBundleV1 {
-    #[serde(rename = "ver")]
-    pub version: u8,
-    #[serde(rename = "ik", with = "serde_bytes")]
-    pub identity_public: Vec<u8>,
-    #[serde(rename = "spk", with = "serde_bytes")]
-    pub signed_prekey_public: Vec<u8>,
-    #[serde(rename = "sig", with = "serde_bytes")]
-    pub signature: Vec<u8>,
-    #[serde(rename = "vk", with = "serde_bytes")]
-    pub verifying_key: Vec<u8>,
-    #[serde(rename = "suite")]
-    pub suite_id: u8,
-}
-
-impl Default for CfeRegistrationBundleV1 {
-    fn default() -> Self {
-        Self {
-            version: 1,
-            identity_public: Vec::new(),
-            signed_prekey_public: Vec::new(),
-            signature: Vec::new(),
-            verifying_key: Vec::new(),
-            suite_id: 0,
-        }
     }
 }
 
@@ -206,18 +162,6 @@ pub struct CfeLeftChainV1 {
     pub dh_pub: ByteBuf,
     #[serde(rename = "n")]
     pub reached: u32,
-}
-
-/// Thin CFE wrapper that stores a session as its raw JSON bytes with CRC32 protection.
-/// Used for Phase 4 migration — wraps the existing JSON session format so it gets
-/// integrity checking without requiring a full session state decomposition.
-/// msg_type = SessionState (0x02)
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CfeSessionJsonWrapperV1 {
-    #[serde(rename = "cid")]
-    pub contact_id: String,
-    #[serde(rename = "json")]
-    pub json_bytes: SecretBytes,
 }
 
 /// `PrekeyHeader` in a session record: public values only.
@@ -697,7 +641,6 @@ mod tests {
             (0x01, PrivateKeys),
             (0x02, SessionState),
             (0x03, OtpkBundle),
-            (0x04, RegistrationBundle),
             (0x05, OrchestratorState),
             (0x20, KyberPrivateKeys),
             (0x44, MlsStore),
