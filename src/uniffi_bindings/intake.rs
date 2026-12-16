@@ -4,15 +4,6 @@ use super::error::CryptoError;
 // vouched for the sender. See `crate::intake` and
 // construct-docs/decisions/contact-traffic-is-vouched-not-purchased.md.
 
-/// A fresh 32-byte `intake_key` for this account.
-///
-/// One per account. Every device of the account must end up holding *this* key rather than
-/// generating its own, or half the account's contacts would present a credential the server does
-/// not recognise.
-pub fn generate_intake_key() -> Vec<u8> {
-    crate::intake::generate_intake_key()
-}
-
 /// The intake epoch containing `unix_seconds` (one UTC day per epoch).
 ///
 /// Exported rather than left as `t / 86400` on each platform because the epoch is half of what the

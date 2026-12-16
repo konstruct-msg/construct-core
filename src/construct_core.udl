@@ -1,14 +1,12 @@
 namespace construct_core {
     // Device ID functions
     string derive_device_id(bytes identity_public_key);
-    string format_federated_id(string device_id, string server_hostname);
 
     // Intake credentials — what a sealed envelope carries instead of a Privacy Pass
     // token when the recipient has vouched for the sender. The tag is per RECIPIENT and
     // identical for every sender holding the key, which is what keeps it from becoming a
     // pseudonymous sender handle. See construct-docs/decisions/
     // contact-traffic-is-vouched-not-purchased.md.
-    bytes generate_intake_key();
     u64 intake_epoch(u64 unix_seconds);
     [Throws=CryptoError]
     bytes intake_tag(bytes intake_key, string recipient_account_id, u64 epoch);
@@ -366,11 +364,6 @@ namespace construct_core {
     // A bundle refused as stale (PeerSpkStale { age_secs }): refetch after a wait, or open
     // degraded now. Since 0.65; the wait itself is the platform's.
     StaleSpkPlan plan_stale_spk(u64 age_secs);
-
-    /// Classify a message: can it open a receiving session? One rule, one implementation —
-    /// every client asks rather than reimplements. A handshake header (the KEM ciphertext) opens
-    /// at any message number.
-    ReceivingInitKind receiving_init_kind(ReceivingInitCarrier carrier);
 
     /// Every device that must receive its own ciphertext of an outgoing message.
     /// The caller owns the account-space facts — whose devices these are, and whether the
@@ -1630,11 +1623,6 @@ namespace construct_core {
     [Throws=CryptoError]
     RecoverySigned sign_recovery_claim(string mnemonic, i64 timestamp, string device_id, bytes verifying_key, bytes identity_public);
 
-    // Timing: the one traffic-shaping export left. Cover traffic (`TrafficProtectionManager`)
-    // was retired in 0.55.0 — dummies cost network and battery and no client ever sent one
-    // (construct-docs/decisions/cover-traffic-retired.md).
-    u64 recommended_send_delay_ms(boolean is_high_priority, float battery_level);
-
     // ── Post-Quantum KEM (ML-KEM-1024) ───────────────────────────────────────
     // The handshake runs ML-KEM inside the core; nothing on the platform calls it for sessions.
     // History transfer encapsulates to a peer's Kyber SPK with this, and the receiving side
@@ -1715,15 +1703,6 @@ enum ReceivingInitKind {
 dictionary WireSummary {
     u32 message_number;
     ReceivingInitKind init_kind;
-};
-
-/// The wire-visible shape of a queued message, for `receiving_init_kind`.
-/// No ciphertext: deciding whether a message *could* open a session must not require its body.
-dictionary ReceivingInitCarrier {
-    u32 message_number;
-    u32 one_time_prekey_id;
-    u32 kem_ciphertext_bytes;
-    u32 pq_message_epoch;
 };
 
 /// What to do with a bundle refused as stale. See orchestration::stale_spk_plan.

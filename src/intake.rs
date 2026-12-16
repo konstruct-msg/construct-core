@@ -151,14 +151,14 @@ pub fn intake_offer(
     }
 }
 
-/// A fresh `intake_key`. A platform mints through [`intake_mint`], which names the generation.
+/// A fresh `intake_key`. Callers mint through [`intake_mint`], which names the generation.
 ///
 /// One per account, not per device: every device of the account derives the same tags, and a
 /// device linked later receives this key over the account's own sync channel rather than
 /// generating its own — two keys for one account would mean half the contacts hold a credential
 /// the server does not recognise. Until 2026-10-29 the platforms did generate one per device, and
 /// that is how ~30% of tags in production came to be unrecognised.
-pub fn generate_intake_key() -> Vec<u8> {
+fn generate_intake_key() -> Vec<u8> {
     let mut key = vec![0u8; INTAKE_KEY_LEN];
     rand::rngs::OsRng.fill_bytes(&mut key);
     key

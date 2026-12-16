@@ -68,7 +68,7 @@ construct-core/
 │   ├── group/                     # MLS (RFC 9420) group state store
 │   ├── cfe/                       # CFE binary envelopes + record types
 │   ├── wire_payload.rs, intake.rs # message wire format and intake
-│   ├── traffic_protection/        # padding and send-delay timing (cover traffic retired in 0.55.0)
+│   ├── traffic_protection/        # padding
 │   ├── uniffi_bindings.rs         # UniFFI FFI surface (iOS/macOS/Android)
 │   ├── construct_core.udl         # UniFFI interface definition
 │   ├── pow.rs                     # Argon2id proof-of-work
@@ -225,9 +225,9 @@ bundle then rejects.
 
 ### Traffic protection
 
-PKCS#7-style padding to fixed blocks is applied inside the ratchet. Cover traffic and timing
-helpers are exported for the platform to schedule. Dummy messages carry a plaintext marker so the
-server can drop them — they hide patterns from a network observer, not from the server.
+PKCS#7-style padding to fixed blocks is applied inside the ratchet: an observer sees the size
+class of a message, not its length. There is no cover traffic (retired in 0.55.0) and no random
+delay before a send (removed in 0.99.0).
 
 ## Features
 

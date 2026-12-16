@@ -47,7 +47,7 @@ pub use orchestrator::{OpenRefusal, Orchestrator, PeekVerdict, SealedOpen};
 pub use pq_prekey_plan::{
     KyberPrekeyOffer, PqxdhChoice, PqxdhContext, PqxdhOffer, PqxdhRefusal, plan_pqxdh,
 };
-pub use receiving_init_plan::{ReceivingInitCarrier, ReceivingInitKind, receiving_init_kind};
+pub use receiving_init_plan::{ReceivingInitKind, receiving_init_kind};
 pub use reorder_stats::ReorderStats;
 pub use send_plan::{DeliveryAudience, DeliveryTarget, plan_send};
 pub use session_lifecycle::{DecryptResult, SessionLifecycleManager};

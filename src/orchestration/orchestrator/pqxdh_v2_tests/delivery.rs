@@ -300,8 +300,7 @@ fn two_sides_opening_at_once_converge_on_one_state() {
 /// The first message is lost; the second carries the same header and opens the session.
 /// Until 2026-09-27 only message 0 could open, and a lost one cost the pair a reset.
 ///
-/// Mutation: restore `message_number != 0 → MidRatchet` in `receiving_init_kind` — this
-/// reddens.
+/// Mutation: skip a carrier whose `message_number` is not 0 in `open_receiving` — this reddens.
 #[test]
 fn a_lost_first_message_costs_nothing() {
     let ((mut alice, alice_id), (mut bob, bob_id)) = named_pair();

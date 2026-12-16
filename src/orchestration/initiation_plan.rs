@@ -1,48 +1,12 @@
-//! Whether to open a session with a device right now, and as which side.
+//! Whether to open a session with a device right now.
 //!
-//! # Why this is here and not in a client
+//! Decided here because two clients must answer it alike: one that opens a session with nothing to
+//! put in it spends a one-time prekey of the peer, and the peer may be opening its own at the same
+//! moment. Measured 2026-09-04: such an opening after a restart cost 32 seconds of silence and
+//! seven prekeys between two devices.
 //!
-//! "May I initiate?" is the same class of question as "which sessions does this operation touch":
-//! two clients must answer it compatibly or the session does not form. This settles whether to
-//! walk into a collision — and a client that decides it locally decides it differently, silently,
-//! because the symptom is not an error.
-//! It is a conversation that stops for as long as the recovery takes.
-//!
-//! # The run this is written from
-//!
-//! Devices 2026-09-04, one account and one device on each side, after A deleted the chat:
-//!
-//! ```text
-//! 12:28:13  A  deletes the chat → END_SESSION → archives its own session
-//! 12:28:19  B  receives END_SESSION → archives → "re-init as natural INITIATOR"
-//! 12:29:24  B  relaunches
-//! 12:30:11  B  no session after restart → proactive init → INITIATOR session created
-//! 12:30:44  A  its user types           → proactive init
-//! 12:30:59  A  init succeeds — two INITIATOR sessions now exist, different root keys
-//! 12:30:59  B  DR diverged
-//! 12:31:15  A  DR diverged
-//! 12:31:16  A  RESPONDER fallback opens a receiving session
-//! 12:31:32  A  four messages appear at once
-//! ```
-//!
-//! Thirty-two seconds of silence, four messages batched, seven one-time prekeys spent between the
-//! two devices. Ranking the pair could not have helped: each side was **alone** when it decided, so
-//! there was no pair to rank. By the time there was, both had already spent a prekey on a session the
-//! other could not read.
-//!
-//! # The rule
-//!
-//! A session is opened when there is something to put in it. B's initiation at 12:30:11 carried
-//! nothing — it was "no session after a restart", and that is the initiation that should not have
-//! happened. Waiting costs nothing there: whatever B eventually wants to send *is* the reason to
-//! open, and it opens then.
-//!
-//! Two peers who both have something to send still both open. Since 2026-09-27 that is not a
-//! collision to rank: each keeps both states, and the first message either side reads settles on
-//! one (`construct-docs/decisions/sessions-renew-by-sending.md`). The tie-break that ranked the
-//! pair went with the one-state record that needed it.
-//!
-//! See `construct-docs/decisions/a-peer-is-a-set-of-devices.md` for why plans live here at all.
+//! Two peers who both have something to send still both open. Each keeps both states, and the first
+//! message either side reads settles on one (`construct-docs/decisions/sessions-renew-by-sending.md`).
 
 /// What to do about opening a session with one device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +43,7 @@ impl InitiationDecision {
 /// decision over them is made here so that two clients make the same one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitiationContext {
-    /// We sent a `SESSION_RESET_INIT` to this device and it is neither acknowledged nor expired.
+    /// We are opening a session with this device right now (bundle fetch and init).
     pub our_init_in_flight: bool,
     /// We have the peer's init in hand — received, not yet completed.
     pub peer_init_in_flight: bool,
@@ -90,14 +54,13 @@ pub struct InitiationContext {
 
 /// Decide whether to open a session with `peer_device_id` right now.
 ///
-/// The order of the arms is the content. Each one is a case the 2026-09-04 run produced or would
-/// have produced:
+/// The order of the arms is the content:
 ///
 /// 1. **Ours is in flight** — join it. A second prekey spent for nothing.
 /// 2. **Theirs is in hand** — open from it. Initiating as well would be harmless — both states are
 ///    kept and one wins on the first read — but it spends a prekey for a state that loses.
 /// 3. **We have something to send** — initiate.
-/// 4. **Otherwise** — wait. This is B at 12:30:11.
+/// 4. **Otherwise** — wait: whatever is sent later is the reason to open, and it opens then.
 pub fn plan_initiation(ctx: &InitiationContext) -> InitiationDecision {
     if ctx.our_init_in_flight {
         return InitiationDecision::JoinInFlight;

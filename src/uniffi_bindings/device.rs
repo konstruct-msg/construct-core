@@ -171,12 +171,6 @@ pub fn derive_device_id(identity_public_key: Vec<u8>) -> String {
     crate::device_id::derive_device_id(&identity_public_key)
 }
 
-/// Format federated identifier
-/// UniFFI wrapper - accepts owned Strings
-pub fn format_federated_id(device_id: String, server_hostname: String) -> String {
-    crate::device_id::format_federated_id(&device_id, &server_hostname)
-}
-
 /// Compute a Safety Number for two Construct devices.
 ///
 /// Returns a 60-digit string (12 groups of 5, space-separated) that both parties

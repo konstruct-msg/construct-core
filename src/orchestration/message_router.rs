@@ -85,18 +85,12 @@ pub enum RoutingDecision {
 /// Whether `msg`'s header is a session opener — the classifier `open_receiving` uses, over
 /// the header the core parses itself. An unparseable payload opens nothing.
 pub(crate) fn opens_session(msg: &IncomingMessage) -> bool {
-    use crate::orchestration::receiving_init_plan::{
-        ReceivingInitCarrier, ReceivingInitKind, receiving_init_kind,
-    };
+    use crate::orchestration::receiving_init_plan::{ReceivingInitKind, receiving_init_kind};
     let Ok(header) = crate::wire_payload::unpack(&msg.wire_payload) else {
         return false;
     };
-    receiving_init_kind(&ReceivingInitCarrier {
-        message_number: header.message_number,
-        one_time_prekey_id: header.one_time_prekey_id,
-        kem_ciphertext_bytes: header.kem_ciphertext.as_ref().map_or(0, |k| k.len() as u32),
-        pq_message_epoch: header.pq_message_epoch,
-    }) == ReceivingInitKind::Handshake
+    receiving_init_kind(header.kem_ciphertext.as_deref().unwrap_or_default())
+        == ReceivingInitKind::Handshake
 }
 
 /// A raw incoming message before decryption.

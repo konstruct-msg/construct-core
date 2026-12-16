@@ -3,12 +3,6 @@ use super::super::sealed::{EnvelopeOpened, FirstFlightOpened, OpenedSealed};
 
 use super::OrchestratorCore;
 
-/// Get recommended send delay based on priority and battery
-pub fn recommended_send_delay_ms(is_high_priority: bool, battery_level: f32) -> u64 {
-    crate::traffic_protection::recommended_send_delay(is_high_priority, battery_level).as_millis()
-        as u64
-}
-
 pub struct RustAckStore {
     inner: std::sync::Mutex<crate::orchestration::AckStore>,
 }

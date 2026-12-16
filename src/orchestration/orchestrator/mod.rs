@@ -521,9 +521,7 @@ impl Orchestrator {
     /// instead of telling the peer to start over.
     pub fn open_receiving(&mut self, device: &str) -> ReceivingOpen {
         use crate::crypto::sealed_sender::SenderRefusal;
-        use crate::orchestration::receiving_init_plan::{
-            ReceivingInitCarrier, ReceivingInitKind, receiving_init_kind,
-        };
+        use crate::orchestration::receiving_init_plan::{ReceivingInitKind, receiving_init_kind};
 
         let now = self.clock.now_secs() as i64;
         let mut last_error = None;
@@ -534,13 +532,7 @@ impl Orchestrator {
             let Ok(first) = IncomingFirstMessage::from_wire_payload(&carrier.wire_payload) else {
                 continue;
             };
-            let shape = ReceivingInitCarrier {
-                message_number: first.message_number,
-                one_time_prekey_id: first.one_time_prekey_id,
-                kem_ciphertext_bytes: first.kem_ciphertext.len() as u32,
-                pq_message_epoch: first.pq_message_epoch,
-            };
-            if receiving_init_kind(&shape) != ReceivingInitKind::Handshake {
+            if receiving_init_kind(&first.kem_ciphertext) != ReceivingInitKind::Handshake {
                 continue;
             }
             let checked = carrier
