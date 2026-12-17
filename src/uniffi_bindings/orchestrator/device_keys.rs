@@ -7,6 +7,7 @@ use super::super::keys::{KyberPrekeyUpload, OtpkPair, RegistrationBundleFields, 
 use super::super::sealed::{CertificateVerdict, SenderCertificate};
 
 use super::OrchestratorCore;
+use crate::invite::{Invite, InviteError, InviteUse};
 
 impl OrchestratorCore {
     /// Typed registration bundle fields — raw bytes across the FFI boundary.
@@ -100,6 +101,18 @@ impl OrchestratorCore {
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         orch.sign_with_device_key(&message)
             .map_err(|_| CryptoError::InitializationFailed)
+    }
+
+    pub fn mint_invite(
+        &self,
+        user_id: String,
+        server: String,
+        addr: Vec<u8>,
+        purpose: InviteUse,
+        now_s: i64,
+    ) -> Result<Invite, InviteError> {
+        let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        orch.mint_invite(&user_id, &server, &addr, purpose, now_s)
     }
 
     pub fn open_sealed_to_device(&self, sealed_box: Vec<u8>) -> Result<Vec<u8>, CryptoError> {

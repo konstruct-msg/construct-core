@@ -103,9 +103,6 @@ pub(crate) mod log_fingerprint;
 /// Secret bytes: zeroed on drop, redacted in `Debug`, serde-identical to `ByteBuf`
 pub use crate::utils::secret_bytes::SecretBytes;
 
-/// Invite crypto - dynamic contact invites with ephemeral keys
-pub mod invite_crypto;
-
 /// Account recovery via BIP39 mnemonic + SLIP-0010 Ed25519 HD derivation
 pub mod recovery;
 

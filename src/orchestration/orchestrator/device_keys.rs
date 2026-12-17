@@ -1,7 +1,9 @@
 //! Device-key operations, prekey inventory, and the history key adapter.
 
 use super::Orchestrator;
+use crate::device_id::derive_device_id;
 use crate::history::{HistoryFailure, session::DeviceKeys};
+use crate::invite::{Invite, InviteError, InviteUse};
 use zeroize::Zeroizing;
 
 impl Orchestrator {
@@ -33,11 +35,39 @@ impl Orchestrator {
     // `get_identity_key_bytes`, a Keychain copy of either) to do the operation itself. The secret
     // is borrowed here and never copied out.
 
-    /// Ed25519 over `message` with this device's signing key: device auth, invites.
+    /// Ed25519 over `message` with this device's signing key: device auth.
     pub fn sign_with_device_key(&self, message: &[u8]) -> Result<Vec<u8>, String> {
         self.lifecycle
             .sign_with_device_key(message)
             .map_err(|e| e.to_string())
+    }
+
+    /// A fresh invite from this device. The device it names is derived from the key it is signed
+    /// beside, as a redeemer checks it.
+    pub fn mint_invite(
+        &self,
+        user_id: &str,
+        server: &str,
+        addr: &[u8],
+        purpose: InviteUse,
+        now: i64,
+    ) -> Result<Invite, InviteError> {
+        let identity = self
+            .get_registration_bundle_fields()
+            .map_err(|_| InviteError::SigningFailed)?
+            .identity_public;
+        Invite::mint(
+            user_id,
+            derive_device_id(&identity),
+            server,
+            addr,
+            purpose,
+            now,
+            |message| {
+                self.sign_with_device_key(message)
+                    .map_err(|_| InviteError::SigningFailed)
+            },
+        )
     }
 
     /// Open a box sealed to this device's X25519 identity key — a sender certificate, a

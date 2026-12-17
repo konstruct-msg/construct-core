@@ -57,7 +57,6 @@ construct-core/
 │   │   ├── kyber_prekey_auth.rs   # Kyber prekey signature check + PQ-authentication label
 │   │   ├── sealed_sender/         # sealed-sender box + sender certificates
 │   │   ├── device_copy_tag.rs     # per-message tag naming the device a copy is for
-│   │   ├── invite_crypto.rs       # contact invites with ephemeral keys
 │   │   ├── recovery.rs            # BIP39 account recovery
 │   │   ├── social_recovery.rs     # Shamir social recovery (SLIP-39 word list)
 │   │   ├── key_transparency.rs    # RFC 6962-style Merkle proof verification

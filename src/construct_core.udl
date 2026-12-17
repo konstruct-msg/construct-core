@@ -188,16 +188,6 @@ namespace construct_core {
     /// alone, base64url or base64.
     [Throws=InviteError]
     Invite invite_parse(string text);
-    /// An unsigned invite from this device with a fresh `jti`. Sign `invite_canonical` with
-    /// `OrchestratorCore.sign_with_device_key`, then `invite_signed`.
-    [Throws=InviteError]
-    Invite invite_draft(string user_id, string device_id, string server, string? username, u32 ttl, bytes addr, i64 now_s);
-    /// The string the issuing device signs.
-    [Throws=InviteError]
-    string invite_canonical(Invite invite);
-    /// The draft with `signature`, once it verifies under `verifying_key`.
-    [Throws=InviteError]
-    Invite invite_signed(Invite draft, bytes signature, bytes verifying_key);
     [Throws=InviteError]
     bytes invite_encode(Invite invite);
     /// base64url of `invite_encode`: what a QR shows as text.
@@ -733,7 +723,7 @@ interface ReactionDecision {
     DropInvalid();
 };
 
-/// A contact invite, v5 (`invite_decode`). `sig` is empty in a draft.
+/// A contact invite, v5 (`invite_decode`, `OrchestratorCore.mint_invite`).
 dictionary Invite {
     u8 v;
     string jti;
@@ -762,6 +752,17 @@ enum InviteError {
     /// The device the server names for the inviter is not the one in the invite.
     "DeviceMismatch",
     "BadSignature",
+    /// This device could not sign its own invite.
+    "SigningFailed",
+};
+
+/// What an invite is minted for: how long it lives and whether it names its issuer.
+[Enum]
+interface InviteUse {
+    /// Shown on a screen: five minutes, with the username, so the new contact sees who it added.
+    Qr(string? username);
+    /// Sent through other messengers, which keep the links they carry: twelve hours, no username.
+    Link();
 };
 
 /// Content type 27. A field of the wrong length reads as null.
@@ -1502,15 +1503,6 @@ interface ClassicCryptoCore {
 };
 
 // ============================================================================
-// Invite Crypto (Dynamic Contact Invites)
-// ============================================================================
-
-dictionary EphemeralKeyPair {
-    bytes secret_key;
-    bytes public_key;
-};
-
-// ============================================================================
 // Account Recovery (BIP39 + SLIP-0010 Ed25519)
 // ============================================================================
 
@@ -1587,13 +1579,6 @@ namespace construct_core {
     /// Ed25519 signature over bundle_data_json with the key record's signing key.
     [Throws=CryptoError]
     bytes sign_bundle_data_with_keys(bytes keys, bytes bundle_data_json);
-
-    // Invite Crypto Functions
-    [Throws=CryptoError]
-    EphemeralKeyPair generate_ephemeral_keypair();
-    
-    [Throws=CryptoError]
-    boolean verify_invite_signature(string data, bytes signature, bytes verifying_key);
 
     // ── Account recovery phrase (BIP39) ──────────────────────────────────────
 
@@ -2256,10 +2241,14 @@ interface OrchestratorCore {
     // the secret out (`get_signing_key_bytes`, `get_identity_key_bytes`, a Keychain copy) and
     // doing the operation in CryptoKit / Tink or through a free function taking the secret.
 
-    /// Ed25519 over `message` with this device's signing key (device auth, invites). The same
-    /// signature `sign_invite_data` / CryptoKit made from the exported key: Ed25519 is deterministic.
+    /// Ed25519 over `message` with this device's signing key: device auth.
     [Throws=CryptoError]
     bytes sign_with_device_key(bytes message);
+
+    /// A fresh invite from this device, signed. `server` may be a URL; `addr` is this account's
+    /// address. `invite_encode`, `invite_text` and `invite_link` write it out.
+    [Throws=InviteError]
+    Invite mint_invite(string user_id, string server, bytes addr, InviteUse purpose, i64 now_s);
 
     /// Open a box sealed to this device's X25519 identity key (`sealed_seal_sender_cert`,
     /// `seal_to_device_key`): a sender certificate, a sibling's device metadata. A box sealed to
