@@ -672,7 +672,7 @@ fn encode_cert(cert: &SenderCertificate) -> Vec<u8> {
     out
 }
 
-/// `open_sealed` returns the route `sealed_route` chose and its answer, for every route the
+/// `open_sealed` returns the route `SealedInner` names and its answer, for every route the
 /// platform used to branch on by hand. Garbage names no writer and is refused.
 ///
 /// Mutation: route a first flight to the certificate path — the trust and payload redden.

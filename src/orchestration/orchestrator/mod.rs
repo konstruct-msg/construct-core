@@ -141,7 +141,7 @@ impl From<String> for OpenRefusal {
     }
 }
 
-/// A sealed delivery opened by `Orchestrator::open_sealed`: the route `sealed_route` chose and its
+/// A sealed delivery opened by `Orchestrator::open_sealed`: the route it names and its
 /// answer. This is what the platform's sender resolution used to compute across three separate
 /// calls and a hand-parsed `SealedInner`; the route is decided here, so no client reads
 /// `SealedInner` fields or branches on them again (construct-docs TODO 140).
@@ -640,7 +640,7 @@ impl Orchestrator {
 
     /// Open a sealed delivery (`SealedInner`) and return who wrote it and what it carries.
     ///
-    /// The route is read here (`sealed_route`), not by the platform: a session envelope, a first
+    /// The route is read here (`SealedInner::read`), not by the platform: a session envelope, a first
     /// flight, or a sender certificate sealed to this device. Changes nothing — the platform then
     /// opens the session (`open_receiving` / `MessageReceived`) or hands the body over as before.
     ///
@@ -648,10 +648,12 @@ impl Orchestrator {
     /// platform that keeps a KT-verified key per contact composes its own label on top of it.
     pub fn open_sealed(&self, sealed_inner: &[u8]) -> Result<SealedOpen, String> {
         use crate::crypto::sealed_sender::decode_sender_certificate;
-        use crate::crypto::sealed_sender::sealed_inner::{self, SealedRoute, sealed_route};
+        use crate::crypto::sealed_sender::sealed_inner::{SealedInner, SealedRoute};
 
-        match sealed_route(sealed_inner) {
-            Some(SealedRoute::SessionEnvelope(envelope)) => {
+        let inner = SealedInner::read(sealed_inner)
+            .ok_or_else(|| "SEALED_OPEN: no writer named".to_string())?;
+        match inner.route {
+            SealedRoute::SessionEnvelope(envelope) => {
                 let opened = self
                     .open_envelope(envelope)
                     .ok_or_else(|| "SEALED_OPEN: no session envelope pair matched".to_string())?;
@@ -663,7 +665,7 @@ impl Orchestrator {
                     retired: opened.retired,
                 })
             }
-            Some(SealedRoute::FirstFlight(sealed)) => {
+            SealedRoute::FirstFlight(sealed) => {
                 let opened = self.open_first_flight(sealed)?;
                 let certificate = decode_sender_certificate(&opened.certificate)?;
                 let trust = certificate.verdict(&self.server_trust, self.clock.now_secs() as i64);
@@ -673,10 +675,10 @@ impl Orchestrator {
                     certificate,
                     trust,
                     first_flight_payload: opened.wire_payload,
-                    content_type: sealed_inner::content_type(sealed_inner),
+                    content_type: inner.content_type,
                 })
             }
-            Some(SealedRoute::SenderCertificate(ciphertext)) => {
+            SealedRoute::SenderCertificate(ciphertext) => {
                 let cert_bytes = self.open_sealed_to_device(ciphertext)?;
                 let certificate = decode_sender_certificate(&cert_bytes)?;
                 let trust = certificate.verdict(&self.server_trust, self.clock.now_secs() as i64);
@@ -685,11 +687,10 @@ impl Orchestrator {
                     writer_device: certificate.device_id.clone(),
                     certificate,
                     trust,
-                    content_type: sealed_inner::content_type(sealed_inner),
-                    encrypted_payload: sealed_inner::encrypted_payload(sealed_inner),
+                    content_type: inner.content_type,
+                    encrypted_payload: inner.encrypted_payload.to_vec(),
                 })
             }
-            None => Err("SEALED_OPEN: no writer named".to_string()),
         }
     }
 
@@ -720,7 +721,7 @@ impl Orchestrator {
     /// one question (construct-docs `decisions/notification-extension-reads-only.md`).
     ///
     /// `sealed_inner` is the delivery's `SealedInner` as the server returned it; the route is read
-    /// here (`sealed_route`), not by the platform. For a session envelope this runs what
+    /// here (`SealedInner::read`), not by the platform. For a session envelope this runs what
     /// `MessageReceived` runs after its ACK check: the router and the classification of
     /// `decrypted_actions`. It returns only the verdict, and no action leaves, so nothing is
     /// saved, sent or marked outside this instance. Meant for a throwaway instance built from a
@@ -740,12 +741,12 @@ impl Orchestrator {
         sealed_inner: &[u8],
         load_session: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     ) -> PeekVerdict {
-        use crate::crypto::sealed_sender::sealed_inner::{SealedRoute, sealed_route};
+        use crate::crypto::sealed_sender::sealed_inner::{SealedInner, SealedRoute};
 
         // No ACK cache check: the exported state carries none (`processed_ids` is written
         // empty), and the app's processed ids live in its own store. What the app read is known
         // here only by its key being spent.
-        match sealed_route(sealed_inner) {
+        match SealedInner::read(sealed_inner).map(|inner| inner.route) {
             Some(SealedRoute::SessionEnvelope(envelope)) => {
                 self.peek_envelope(message_id, envelope, load_session)
             }
