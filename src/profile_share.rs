@@ -8,7 +8,7 @@
 //! until 0.88 iOS, Android and construct-client each carried both
 //! (`decisions/profile-share-is-a-typed-versioned-state.md`).
 
-use crate::protobuf_wire::{Value, fields, tag, write_varint};
+use crate::protobuf_wire::{FieldWriter, Value, fields};
 
 /// AES-256.
 const MEDIA_KEY_LEN: usize = 32;
@@ -80,12 +80,12 @@ impl AvatarRef {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(96);
-        put_bytes(&mut out, 1, self.media_id.as_bytes());
-        put_bytes(&mut out, 2, self.media_url.as_bytes());
-        put_bytes(&mut out, 3, &self.media_key);
-        put_bytes(&mut out, 4, self.mime_type.as_bytes());
-        out
+        let mut w = FieldWriter::default();
+        w.bytes(1, self.media_id.as_bytes());
+        w.bytes(2, self.media_url.as_bytes());
+        w.bytes(3, &self.media_key);
+        w.bytes(4, self.mime_type.as_bytes());
+        w.out
     }
 }
 
@@ -129,23 +129,15 @@ impl SharedProfile {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(160);
-        put_bytes(&mut out, 1, self.display_name.as_bytes());
-        if self.edited_at_ms != 0 {
-            out.push(tag(2, 0));
-            write_varint(self.edited_at_ms, &mut out);
-        }
+        let mut w = FieldWriter::default();
+        w.bytes(1, self.display_name.as_bytes());
+        w.varint(2, self.edited_at_ms);
         match &self.avatar {
-            ProfileAvatar::Set { avatar } => {
-                let inner = avatar.encode();
-                out.push(tag(3, 2));
-                write_varint(inner.len() as u64, &mut out);
-                out.extend_from_slice(&inner);
-            }
-            ProfileAvatar::Removed => out.extend_from_slice(&[tag(4, 0), 1]),
+            ProfileAvatar::Set { avatar } => w.always_bytes(3, &avatar.encode()),
+            ProfileAvatar::Removed => w.bool(4, true),
             ProfileAvatar::Unchanged => {}
         }
-        out
+        w.out
     }
 
     /// Whether to apply this profile over the one held, and what then happens to the avatar.
@@ -172,14 +164,6 @@ impl SharedProfile {
         let name = self.display_name.trim();
         (!name.is_empty() && !construct_rules::names::is_generated(name, sender_id))
             .then(|| name.to_string())
-    }
-}
-
-fn put_bytes(out: &mut Vec<u8>, number: u8, b: &[u8]) {
-    if !b.is_empty() {
-        out.push(tag(number, 2));
-        write_varint(b.len() as u64, out);
-        out.extend_from_slice(b);
     }
 }
 

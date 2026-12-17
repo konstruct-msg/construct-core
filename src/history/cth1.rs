@@ -15,6 +15,7 @@
 
 use super::wire::{self, Body};
 use super::{HistoryFailure, MAX_RECORD_BYTES, ct_eq, record_type};
+use crate::protobuf_wire::FieldWriter;
 
 pub const MAGIC: [u8; 4] = *b"CTH1";
 pub const VERSION: u8 = 0x01;
@@ -566,19 +567,13 @@ impl Writer {
         if media_id.is_empty() {
             return Err(HistoryFailure::Malformed);
         }
-        let mut head = Vec::with_capacity(media_id.len() + mime_type.len() + 16);
-        head.push(wire::tag(1, 2));
-        wire::write_varint(media_id.len() as u64, &mut head);
-        head.extend_from_slice(media_id.as_bytes());
-        if !mime_type.is_empty() {
-            head.push(wire::tag(2, 2));
-            wire::write_varint(mime_type.len() as u64, &mut head);
-            head.extend_from_slice(mime_type.as_bytes());
-        }
+        let mut head = FieldWriter::default();
+        head.bytes(1, media_id.as_bytes());
+        head.bytes(2, mime_type.as_bytes());
         if byte_len > 0 {
-            head.push(wire::tag(3, 2));
-            wire::write_varint(byte_len, &mut head);
+            head.bytes_head(3, byte_len);
         }
+        let head = head.out;
         if head.len() > MEDIA_HEAD_CAP {
             return Err(HistoryFailure::Malformed);
         }

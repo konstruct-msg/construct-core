@@ -87,24 +87,10 @@ impl<'a> SealedInner<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protobuf_wire::{bytes_field as field, varint_field};
 
     fn route(sealed_inner: &[u8]) -> Option<SealedRoute<'_>> {
         SealedInner::read(sealed_inner).map(|inner| inner.route)
-    }
-
-    fn field(number: u32, bytes: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_varint(u64::from(number) << 3 | 2, &mut out);
-        wire::write_varint(bytes.len() as u64, &mut out);
-        out.extend_from_slice(bytes);
-        out
-    }
-
-    fn varint_field(number: u32, value: u64) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_varint(u64::from(number) << 3, &mut out);
-        wire::write_varint(value, &mut out);
-        out
     }
 
     #[test]

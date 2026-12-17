@@ -1,6 +1,7 @@
 //! Incoming certificates, envelopes, and notification extension reads.
 
 use super::*;
+use crate::protobuf_wire::{FieldWriter, bytes_field};
 
 // ── open_receiving: the walk is the core's ─────────────────────────────────
 
@@ -631,45 +632,24 @@ fn an_established_session_writes_envelopes_the_reader_finds_by_tag() {
 // ── The notification extension's peek (decisions/notification-extension-reads-only.md) ──
 
 /// A `SealedInner` carrying `envelope`, as the server returns it.
-fn sealed_inner_with(field: u32, bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    crate::history::wire::write_varint(u64::from(field) << 3 | 2, &mut out);
-    crate::history::wire::write_varint(bytes.len() as u64, &mut out);
-    out.extend_from_slice(bytes);
-    out
-}
-
 fn sealed_envelope(envelope: &[u8]) -> Vec<u8> {
-    sealed_inner_with(21, envelope)
+    bytes_field(21, envelope)
 }
 
 /// The sender certificate's protobuf, as the server would have issued it. The reader is
 /// `decode_sender_certificate`; this is the test's writer.
 fn encode_cert(cert: &SenderCertificate) -> Vec<u8> {
-    fn bytes_field(out: &mut Vec<u8>, number: u32, bytes: &[u8]) {
-        crate::history::wire::write_varint(u64::from(number) << 3 | 2, out);
-        crate::history::wire::write_varint(bytes.len() as u64, out);
-        out.extend_from_slice(bytes);
-    }
-    fn varint_field(out: &mut Vec<u8>, number: u32, value: u64) {
-        crate::history::wire::write_varint(u64::from(number) << 3, out);
-        crate::history::wire::write_varint(value, out);
-    }
-    let mut out = Vec::new();
-    bytes_field(&mut out, 1, cert.user_id.as_bytes());
-    bytes_field(&mut out, 2, cert.domain.as_bytes());
-    bytes_field(&mut out, 3, &cert.identity_key);
-    bytes_field(&mut out, 4, cert.device_id.as_bytes());
-    varint_field(&mut out, 5, cert.issued_at as u64);
-    varint_field(&mut out, 6, cert.expires_at as u64);
-    bytes_field(&mut out, 7, &cert.signature);
-    if !cert.server_kid.is_empty() {
-        bytes_field(&mut out, 8, &cert.server_kid);
-    }
-    if !cert.server_signature_hybrid.is_empty() {
-        bytes_field(&mut out, 9, &cert.server_signature_hybrid);
-    }
-    out
+    let mut w = FieldWriter::default();
+    w.bytes(1, cert.user_id.as_bytes());
+    w.bytes(2, cert.domain.as_bytes());
+    w.bytes(3, &cert.identity_key);
+    w.bytes(4, cert.device_id.as_bytes());
+    w.int(5, cert.issued_at);
+    w.int(6, cert.expires_at);
+    w.bytes(7, &cert.signature);
+    w.bytes(8, &cert.server_kid);
+    w.bytes(9, &cert.server_signature_hybrid);
+    w.out
 }
 
 /// `open_sealed` returns the route `SealedInner` names and its answer, for every route the
@@ -719,7 +699,7 @@ fn open_sealed_names_the_writer_on_every_route() {
         .seal_first_flight(&b2_id, &b2_identity, &m0, &cert_bytes)
         .unwrap()
         .unwrap();
-    match b2.open_sealed(&sealed_inner_with(22, &sealed)).unwrap() {
+    match b2.open_sealed(&bytes_field(22, &sealed)).unwrap() {
         SealedOpen::FirstFlight {
             writer_account,
             writer_device,
@@ -746,11 +726,7 @@ fn open_sealed_names_the_writer_on_every_route() {
     let sealed_cert =
         crate::crypto::sealed_sender::seal_to_x25519_public(&encode_cert(&cert), &b3_identity)
             .unwrap();
-    let inner = [
-        sealed_inner_with(3, &sealed_cert),
-        sealed_inner_with(4, b"body"),
-    ]
-    .concat();
+    let inner = [bytes_field(3, &sealed_cert), bytes_field(4, b"body")].concat();
     match b3.open_sealed(&inner).unwrap() {
         SealedOpen::CertSealed {
             writer_account,
@@ -910,7 +886,7 @@ fn whatever_a_peek_cannot_read_is_unreadable() {
     let mut peek = peek_of(&bob, &bob_id);
     let mut sessions = stored_sessions(&bob);
     assert_eq!(
-        peek.peek_sealed("ff", &sealed_inner_with(22, b"first flight"), &mut sessions),
+        peek.peek_sealed("ff", &bytes_field(22, b"first flight"), &mut sessions),
         PeekVerdict::Unreadable,
         "a first flight is not peeked"
     );
