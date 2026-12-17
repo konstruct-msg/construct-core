@@ -2274,6 +2274,11 @@ interface OrchestratorCore {
 
     boolean has_session(string contact_id);
 
+    // Which devices of one person a frame that opens no session goes to (a delivery receipt, a
+    // contact card): every one of device_ids with a session to write on. Pass the whole set, never
+    // one device of it. Since 0.104.
+    sequence<string> plan_control(sequence<string> device_ids);
+
     // Whether the next open with contact_id goes without a one-time prekey (the peer said it does
     // not hold the one it would be given). Ask before fetching the bundle, so as not to spend one
     // of the peer's on the server; the open drops it either way. Since 0.64.
@@ -3623,6 +3628,12 @@ interface LocalStore {
     /// Give up the messages whose other parts did not come within seven days, and name them.
     [Throws=LocalStoreError]
     sequence<LocalLostMessage> give_up_message_parts(i64 now);
+
+    /// The peer's end-to-end receipt (type 14): `peer_id` is the account it came from. Our messages
+    /// to them become delivered; one not here yet, written on another device of ours, goes in
+    /// delivered when its copy is inserted. Returns the rows that changed. Since 0.104.
+    [Throws=LocalStoreError]
+    sequence<string> record_delivery_receipt(string peer_id, sequence<string> message_ids, i64 received_at);
 
     /// A second request for the same copy keeps the first row. Returns whether it was new.
     [Throws=LocalStoreError]

@@ -1,10 +1,14 @@
-//! Delivery bookkeeping: server ids, deduplication, messages that come in parts, and resends.
+//! Delivery bookkeeping: server ids, deduplication, messages that come in parts, receipts, and
+//! resends.
 
+use construct_rules::chat::message_order;
+use construct_rules::receiving::delivery_receipt::{self, Named};
 use construct_rules::receiving::message_parts::{self, Part, Step, Whole};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::Result;
-use crate::model::{LostMessage, MessagePart, PartOutcome, PendingResend};
+use crate::model::{LostMessage, Message, MessagePart, PartOutcome, PendingResend, delivery};
+use crate::observer::Table;
 
 use super::Store;
 
@@ -186,6 +190,70 @@ impl Store {
         Ok(lost)
     }
 
+    // MARK: - Delivery receipts
+
+    /// Take the end-to-end receipt of account `peer_id` for `message_ids`, as
+    /// `receiving::delivery_receipt` decides: ours become delivered, and one not here yet is
+    /// remembered for `insert_message`. A delivered row still waiting for its server order takes
+    /// its own time, since nothing else will place it. Returns the rows that changed.
+    pub fn record_delivery_receipt(
+        &self,
+        peer_id: &str,
+        message_ids: &[String],
+        received_at: i64,
+    ) -> Result<Vec<String>> {
+        let changed = {
+            let mut conn = self.lock();
+            let tx = conn.transaction()?;
+            tx.execute(
+                "DELETE FROM early_receipts WHERE received_at < ?1",
+                [delivery_receipt::forgotten_before_ms(received_at)],
+            )?;
+            let mut changed = Vec::new();
+            for id in message_ids {
+                let row = receipted_row(&tx, id)?;
+                let named = row.as_ref().map(|r| Named {
+                    sent_by_me: r.sent_by_me,
+                    to: &r.to,
+                });
+                match (delivery_receipt::read(peer_id, id, named), row) {
+                    (delivery_receipt::Step::Deliver, Some(row)) => {
+                        if deliver(&tx, &row)? {
+                            changed.push(row.id);
+                        }
+                    }
+                    (delivery_receipt::Step::Hold, _) => {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO early_receipts (message_id, peer_id, received_at)
+                             VALUES (?1, ?2, ?3)",
+                            params![
+                                id.to_ascii_lowercase(),
+                                peer_id.to_ascii_lowercase(),
+                                received_at
+                            ],
+                        )?;
+                    }
+                    _ => {}
+                }
+            }
+            tx.execute(
+                "DELETE FROM early_receipts WHERE peer_id = ?1 AND rowid NOT IN
+                    (SELECT rowid FROM early_receipts WHERE peer_id = ?1
+                     ORDER BY received_at DESC, rowid DESC LIMIT ?2)",
+                params![
+                    peer_id.to_ascii_lowercase(),
+                    delivery_receipt::MAX_HELD_PER_PEER
+                ],
+            )?;
+            tx.commit()?;
+            changed
+        };
+        if !changed.is_empty() {
+            self.notify(Table::Messages, changed.clone());
+        }
+        Ok(changed)
+    }
+
     // MARK: - Pending resends
 
     /// Queue a resend. A second request for the same copy keeps the first row, its age and its
@@ -255,6 +323,76 @@ impl Store {
             [cutoff],
         )? as u64)
     }
+}
+
+/// What a receipt needs of the message it names.
+struct Receipted {
+    id: String,
+    sent_by_me: bool,
+    to: String,
+    timestamp: i64,
+    order_key: String,
+}
+
+/// The message a receipt names: by our id, whatever its case, or by the id the server gave a
+/// sealed copy of it.
+fn receipted_row(conn: &Connection, named: &str) -> Result<Option<Receipted>> {
+    let lower = named.to_ascii_lowercase();
+    Ok(conn
+        .query_row(
+            "SELECT id, is_sent_by_me, to_user_id, timestamp, order_key FROM messages
+             WHERE id IN (?1, ?2, ?3,
+                (SELECT local_id FROM server_message_ids WHERE server_id = ?2),
+                (SELECT upper(local_id) FROM server_message_ids WHERE server_id = ?2))
+             LIMIT 1",
+            params![named, lower, named.to_ascii_uppercase()],
+            |row| {
+                Ok(Receipted {
+                    id: row.get(0)?,
+                    sent_by_me: row.get(1)?,
+                    to: row.get(2)?,
+                    timestamp: row.get(3)?,
+                    order_key: row.get(4)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn deliver(conn: &Connection, row: &Receipted) -> Result<bool> {
+    let order_key = if row.order_key.starts_with(message_order::pending_prefix()) {
+        message_order::local(row.timestamp, &row.id)
+    } else {
+        row.order_key.clone()
+    };
+    Ok(conn.execute(
+        "UPDATE messages SET delivery_status = ?2, order_key = ?3
+         WHERE id = ?1 AND (delivery_status != ?2 OR order_key != ?3)",
+        params![row.id, delivery::DELIVERED, order_key],
+    )? > 0)
+}
+
+/// Apply the receipts that came before `m`, just inserted, and forget them.
+pub(super) fn apply_early_receipts(conn: &Connection, m: &Message) -> rusqlite::Result<()> {
+    let from = {
+        let mut stmt = conn
+            .prepare_cached("DELETE FROM early_receipts WHERE message_id = ?1 RETURNING peer_id")?;
+        stmt.query_map([m.id.to_ascii_lowercase()], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let named = Named {
+        sent_by_me: m.is_sent_by_me,
+        to: &m.to_user_id,
+    };
+    if from.iter().any(|peer| {
+        delivery_receipt::read(peer, &m.id, Some(named)) == delivery_receipt::Step::Deliver
+    }) {
+        conn.execute(
+            "UPDATE messages SET delivery_status = ?2 WHERE id = ?1",
+            params![m.id, delivery::DELIVERED],
+        )?;
+    }
+    Ok(())
 }
 
 /// The parts held of one message, `key` being its sender and id, without their bytes.

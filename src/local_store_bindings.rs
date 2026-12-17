@@ -941,6 +941,15 @@ impl LocalStore {
         Ok(all(self.with(|s| s.give_up_message_parts(now))?))
     }
 
+    pub fn record_delivery_receipt(
+        &self,
+        peer_id: String,
+        message_ids: Vec<String>,
+        received_at: i64,
+    ) -> Result<Vec<String>> {
+        self.with(|s| s.record_delivery_receipt(&peer_id, &message_ids, received_at))
+    }
+
     pub fn queue_resend(&self, resend: LocalPendingResend) -> Result<bool> {
         self.with(|s| s.queue_resend(&resend.into()))
     }

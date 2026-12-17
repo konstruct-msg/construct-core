@@ -123,6 +123,8 @@ fn a_client_writes_reads_pages_and_hears_about_it() {
     );
     assert_eq!(earlier[0].body, [1, 2, 3]);
     assert_eq!(store.search("hello".into(), 5).unwrap()[0].message_id, "m1");
+    let receipt = store.record_delivery_receipt("b".into(), vec!["m1".into()], 1);
+    assert_eq!(receipt.unwrap(), ["m1"]);
 
     assert_eq!(
         seen.lock()
@@ -130,7 +132,7 @@ fn a_client_writes_reads_pages_and_hears_about_it() {
             .iter()
             .map(|(t, _)| t.as_str())
             .collect::<Vec<_>>(),
-        ["contacts", "chats", "messages", "messages"]
+        ["contacts", "chats", "messages", "messages", "messages"]
     );
 }
 

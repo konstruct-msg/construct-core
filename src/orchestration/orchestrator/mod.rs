@@ -25,6 +25,7 @@ use crate::orchestration::decryption_error::DecryptionError;
 use crate::orchestration::decryption_error::DecryptionErrorHint;
 use crate::orchestration::message_router::{IncomingMessage, MessageRouter, RoutingDecision};
 use crate::orchestration::opens_in_flight::OpensInFlight;
+use crate::orchestration::send_plan::plan_send;
 use crate::orchestration::session_lifecycle::SessionLifecycleManager;
 use crate::wire_payload::WireMessage;
 
@@ -239,6 +240,19 @@ impl Orchestrator {
     pub fn has_session_for_sending(&mut self, contact_id: &str) -> bool {
         self.lifecycle.retire_stale_handshake(contact_id);
         self.lifecycle.has_active_session(contact_id)
+    }
+
+    /// Which of `device_ids`, the devices of one person, a frame that opens nothing goes to: a
+    /// receipt, a contact card. Every one a message to them can be written to now, so each learns
+    /// what the others do; one without a session is left out, since opening it would spend a
+    /// one-time prekey on a frame the next message repeats or does without. The caller's order,
+    /// each once.
+    pub fn plan_control(&mut self, device_ids: &[String]) -> Vec<String> {
+        plan_send(device_ids, &[], "", false)
+            .into_iter()
+            .map(|target| target.device_id)
+            .filter(|device| self.has_session_for_sending(device))
+            .collect()
     }
 
     /// `retire_stale_handshake` for every device with a current state (the GC sweep), and the

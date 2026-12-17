@@ -98,6 +98,12 @@ impl OrchestratorCore {
         orch.has_session_for_sending(&contact_id)
     }
 
+    /// `Orchestrator::plan_control`.
+    pub fn plan_control(&self, device_ids: Vec<String>) -> Vec<String> {
+        let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        orch.plan_control(&device_ids)
+    }
+
     pub fn init_session(
         &self,
         contact_id: String,

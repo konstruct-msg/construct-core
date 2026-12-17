@@ -6,6 +6,7 @@ use crate::error::Result;
 use crate::model::{DeliveryStatus, Message, SearchHit, delivery};
 use crate::observer::Table;
 
+use super::delivery::apply_early_receipts;
 use super::reactions::delete_reactions_on;
 use super::sql::phrase;
 use super::{Insert, Store};
@@ -13,7 +14,8 @@ use super::{Insert, Store};
 impl Store {
     /// Add a message unless one with its id is there. `search_text` — what the message says, as
     /// the client extracted it from the body — goes into the full-text index; `None` for bodies
-    /// with nothing to find (media, control).
+    /// with nothing to find (media, control). One whose receipt came first goes in delivered
+    /// (`record_delivery_receipt`).
     pub fn insert_message(&self, m: &Message, search_text: Option<&str>) -> Result<Insert> {
         let inserted = {
             let mut conn = self.lock();
@@ -447,6 +449,9 @@ pub(super) fn insert_message_in(
              SELECT rowid, ?2 FROM messages WHERE id = ?1",
             params![m.id, text],
         )?;
+    }
+    if added {
+        apply_early_receipts(tx, m)?;
     }
     Ok(added)
 }
