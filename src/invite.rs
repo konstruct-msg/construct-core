@@ -238,7 +238,7 @@ impl Invite {
         if !is_device_id(&self.device_id) {
             return Err(InviteError::Malformed("device id"));
         }
-        if self.server.is_empty() || self.server.len() > 255 || !self.server.contains('.') {
+        if self.server.len() > 255 || !self.server.contains('.') || self.server.contains('|') {
             return Err(InviteError::Malformed("server"));
         }
         if self.ts <= 0 {
@@ -621,6 +621,25 @@ mod tests {
         assert_eq!((qr.ttl, qr.un.as_deref()), (QR_TTL_SECONDS, Some("alice")));
         let link = mint("konstruct.cc", &ADDR, InviteUse::Link).unwrap();
         assert_eq!((link.ttl, link.un), (LINK_TTL_SECONDS, None));
+    }
+
+    /// The signed string joins its fields with `|`. Were one allowed in the server, a signed invite
+    /// could be read again with the server, the time and the username cut elsewhere.
+    #[test]
+    fn one_signature_is_for_one_invite() {
+        let signed = mint("konstruct.cc", &ADDR, qr("a|1790009999|b")).unwrap();
+        let moved = Invite {
+            server: "konstruct.cc|1790000000|a".into(),
+            ts: 1_790_009_999,
+            un: Some("b".into()),
+            ..signed.clone()
+        };
+        assert_eq!(moved.canonical(), signed.canonical());
+        let vk = signing_key().verifying_key().to_bytes();
+        assert_eq!(
+            moved.verify(&vk, &IDENTITY, moved.ts),
+            Err(InviteError::Malformed("server"))
+        );
     }
 
     #[test]
