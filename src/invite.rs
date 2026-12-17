@@ -16,6 +16,7 @@
 //! - An invite lives `min(ttl, LINK_TTL_SECONDS)` from `ts`: the server clamps a longer one, so a
 //!   client does the same.
 
+use crate::byte_reader::{ByteReader, CutShort};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -260,7 +261,7 @@ pub fn draft(
 
 /// `CIv1` bytes, as a QR in byte mode carries them. Every check but the clock and the signature.
 pub fn decode(data: &[u8]) -> Result<Invite> {
-    let mut r = Reader { data, at: 0 };
+    let mut r = ByteReader::new(data);
     if r.take(4)? != MAGIC {
         return Err(InviteError::Malformed("not an invite"));
     }
@@ -274,7 +275,8 @@ pub fn decode(data: &[u8]) -> Result<Invite> {
     let jti = uuid_string(r.take(16)?);
     let uuid = uuid_string(r.take(16)?);
     let device_id = hex::encode(r.take(DEVICE_ID_LEN)?);
-    let ts = i64::try_from(r.u64()?).map_err(|_| InviteError::Malformed("timestamp"))?;
+    let ts = i64::try_from(u64::from_be_bytes(r.array()?))
+        .map_err(|_| InviteError::Malformed("timestamp"))?;
     let sig = r.take(SIG_LEN)?.to_vec();
     let server_len = usize::from(r.u8()?);
     let server = utf8(r.take(server_len)?, "server")?;
@@ -284,9 +286,9 @@ pub fn decode(data: &[u8]) -> Result<Invite> {
     } else {
         None
     };
-    let ttl = r.u32()?;
+    let ttl = u32::from_be_bytes(r.array()?);
     let addr = r.take(ADDR_LEN)?.to_vec();
-    if r.at != data.len() {
+    if !r.rest().is_empty() {
         return Err(InviteError::Malformed("trailing bytes"));
     }
     let invite = Invite {
@@ -392,34 +394,9 @@ fn utf8(b: &[u8], field: &'static str) -> Result<String> {
     String::from_utf8(b.to_vec()).map_err(|_| InviteError::Malformed(field))
 }
 
-struct Reader<'a> {
-    data: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let end = self.at.checked_add(n).filter(|&e| e <= self.data.len());
-        let end = end.ok_or(InviteError::Malformed("cut short"))?;
-        let slice = &self.data[self.at..end];
-        self.at = end;
-        Ok(slice)
-    }
-
-    fn u8(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_be_bytes(
-            self.take(4)?.try_into().expect("4 bytes"),
-        ))
-    }
-
-    fn u64(&mut self) -> Result<u64> {
-        Ok(u64::from_be_bytes(
-            self.take(8)?.try_into().expect("8 bytes"),
-        ))
+impl From<CutShort> for InviteError {
+    fn from(_: CutShort) -> Self {
+        Self::Malformed("cut short")
     }
 }
 

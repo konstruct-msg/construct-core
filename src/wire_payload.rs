@@ -22,6 +22,7 @@
 //!
 //! The server stores and forwards the payload opaquely without inspecting its contents.
 
+use crate::byte_reader::{ByteReader, CutShort};
 use crate::suite_id::SuiteID;
 use ratchet::{AD_VERSION_HEADER, AD_VERSION_LEGACY, PqRatchetWireField};
 
@@ -196,14 +197,14 @@ pub fn pack(m: &WireMessage) -> Result<Vec<u8>, WirePayloadError> {
 /// Read one message. Everything is strict: the payload comes from the network, and only `pack`
 /// writes it.
 pub fn unpack(data: &[u8]) -> Result<WireMessage, WirePayloadError> {
-    let mut r = Reader { data, at: 0 };
-    let message_number = r.u32()?;
+    let mut r = ByteReader::new(data);
+    let message_number = r.u32_le()?;
     let dh_public_key = r.array()?;
-    let one_time_prekey_id = r.u32()?;
-    let kyber_otpk_id = r.u32()?;
-    let kem_len = usize::from(r.u16()?);
-    let previous_chain_length = r.u32()?;
-    let wire_suite_id = r.u16()?;
+    let one_time_prekey_id = r.u32_le()?;
+    let kyber_otpk_id = r.u32_le()?;
+    let kem_len = usize::from(r.u16_le()?);
+    let previous_chain_length = r.u32_le()?;
+    let wire_suite_id = r.u16_le()?;
 
     let flag = |flag: u16| wire_suite_id & flag != 0;
     let suite_id = wire_suite_id & !WIRE_FLAGS;
@@ -227,20 +228,20 @@ pub fn unpack(data: &[u8]) -> Result<WireMessage, WirePayloadError> {
 
     let (mut pq_message_epoch, mut pq_key_index, mut pq_ratchet_field) = (0, 0, None);
     if suite_id == PQ_RATCHET_SUITE {
-        pq_message_epoch = r.u32()?;
+        pq_message_epoch = r.u32_le()?;
         pq_key_index = r.leb128()?;
         if pq_message_epoch == 0 && pq_key_index != 0 {
             return Err(WirePayloadError::PqKeyIndexWithoutEpoch(pq_key_index));
         }
-        let [field_type] = r.array()?;
+        let field_type = r.u8()?;
         pq_ratchet_field = match field_type {
             0 => None,
             1 => Some(PqRatchetWireField::PublicKey {
-                epoch: r.u32()?,
+                epoch: r.u32_le()?,
                 key: r.sized()?.to_vec(),
             }),
             2 => Some(PqRatchetWireField::Ciphertext {
-                epoch: r.u32()?,
+                epoch: r.u32_le()?,
                 ek_hash: r.array()?,
                 ct: r.sized()?.to_vec(),
             }),
@@ -248,7 +249,7 @@ pub fn unpack(data: &[u8]) -> Result<WireMessage, WirePayloadError> {
         };
     }
 
-    let sealed_box = data[r.at..].to_vec();
+    let sealed_box = r.rest().to_vec();
     if sealed_box.is_empty() {
         return Err(WirePayloadError::TooShort(data.len()));
     }
@@ -274,38 +275,25 @@ pub fn unpack(data: &[u8]) -> Result<WireMessage, WirePayloadError> {
     })
 }
 
-/// The payload and how much of it is read. Every read past its end is `TooShort`.
-struct Reader<'a> {
-    data: &'a [u8],
-    at: usize,
+impl From<CutShort> for WirePayloadError {
+    fn from(CutShort(len): CutShort) -> Self {
+        Self::TooShort(len)
+    }
 }
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], WirePayloadError> {
-        let (taken, _) = self.data[self.at..]
-            .split_at_checked(n)
-            .ok_or(WirePayloadError::TooShort(self.data.len()))?;
-        self.at += n;
-        Ok(taken)
-    }
-
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], WirePayloadError> {
-        let mut out = [0; N];
-        out.copy_from_slice(self.take(N)?);
-        Ok(out)
-    }
-
-    fn u16(&mut self) -> Result<u16, WirePayloadError> {
+/// The fields only this format has.
+impl<'a> ByteReader<'a> {
+    fn u16_le(&mut self) -> Result<u16, CutShort> {
         self.array().map(u16::from_le_bytes)
     }
 
-    fn u32(&mut self) -> Result<u32, WirePayloadError> {
+    fn u32_le(&mut self) -> Result<u32, CutShort> {
         self.array().map(u32::from_le_bytes)
     }
 
     /// Bytes behind their u16 length (`write_sized`).
-    fn sized(&mut self) -> Result<&'a [u8], WirePayloadError> {
-        let len = self.u16()?;
+    fn sized(&mut self) -> Result<&'a [u8], CutShort> {
+        let len = self.u16_le()?;
         self.take(usize::from(len))
     }
 
@@ -313,7 +301,7 @@ impl<'a> Reader<'a> {
         if !present {
             return Ok(None);
         }
-        let len = usize::from(self.u16()?);
+        let len = usize::from(self.u16_le()?);
         if len != KEM_IDENTITY_OBJECT_SIZE {
             return Err(WirePayloadError::KemIdentityObjectSize(len));
         }
@@ -326,7 +314,7 @@ impl<'a> Reader<'a> {
     fn leb128(&mut self) -> Result<u32, WirePayloadError> {
         let mut value = 0;
         for i in 0..5 {
-            let [byte] = self.array()?;
+            let byte = self.u8()?;
             let group = u32::from(byte & 0x7f);
             if i == 4 && group > 0x0f {
                 break;
@@ -881,9 +869,9 @@ mod tests {
             let mut out = Vec::new();
             write_leb128(&mut out, value);
             assert_eq!(out, bytes, "{value}");
-            let mut r = Reader { data: &out, at: 0 };
+            let mut r = ByteReader::new(&out);
             assert_eq!(r.leb128().unwrap(), value);
-            assert_eq!(r.at, bytes.len());
+            assert!(r.rest().is_empty(), "{value}");
         }
         for bad in [
             vec![0x80, 0x00],                   // 0 in two bytes
@@ -893,7 +881,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    Reader { data: &bad, at: 0 }.leb128(),
+                    ByteReader::new(&bad).leb128(),
                     Err(WirePayloadError::NonCanonicalKeyIndex)
                 ),
                 "{bad:02x?}"
