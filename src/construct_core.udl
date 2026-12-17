@@ -1889,6 +1889,50 @@ interface MailboxGapState {
     bytes to_bytes();
 };
 
+/// One delivery receipt to send: to account `peer_id`, naming `message_ids`. `only_devices` empty
+/// means every device `plan_control` names; otherwise the ones an earlier attempt missed. `id` is
+/// what `settled` names it by.
+dictionary OwedReceipt {
+    u64 id;
+    string peer_id;
+    sequence<string> message_ids;
+    sequence<string> only_devices;
+};
+
+/// The delivery receipts this device owes: which messages one receipt names, when it leaves, and
+/// when one the server refused goes again (construct-rules `owed_receipts`). The platform keeps
+/// `to_bytes` after every change, wakes at `next_due`, sends what `take_due` gives and answers with
+/// `settled`. `grid_phase_ms` is given on a path someone may be watching (VEIL), drawn at random
+/// once per launch; null on the direct path. Since 0.105.
+interface OwedReceiptsState {
+    constructor();
+
+    /// As they were kept. Bytes that are not owed receipts start it empty (the reason is logged).
+    [Name=from_bytes]
+    constructor(bytes kept);
+
+    /// A message of account `peer_id` is in the transcript. False: its receipt is already on the way.
+    boolean owe(string peer_id, string message_id, i64 now_ms);
+
+    /// The receipts to send now. One never `settled` comes back when its wait is over.
+    sequence<OwedReceipt> take_due(i64 now_ms, i64? grid_phase_ms);
+
+    /// The receipts to send beside a message the person is sending to `peer_id` right now.
+    sequence<OwedReceipt> take_for(string peer_id, i64 now_ms);
+
+    /// It was sent; `missed_devices` did not take it and get it again later. Empty: nobody missed
+    /// it, or it is not to be sent at all (receipts switched off, the person blocked since).
+    void settled(u64 id, sequence<string> missed_devices);
+
+    /// When to call `take_due` next; null when nothing is owed.
+    i64? next_due(i64 now_ms, i64? grid_phase_ms);
+
+    boolean is_empty();
+
+    [Throws=CryptoError]
+    bytes to_bytes();
+};
+
 /// A block the person wants the server to hold, or to lift, not yet answered (construct-rules
 /// `block_sync`).
 dictionary BlockWish {
