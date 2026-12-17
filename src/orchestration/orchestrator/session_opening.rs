@@ -2,9 +2,10 @@
 
 use std::collections::HashSet;
 
-use super::{IncomingFirstMessage, KyberBundleKeys, OpenRefusal, Orchestrator};
+use super::{KyberBundleKeys, OpenRefusal, Orchestrator};
 use crate::orchestration::session_lifecycle::SessionLifecycleManager;
 use crate::orchestration::session_machine::Event as SessionEvent;
+use crate::wire_payload::WireMessage;
 
 impl Orchestrator {
     /// Open a session to `contact_id` from its fetched bundle — PQXDH v2.
@@ -261,14 +262,20 @@ impl Orchestrator {
         )
     }
 
+    /// PQXDH v2 responder: the ML-KEM part of a first message, decapsulated with our own Kyber
+    /// prekey. Returns the Kyber public key and the shared secret for `PqxdhInput`.
+    ///
+    /// A first message without a ciphertext comes from a build this one does not talk to
+    /// (`PQXDH_REQUIRED`). A prekey this device no longer
+    /// holds — a one-time key already burned, a signed prekey past its 14 days — means the
+    /// session cannot be derived at all (`PQXDH_KEY_UNAVAILABLE`).
     fn responder_kem(
         lifecycle: &SessionLifecycleManager,
         ratchet_suite_id: u16,
-        pqxdh_v2: bool,
         kyber_prekey_id: u32,
         kem_ciphertext: &[u8],
     ) -> Result<(Vec<u8>, crate::crypto::SecretBytes), String> {
-        if !pqxdh_v2 || kem_ciphertext.is_empty() {
+        if kem_ciphertext.is_empty() {
             return Err(
                 "PQXDH_REQUIRED: first message without a PQXDH v2 handshake — the sender's \
                  build predates the cutover"
@@ -322,7 +329,7 @@ impl Orchestrator {
         &mut self,
         contact_id: &str,
         remote_identity: &[u8],
-        first_message: &IncomingFirstMessage,
+        first_message: &WireMessage,
     ) -> Result<Vec<u8>, String> {
         Self::init_responder_session(
             &mut self.lifecycle,
@@ -337,7 +344,7 @@ impl Orchestrator {
         &mut self,
         contact_id: &str,
         remote_identity: &[u8],
-        first_message: &IncomingFirstMessage,
+        first_message: &WireMessage,
     ) -> Result<Vec<u8>, String> {
         let kyber_prekeys_dirty = &mut self.kyber_prekeys_dirty;
         self.lifecycle.reopen_with(contact_id, |lifecycle| {
@@ -356,51 +363,15 @@ impl Orchestrator {
         kyber_prekeys_dirty: &mut bool,
         contact_id: &str,
         remote_identity: &[u8],
-        first_message: &IncomingFirstMessage,
+        first_message: &WireMessage,
     ) -> Result<Vec<u8>, String> {
         use crate::crypto::messaging::double_ratchet::EncryptedRatchetMessage;
 
-        let sealed_box = &first_message.content;
-        if sealed_box.len() < 12 {
-            return Err("sealed_box too short".to_string());
-        }
-        let nonce = sealed_box[..12].to_vec();
-        let ciphertext = sealed_box[12..].to_vec();
-
-        let dh_public_key: [u8; 32] = first_message
-            .ephemeral_public_key
-            .clone()
-            .try_into()
-            .map_err(|_| "ephemeral_public_key must be 32 bytes".to_string())?;
-
-        let encrypted_first_message = EncryptedRatchetMessage {
-            dh_public_key,
-            message_number: first_message.message_number,
-            ciphertext,
-            nonce,
-            previous_chain_length: 0,
-            // Carry the DR message's NEGOTIATED suite / PQ tags from the wire — NOT the bundle's
-            // crypto suite. The responder must reconstruct the exact AEAD associated data the
-            // initiator authenticated; defaulting these to the bundle suite made PQ-ratchet msg0
-            // fail to decrypt (task #12). The key index rides with the epoch.
-            suite_id: first_message.suite_id,
-            pq_message_epoch: first_message.pq_message_epoch,
-            pq_key_index: first_message.pq_key_index,
-            pq_ratchet_field: first_message.pq_ratchet_field.clone(),
-            // A first flight is the initiator's: it names a KEM identity key, it never answers one.
-            identity_proof_ciphertext: None,
-            ad_version: first_message.ad_version,
-        };
-
-        let kyber_prekey_id = first_message.kyber_prekey_id;
-        let kem_ciphertext = &first_message.kem_ciphertext;
-        let (kyber_public, shared) = Self::responder_kem(
-            lifecycle,
-            encrypted_first_message.suite_id,
-            first_message.pqxdh_v2,
-            kyber_prekey_id,
-            kem_ciphertext,
-        )?;
+        let message = EncryptedRatchetMessage::from_wire(first_message)?;
+        let kyber_prekey_id = first_message.kyber_otpk_id;
+        let kem_ciphertext = first_message.kem_ciphertext.as_deref().unwrap_or_default();
+        let (kyber_public, shared) =
+            Self::responder_kem(lifecycle, message.suite_id, kyber_prekey_id, kem_ciphertext)?;
         let (kem_identity, answer) =
             Self::admit_kem_identity(lifecycle, contact_id, first_message.kem_identity.as_deref())?;
         let pq = crate::crypto::handshake::PqxdhInput {
@@ -413,7 +384,7 @@ impl Orchestrator {
         let plaintext = lifecycle.init_pqxdh_responder(
             contact_id,
             remote_identity,
-            &encrypted_first_message,
+            &message,
             first_message.one_time_prekey_id,
             &pq,
         )?;
@@ -475,7 +446,8 @@ impl Orchestrator {
             .identity_for_opening(&self.server_trust, self.clock.now_secs() as i64)
             .map_err(|refusal| format!("SENDER_CERTIFICATE_REFUSED: {refusal:?}"))?
             .to_vec();
-        let first = IncomingFirstMessage::from_wire_payload(wire_payload)?;
+        let first = crate::wire_payload::unpack(wire_payload)
+            .map_err(|e| format!("wire_payload unpack failed: {e}"))?;
         let device = certificate.device_id.clone();
         let plaintext = self.reopen_responder_session(&device, &identity, &first)?;
         Ok((device, plaintext))

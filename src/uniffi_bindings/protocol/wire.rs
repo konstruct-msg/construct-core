@@ -1,7 +1,7 @@
 use super::super::error::CryptoError;
 use super::session::ReceivingInitKind;
 
-/// Mirrors the UDL `WirePayload` dictionary and `wire_payload::DecodedWirePayload`.
+/// Mirrors the UDL `WirePayload` dictionary and `wire_payload::WireMessage`.
 /// The canonical binary layout lives in `wire_payload.rs`; this is just the FFI
 /// shuttle so platform SDKs pack/unpack via the core instead of duplicating it.
 #[derive(Debug, Clone)]
@@ -17,7 +17,7 @@ pub struct WirePayload {
     pub pq_message_epoch: u32,
     /// PQ-ratchet sparse PQ-ratchet field, serialized (empty = none). Opaque to the transport.
     pub pq_ratchet_field: Vec<u8>,
-    /// The wire carried `PQXDH_V2_FLAG`.
+    /// The message carries a PQXDH v2 handshake: `kem_ciphertext` is present.
     pub pqxdh_v2: bool,
     /// The initiator's ML-KEM-1024 identity key, on a first flight.
     pub kem_identity: Option<Vec<u8>>,
@@ -59,18 +59,18 @@ pub fn wire_payload_unpack(data: Vec<u8>) -> Result<WirePayload, CryptoError> {
             detail: format!("wire_payload_unpack: {e}"),
         })?;
     Ok(WirePayload {
-        dh_public_key: decoded.dh_public_key,
+        dh_public_key: decoded.dh_public_key.to_vec(),
         message_number: decoded.message_number,
         one_time_prekey_id: decoded.one_time_prekey_id,
         kyber_otpk_id: decoded.kyber_otpk_id,
         previous_chain_length: decoded.previous_chain_length,
         suite_id: decoded.suite_id,
-        kem_ciphertext: decoded.kem_ciphertext,
         sealed_box: decoded.sealed_box,
         pq_message_epoch: decoded.pq_message_epoch,
         pq_key_index: decoded.pq_key_index,
         pq_ratchet_field: pq_field_to_bytes(&decoded.pq_ratchet_field),
-        pqxdh_v2: decoded.pqxdh_v2,
+        pqxdh_v2: decoded.kem_ciphertext.is_some(),
+        kem_ciphertext: decoded.kem_ciphertext,
         kem_identity: decoded.kem_identity,
         identity_proof_ciphertext: decoded.identity_proof_ciphertext,
     })

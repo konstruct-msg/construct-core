@@ -3,11 +3,10 @@
 //! Verifies:
 //! - W1: pack/unpack round-trip preserves all fields
 //! - W2: unpack rejects payloads shorter than HEADER_SIZE
-//! - W3: pack rejects DH keys that aren't 32 bytes
 //! - W4: sealed_box is always at the end of the packed payload
 //! - W5: PQ-ratchet section round-trip (no field)
 
-use crate::wire_payload::{DecodedWirePayload, HEADER_SIZE, pack, unpack};
+use crate::wire_payload::{HEADER_SIZE, WireMessage, pack, unpack};
 
 /// W1: Round-trip invariant — unpack(pack(fields)) == fields
 /// Bounded sealed_box and kem_ciphertext for tractable verification.
@@ -26,27 +25,22 @@ fn proof_pack_unpack_roundtrip_no_pqc() {
     kani::assume(sealed_len >= 60 && sealed_len <= 128);
     let sealed_box: Vec<u8> = (0..sealed_len).map(|_| kani::any()).collect();
 
-    let packed = pack(
-        &dh_key,
-        msg_num,
-        otpk_id,
+    let packed = pack(&WireMessage {
+        dh_public_key: dh_key,
+        message_number: msg_num,
+        one_time_prekey_id: otpk_id,
         kyber_otpk_id,
-        prev_chain_len,
+        previous_chain_length: prev_chain_len,
         suite_id,
-        None,
-        None,
-        None,
-        &sealed_box,
-        0,
-        0,
-        None,
-    )
+        sealed_box: sealed_box.clone(),
+        ..Default::default()
+    })
     .unwrap();
 
     let decoded = unpack(&packed).unwrap();
 
     assert_eq!(decoded.message_number, msg_num);
-    assert_eq!(decoded.dh_public_key, dh_key.to_vec());
+    assert_eq!(decoded.dh_public_key, dh_key);
     assert_eq!(decoded.one_time_prekey_id, otpk_id);
     assert_eq!(decoded.kyber_otpk_id, kyber_otpk_id);
     assert_eq!(decoded.previous_chain_length, prev_chain_len);
@@ -74,34 +68,27 @@ fn proof_pack_unpack_roundtrip_with_pqc() {
     kani::assume(sealed_len >= 60 && sealed_len <= 128);
     let sealed_box: Vec<u8> = (0..sealed_len).map(|_| kani::any()).collect();
 
-    let packed = pack(
-        &dh_key,
-        msg_num,
-        otpk_id,
-        0,
-        0,
-        1,
-        Some(&kem_ct),
-        None,
-        None,
-        &sealed_box,
-        0,
-        0,
-        None,
-    )
+    let packed = pack(&WireMessage {
+        dh_public_key: dh_key,
+        message_number: msg_num,
+        one_time_prekey_id: otpk_id,
+        suite_id: 1,
+        kem_ciphertext: Some(kem_ct.clone()),
+        sealed_box: sealed_box.clone(),
+        ..Default::default()
+    })
     .unwrap();
 
     let decoded = unpack(&packed).unwrap();
 
     assert_eq!(decoded.message_number, msg_num);
-    assert_eq!(decoded.dh_public_key, dh_key.to_vec());
+    assert_eq!(decoded.dh_public_key, dh_key);
     assert_eq!(decoded.one_time_prekey_id, otpk_id);
     assert_eq!(
         decoded.kem_ciphertext.as_deref(),
         Some(kem_ct.as_slice()),
         "KEM ciphertext must round-trip"
     );
-    assert!(decoded.pqxdh_v2, "a KEM ciphertext sets the PQXDH v2 flag");
     assert_eq!(
         decoded.suite_id, 1,
         "the flag is stripped from the ratchet suite"
@@ -124,37 +111,6 @@ fn proof_unpack_rejects_too_short() {
     );
 }
 
-/// W3: pack rejects DH keys that aren't exactly 32 bytes
-#[kani::proof]
-fn proof_pack_rejects_bad_dh_key() {
-    let bad_len: usize = kani::any();
-    kani::assume(bad_len != 32 && bad_len < 64);
-
-    let bad_key: Vec<u8> = (0..bad_len).map(|_| kani::any()).collect();
-    let sealed_box: Vec<u8> = vec![0xAA; 60];
-
-    let result = pack(
-        &bad_key,
-        0,
-        0,
-        0,
-        0,
-        1,
-        None,
-        None,
-        None,
-        &sealed_box,
-        0,
-        0,
-        None,
-    );
-
-    assert!(
-        result.is_err(),
-        "DH key of length {bad_len} must be rejected"
-    );
-}
-
 /// W4: Packed payload length equals HEADER_SIZE + kem_len + sealed_box_len
 /// (plus PQ section for the PQ-ratchet suite)
 #[kani::proof]
@@ -165,21 +121,12 @@ fn proof_packed_length_correct() {
     kani::assume(sealed_len >= 60 && sealed_len <= 128);
     let sealed_box: Vec<u8> = (0..sealed_len).map(|_| kani::any()).collect();
 
-    let packed = pack(
-        &dh_key,
-        0,
-        0,
-        0,
-        0,
-        1,
-        None,
-        None,
-        None,
-        &sealed_box,
-        0,
-        0,
-        None,
-    )
+    let packed = pack(&WireMessage {
+        dh_public_key: dh_key,
+        suite_id: 1,
+        sealed_box: sealed_box.clone(),
+        ..Default::default()
+    })
     .unwrap();
 
     assert_eq!(
@@ -202,21 +149,16 @@ fn proof_pq_ratchet_no_field_roundtrip() {
     kani::assume(sealed_len >= 60 && sealed_len <= 128);
     let sealed_box: Vec<u8> = (0..sealed_len).map(|_| kani::any()).collect();
 
-    let packed = pack(
-        &dh_key,
-        42,
-        0,
-        0,
-        5,
-        4, // PQ_RATCHET
-        None,
-        None,
-        None,
-        &sealed_box,
-        pq_epoch,
-        pq_index,
-        None,
-    )
+    let packed = pack(&WireMessage {
+        dh_public_key: dh_key,
+        message_number: 42,
+        previous_chain_length: 5,
+        suite_id: 4,
+        sealed_box: sealed_box.clone(),
+        pq_message_epoch: pq_epoch,
+        pq_key_index: pq_index,
+        ..Default::default()
+    })
     .unwrap();
 
     // The section: epoch (4) + index (1 byte below 128) + type 0

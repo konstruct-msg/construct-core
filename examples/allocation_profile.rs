@@ -212,7 +212,7 @@ fn main() {
             unreachable!()
         };
         let d = construct_core::wire_payload::unpack(wire).unwrap();
-        let metadata = json!({"plaintext":len,"wire":wire.len(),"sealed":d.sealed_box.len(),"suite":d.suite_id,"epoch":d.pq_message_epoch,"pq_field":d.pq_ratchet_field.is_some(),"handshake":d.pqxdh_v2});
+        let metadata = json!({"plaintext":len,"wire":wire.len(),"sealed":d.sealed_box.len(),"suite":d.suite_id,"epoch":d.pq_message_epoch,"pq_field":d.pq_ratchet_field.is_some(),"handshake":d.kem_ciphertext.is_some()});
         let mut rows = Vec::new();
         for (name, passes, split) in [("P1", 1, false), ("P3", 3, false), ("P4", 3, true)] {
             rows.push(measure(&format!("payload/{name}/{len}"), &metadata, || {

@@ -70,7 +70,7 @@ fn respond(
         .get_registration_bundle_fields()
         .unwrap()
         .identity_public;
-    let first = IncomingFirstMessage::from_wire_payload(wire)?;
+    let first = crate::wire_payload::unpack(wire).map_err(|e| e.to_string())?;
     responder
         .init_receiving_with_identity(as_id, &identity, &first)
         .map(|plaintext| text_of(&plaintext))

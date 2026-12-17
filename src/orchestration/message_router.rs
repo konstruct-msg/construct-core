@@ -389,7 +389,7 @@ impl MessageRouter {
                 message_id: msg.message_id.clone(),
                 ratchet_key: crate::wire_payload::unpack(&msg.wire_payload)
                     .ok()
-                    .map(|header| header.dh_public_key),
+                    .map(|header| header.dh_public_key.to_vec()),
                 writer_certificate: msg.sender_certificate.clone().map(Box::new),
                 envelope_session: msg.envelope_session.clone(),
                 reason: e,
@@ -467,21 +467,14 @@ mod tests {
     /// A message whose header carries the initiator's handshake (a KEM ciphertext) — one that can
     /// open a session. The body is noise: routing decides on the header alone.
     fn msg(contact_id: &str, msg_id: &str, msg_num: u32) -> IncomingMessage {
-        let wire_payload = crate::wire_payload::pack(
-            &[3; 32],
-            msg_num,
-            0,
-            0,
-            0,
-            1,
-            Some(&[7; 1568]),
-            None,
-            None,
-            &[9; 40],
-            0,
-            0,
-            None,
-        )
+        let wire_payload = crate::wire_payload::pack(&crate::wire_payload::WireMessage {
+            dh_public_key: [3; 32],
+            message_number: msg_num,
+            suite_id: 1,
+            kem_ciphertext: Some(vec![7; 1568]),
+            sealed_box: vec![9; 40],
+            ..Default::default()
+        })
         .unwrap();
         IncomingMessage {
             sender_certificate: None,
@@ -685,9 +678,13 @@ mod tests {
     fn the_error_names_the_headers_key_and_the_certificates_identity() {
         let mut router = MessageRouter::new();
         let mut lifecycle = make_lifecycle("alice");
-        let wire_payload = crate::wire_payload::pack(
-            &[4; 32], 5, 0, 0, 0, 1, None, None, None, &[9; 40], 0, 0, None,
-        )
+        let wire_payload = crate::wire_payload::pack(&crate::wire_payload::WireMessage {
+            dh_public_key: [4; 32],
+            message_number: 5,
+            suite_id: 1,
+            sealed_box: vec![9; 40],
+            ..Default::default()
+        })
         .unwrap();
         let certificate = crate::crypto::sealed_sender::SenderCertificate {
             user_id: "bob-account".to_string(),

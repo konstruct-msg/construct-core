@@ -512,44 +512,24 @@ impl SessionLifecycleManager {
 
     // ── Decrypt ───────────────────────────────────────────────────────────────
 
-    /// Decrypt a wire payload (`wire_payload::pack`) and return the save the platform executes.
-    /// The JSON path beside it (`encrypt` / `decrypt` over a `WireMessage`) was removed on
-    /// 2026-09-28: a third carrier of the message, with no caller outside its own tests.
+    /// Decrypt a wire payload (`wire_payload::pack`) on the session with `contact_id`.
+    pub(super) fn open_wire_payload(
+        &mut self,
+        contact_id: &str,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let wire = crate::wire_payload::unpack(payload).map_err(|e| e.to_string())?;
+        let message = EncryptedRatchetMessage::from_wire(&wire)?;
+        self.decrypt_ratchet_message(contact_id, &message)
+    }
+
+    /// `open_wire_payload`, and the save of the advanced session the platform executes.
     pub fn decrypt_wire_payload(
         &mut self,
         contact_id: &str,
         payload: &[u8],
     ) -> Result<DecryptResult, String> {
-        use crate::wire_payload;
-
-        let decoded = wire_payload::unpack(payload).map_err(|e| e.to_string())?;
-
-        let dh: [u8; 32] = decoded
-            .dh_public_key
-            .try_into()
-            .map_err(|_| "dh_public_key must be 32 bytes".to_string())?;
-
-        if decoded.sealed_box.len() < 12 {
-            return Err("sealed_box too short (< 12 bytes)".to_string());
-        }
-        let nonce = decoded.sealed_box[..12].to_vec();
-        let ciphertext = decoded.sealed_box[12..].to_vec();
-
-        let msg = EncryptedRatchetMessage {
-            dh_public_key: dh,
-            message_number: decoded.message_number,
-            ciphertext,
-            nonce,
-            previous_chain_length: decoded.previous_chain_length,
-            suite_id: decoded.suite_id,
-            pq_message_epoch: decoded.pq_message_epoch,
-            pq_key_index: decoded.pq_key_index,
-            pq_ratchet_field: decoded.pq_ratchet_field,
-            identity_proof_ciphertext: decoded.identity_proof_ciphertext,
-            ad_version: decoded.ad_version,
-        };
-
-        let plaintext = self.decrypt_ratchet_message(contact_id, &msg)?;
+        let plaintext = self.open_wire_payload(contact_id, payload)?;
 
         let session_bytes = self.export_session_bytes_for(contact_id)?;
         let actions = vec![Action::SaveToSecureStore {
@@ -1708,21 +1688,12 @@ mod tests {
     #[test]
     fn a_sealed_box_shorter_than_its_nonce_is_refused_and_twelve_bytes_are_read() {
         let wire = |len: usize| {
-            crate::wire_payload::pack(
-                &[9; 32],
-                0,
-                0,
-                0,
-                0,
-                1,
-                None,
-                None,
-                None,
-                &vec![0; len],
-                0,
-                0,
-                None,
-            )
+            crate::wire_payload::pack(&crate::wire_payload::WireMessage {
+                dh_public_key: [9; 32],
+                suite_id: 1,
+                sealed_box: vec![0; len],
+                ..Default::default()
+            })
             .unwrap()
         };
         let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();

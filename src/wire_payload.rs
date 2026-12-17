@@ -25,13 +25,6 @@
 use crate::suite_id::SuiteID;
 use ratchet::{AD_VERSION_HEADER, AD_VERSION_LEGACY, PqRatchetWireField};
 
-const MSG_NUM_SIZE: usize = 4;
-const DH_KEY_SIZE: usize = 32;
-const OTPK_ID_SIZE: usize = 4;
-const KYBER_OTPK_ID_SIZE: usize = 4;
-const KEM_LEN_SIZE: usize = 2;
-const PREV_CHAIN_LEN_SIZE: usize = 4;
-const SUITE_ID_SIZE: usize = 2;
 /// Set in the wire `suite_id` of every message that carries a PQXDH v2 handshake (a KEM
 /// ciphertext): the initiator's first flight. The low byte stays the ratchet suite; `unpack`
 /// strips the bit, so everything past the wire sees the suite the AEAD authenticated.
@@ -56,19 +49,17 @@ const WIRE_FLAGS: u16 = PQXDH_V2_FLAG | KEM_IDENTITY_FLAG | IDENTITY_PROOF_FLAG 
 /// Size of the KEM identity key and of the answer to it (ML-KEM-1024).
 const KEM_IDENTITY_OBJECT_SIZE: usize = 1568;
 
-/// Fixed header size (no KEM ciphertext): 52 bytes.
-pub const HEADER_SIZE: usize = MSG_NUM_SIZE
-    + DH_KEY_SIZE
-    + OTPK_ID_SIZE
-    + KYBER_OTPK_ID_SIZE
-    + KEM_LEN_SIZE
-    + PREV_CHAIN_LEN_SIZE
-    + SUITE_ID_SIZE;
+/// Fixed header size: everything before the KEM ciphertext.
+pub const HEADER_SIZE: usize = 4 + DH_KEY_SIZE + 4 + 4 + 2 + 4 + 2;
 
 /// Where the Kyber prekey id and the KEM ciphertext length sit in the fixed header — read by the
 /// first-flight box (`crypto::sealed_sender::first_flight`), which lifts the ciphertext out.
-pub(crate) const KYBER_PREKEY_ID_OFFSET: usize = MSG_NUM_SIZE + DH_KEY_SIZE + OTPK_ID_SIZE;
-pub(crate) const KEM_LEN_OFFSET: usize = KYBER_PREKEY_ID_OFFSET + KYBER_OTPK_ID_SIZE;
+pub(crate) const KYBER_PREKEY_ID_OFFSET: usize = 4 + DH_KEY_SIZE + 4;
+pub(crate) const KEM_LEN_OFFSET: usize = KYBER_PREKEY_ID_OFFSET + 4;
+const DH_KEY_SIZE: usize = 32;
+
+/// The PQ-ratchet suite, as the wire carries it.
+const PQ_RATCHET_SUITE: u16 = SuiteID::PQ_RATCHET.as_u16();
 
 /// Wire declarations shared with the ratchet. The existing public paths are re-exported there.
 pub(crate) mod ratchet {
@@ -97,376 +88,171 @@ pub(crate) mod ratchet {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct DecodedWirePayload {
+/// One ratchet message as the wire carries it: what `pack` writes and `unpack` reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WireMessage {
+    /// The number of this message in the sending chain.
     pub message_number: u32,
-    /// 32-byte X25519 ephemeral public key.
-    pub dh_public_key: Vec<u8>,
+    /// The sender's X25519 ratchet key.
+    pub dh_public_key: [u8; DH_KEY_SIZE],
+    /// The one-time prekey the handshake used; 0 = none.
     pub one_time_prekey_id: u32,
+    /// The Kyber prekey `kem_ciphertext` is for; 0 = none.
     pub kyber_otpk_id: u32,
-    /// Double Ratchet PN field: number of messages in the previous sending chain.
-    /// Required for correct out-of-order message recovery.
+    /// Double Ratchet PN: how many messages the previous sending chain had. Recovers the messages
+    /// that arrive out of order.
     pub previous_chain_length: u32,
-    /// Crypto-suite identifier (matches `EncryptedRatchetMessage.suite_id`).
+    /// The ratchet suite, without the wire's own flags.
     pub suite_id: u16,
-    /// ML-KEM-1024 ciphertext (1568 bytes) on the initiator's first flight; `None` otherwise.
+    /// ML-KEM-1024 ciphertext (1568 bytes): the handshake, on the initiator's first flight only.
     pub kem_ciphertext: Option<Vec<u8>>,
-    /// The wire `suite_id` carried `PQXDH_V2_FLAG` (stripped from `suite_id` above).
-    pub pqxdh_v2: bool,
-    /// The initiator's ML-KEM-1024 identity key (1568 bytes), first flight only.
+    /// The initiator's ML-KEM-1024 identity key (1568 bytes), with `kem_ciphertext` only.
     pub kem_identity: Option<Vec<u8>>,
-    /// The responder's ML-KEM-1024 answer to the initiator's identity key (1568 bytes).
+    /// The responder's ML-KEM-1024 answer to that key (1568 bytes), until the initiator has proved
+    /// itself.
     pub identity_proof_ciphertext: Option<Vec<u8>>,
-    /// `nonce || ciphertext || auth_tag` — the ChaCha20-Poly1305 sealed box.
-    pub sealed_box: Vec<u8>,
-    /// PQ-ratchet suite only: the PQ epoch whose chain keyed this message
-    /// (0 = pure DR key). Always 0 for other suites.
+    /// Suite 4 only: the PQ epoch whose chain keyed this message (0 = the DR key alone).
     pub pq_message_epoch: u32,
-    /// PQ-ratchet suite only: the index of this message's key in the sender's chain of
-    /// `pq_message_epoch`. Always 0 for other suites and for epoch 0.
+    /// Suite 4 only: the index of this message's key in the sender's chain of that epoch.
     pub pq_key_index: u32,
-    /// Sparse PQ ratchet field (EK proposal or CT completion) for PQ-ratchet sessions.
-    /// Only parsed/produced for `SuiteID::PQ_RATCHET`; additive after kem block.
+    /// Suite 4 only: the sparse ratchet's public key or ciphertext, when the message carries one.
     pub pq_ratchet_field: Option<PqRatchetWireField>,
-    /// The AD version the sealed box was authenticated with: 4 when the wire carried
-    /// `AD_V4_FLAG`, else the legacy 3.
+    /// The version of the associated data the sealed box was authenticated with: 4 sets
+    /// `AD_V4_FLAG`, anything lower is the legacy 3.
     pub ad_version: u8,
+    /// `nonce || ciphertext || auth_tag`.
+    pub sealed_box: Vec<u8>,
 }
 
-/// Pack encrypted message components into a single binary blob.
+/// Write one message. The flags are the wire's business: they follow from what is present, and a
+/// flag bit in `suite_id` is dropped.
 ///
-/// # Parameters
-/// - `dh_public_key`          — 32-byte ephemeral X25519 public key
-/// - `message_number`         — Double Ratchet message counter
-/// - `one_time_prekey_id`     — OTPK id (0 = fallback 3-DH / not a first message)
-/// - `kyber_otpk_id`          — Kyber OTPK id (0 = Kyber SPK used)
-/// - `previous_chain_length`  — DR PN field (messages in the previous sending chain)
-/// - `suite_id`               — Crypto-suite identifier
-/// - `kem_ciphertext`         — ML-KEM-1024 encapsulation ciphertext, only for first messages
-/// - `kem_identity`           — the initiator's ML-KEM-1024 identity key, with `kem_ciphertext`
-/// - `identity_proof_ct`      — the responder's answer to it, until the initiator proves itself
-/// - `sealed_box`             — `nonce || ciphertext || auth_tag`
-/// - `pq_message_epoch`       — PQ-ratchet suite only: the epoch keying this message (0 otherwise)
-/// - `pq_key_index`           — PQ-ratchet suite only: the key's index in that epoch's chain
-/// - `pq_ratchet_field`       — PQ-ratchet suite only: optional EK/CT exchange field
-///
-/// # PQ-ratchet section layout (suite 4; between kem_ciphertext and sealed_box)
+/// The PQ-ratchet section (suite 4; before the sealed box):
 /// ```text
-/// [4 bytes] pq_message_epoch (u32 LE)          — always present
-/// [1–5 B]   pq_key_index (LEB128, minimal)     — always present; 1 byte below 128
+/// [4 bytes] pq_message_epoch (u32 LE)
+/// [1–5 B]   pq_key_index (LEB128, minimal)
 /// [1 byte]  field type: 0 = none, 1 = EK, 2 = CT
 /// type 1:   [4B field epoch][2B len][len bytes EK]
 /// type 2:   [4B field epoch][8B ek_hash][2B len][len bytes CT]
 /// ```
-#[allow(clippy::too_many_arguments)]
-pub fn pack(
-    dh_public_key: &[u8],
-    message_number: u32,
-    one_time_prekey_id: u32,
-    kyber_otpk_id: u32,
-    previous_chain_length: u32,
-    suite_id: u16,
-    kem_ciphertext: Option<&[u8]>,
-    kem_identity: Option<&[u8]>,
-    identity_proof_ct: Option<&[u8]>,
-    sealed_box: &[u8],
-    pq_message_epoch: u32,
-    pq_key_index: u32,
-    pq_ratchet_field: Option<PqRatchetWireField>,
-) -> Result<Vec<u8>, WirePayloadError> {
-    pack_message(
-        AD_VERSION_LEGACY,
-        dh_public_key,
-        message_number,
-        one_time_prekey_id,
-        kyber_otpk_id,
-        previous_chain_length,
-        suite_id,
-        kem_ciphertext,
-        kem_identity,
-        identity_proof_ct,
-        sealed_box,
-        pq_message_epoch,
-        pq_key_index,
-        pq_ratchet_field,
-    )
-}
-
-/// `pack`, naming the AD version the sealed box was authenticated with (`AD_V4_FLAG` for 4).
-/// What a real message is packed with; `pack` is the legacy-AD shorthand the fixtures use.
-#[allow(clippy::too_many_arguments)]
-pub fn pack_message(
-    ad_version: u8,
-    dh_public_key: &[u8],
-    message_number: u32,
-    one_time_prekey_id: u32,
-    kyber_otpk_id: u32,
-    previous_chain_length: u32,
-    suite_id: u16,
-    kem_ciphertext: Option<&[u8]>,
-    kem_identity: Option<&[u8]>,
-    identity_proof_ct: Option<&[u8]>,
-    sealed_box: &[u8],
-    pq_message_epoch: u32,
-    pq_key_index: u32,
-    pq_ratchet_field: Option<PqRatchetWireField>,
-) -> Result<Vec<u8>, WirePayloadError> {
-    if dh_public_key.len() != DH_KEY_SIZE {
-        return Err(WirePayloadError::InvalidDhPublicKey(dh_public_key.len()));
-    }
-    let kem_len = kem_ciphertext.map_or(0, |k| k.len());
-    if kem_len > u16::MAX as usize {
-        return Err(WirePayloadError::KemTooLarge(kem_len));
-    }
-
-    if kem_identity.is_some() && kem_len == 0 {
+pub fn pack(m: &WireMessage) -> Result<Vec<u8>, WirePayloadError> {
+    let kem = m.kem_ciphertext.as_deref().unwrap_or_default();
+    let kem_len = u16::try_from(kem.len()).map_err(|_| WirePayloadError::KemTooLarge(kem.len()))?;
+    if m.kem_identity.is_some() && kem.is_empty() {
         return Err(WirePayloadError::KemIdentityWithoutHandshake);
     }
-    for object in [kem_identity, identity_proof_ct].into_iter().flatten() {
+
+    let suite_id = m.suite_id & !WIRE_FLAGS;
+    let mut wire_suite_id = suite_id;
+    for (present, flag) in [
+        (m.ad_version >= AD_VERSION_HEADER, AD_V4_FLAG),
+        (!kem.is_empty(), PQXDH_V2_FLAG),
+        (m.kem_identity.is_some(), KEM_IDENTITY_FLAG),
+        (m.identity_proof_ciphertext.is_some(), IDENTITY_PROOF_FLAG),
+    ] {
+        if present {
+            wire_suite_id |= flag;
+        }
+    }
+
+    let mut out = Vec::with_capacity(HEADER_SIZE + kem.len() + 10 + m.sealed_box.len());
+    out.extend_from_slice(&m.message_number.to_le_bytes());
+    out.extend_from_slice(&m.dh_public_key);
+    out.extend_from_slice(&m.one_time_prekey_id.to_le_bytes());
+    out.extend_from_slice(&m.kyber_otpk_id.to_le_bytes());
+    out.extend_from_slice(&kem_len.to_le_bytes());
+    out.extend_from_slice(&m.previous_chain_length.to_le_bytes());
+    out.extend_from_slice(&wire_suite_id.to_le_bytes());
+    out.extend_from_slice(kem);
+    for object in [&m.kem_identity, &m.identity_proof_ciphertext] {
+        let Some(object) = object else { continue };
         if object.len() != KEM_IDENTITY_OBJECT_SIZE {
             return Err(WirePayloadError::KemIdentityObjectSize(object.len()));
         }
+        write_sized(&mut out, object)?;
     }
-
-    // PQ-ratchet section (see layout above). Empty for other suites.
-    // The flags are the wire's business: derived from what is present, never taken from the caller.
-    let suite_id = suite_id & !WIRE_FLAGS;
-    let mut wire_suite_id = suite_id;
-    if ad_version >= AD_VERSION_HEADER {
-        wire_suite_id |= AD_V4_FLAG;
-    }
-    if kem_len > 0 {
-        wire_suite_id |= PQXDH_V2_FLAG;
-    }
-    if kem_identity.is_some() {
-        wire_suite_id |= KEM_IDENTITY_FLAG;
-    }
-    if identity_proof_ct.is_some() {
-        wire_suite_id |= IDENTITY_PROOF_FLAG;
-    }
-
-    let pq_bytes: Vec<u8> = if suite_id == PQ_RATCHET_SUITE {
-        let mut b = Vec::with_capacity(10);
-        b.extend_from_slice(&pq_message_epoch.to_le_bytes());
-        write_leb128(&mut b, pq_key_index);
-        match pq_ratchet_field {
-            None => b.push(0u8),
+    if suite_id == PQ_RATCHET_SUITE {
+        out.extend_from_slice(&m.pq_message_epoch.to_le_bytes());
+        write_leb128(&mut out, m.pq_key_index);
+        match &m.pq_ratchet_field {
+            None => out.push(0),
             Some(PqRatchetWireField::PublicKey { epoch, key }) => {
-                if key.len() > u16::MAX as usize {
-                    return Err(WirePayloadError::PqFieldTooLarge(key.len()));
-                }
-                b.push(1u8);
-                b.extend_from_slice(&epoch.to_le_bytes());
-                b.extend_from_slice(&(key.len() as u16).to_le_bytes());
-                b.extend_from_slice(&key);
+                out.push(1);
+                out.extend_from_slice(&epoch.to_le_bytes());
+                write_sized(&mut out, key)?;
             }
             Some(PqRatchetWireField::Ciphertext { epoch, ek_hash, ct }) => {
-                if ct.len() > u16::MAX as usize {
-                    return Err(WirePayloadError::PqFieldTooLarge(ct.len()));
-                }
-                b.push(2u8);
-                b.extend_from_slice(&epoch.to_le_bytes());
-                b.extend_from_slice(&ek_hash);
-                b.extend_from_slice(&(ct.len() as u16).to_le_bytes());
-                b.extend_from_slice(&ct);
+                out.push(2);
+                out.extend_from_slice(&epoch.to_le_bytes());
+                out.extend_from_slice(ek_hash);
+                write_sized(&mut out, ct)?;
             }
         }
-        b
-    } else {
-        vec![]
-    };
-
-    let mut payload = Vec::with_capacity(HEADER_SIZE + kem_len + pq_bytes.len() + sealed_box.len());
-
-    payload.extend_from_slice(&message_number.to_le_bytes());
-    payload.extend_from_slice(dh_public_key);
-    payload.extend_from_slice(&one_time_prekey_id.to_le_bytes());
-    payload.extend_from_slice(&kyber_otpk_id.to_le_bytes());
-    payload.extend_from_slice(&(kem_len as u16).to_le_bytes());
-    payload.extend_from_slice(&previous_chain_length.to_le_bytes());
-    payload.extend_from_slice(&wire_suite_id.to_le_bytes());
-    if let Some(kem) = kem_ciphertext {
-        payload.extend_from_slice(kem);
     }
-    for object in [kem_identity, identity_proof_ct].into_iter().flatten() {
-        payload.extend_from_slice(&(object.len() as u16).to_le_bytes());
-        payload.extend_from_slice(object);
-    }
-    payload.extend_from_slice(&pq_bytes);
-    payload.extend_from_slice(sealed_box);
-
-    Ok(payload)
+    out.extend_from_slice(&m.sealed_box);
+    Ok(out)
 }
 
-/// Unpack a received binary blob into its components.
-pub fn unpack(data: &[u8]) -> Result<DecodedWirePayload, WirePayloadError> {
-    if data.len() <= HEADER_SIZE {
-        return Err(WirePayloadError::TooShort(data.len()));
-    }
+/// Read one message. Everything is strict: the payload comes from the network, and only `pack`
+/// writes it.
+pub fn unpack(data: &[u8]) -> Result<WireMessage, WirePayloadError> {
+    let mut r = Reader { data, at: 0 };
+    let message_number = r.u32()?;
+    let dh_public_key = r.array()?;
+    let one_time_prekey_id = r.u32()?;
+    let kyber_otpk_id = r.u32()?;
+    let kem_len = usize::from(r.u16()?);
+    let previous_chain_length = r.u32()?;
+    let wire_suite_id = r.u16()?;
 
-    let message_number = u32::from_le_bytes(data[0..4].try_into().unwrap());
-
-    let dh_public_key = data[MSG_NUM_SIZE..MSG_NUM_SIZE + DH_KEY_SIZE].to_vec();
-
-    let otpk_offset = MSG_NUM_SIZE + DH_KEY_SIZE;
-    let one_time_prekey_id = u32::from_le_bytes(
-        data[otpk_offset..otpk_offset + OTPK_ID_SIZE]
-            .try_into()
-            .unwrap(),
-    );
-
-    let kyber_offset = otpk_offset + OTPK_ID_SIZE;
-    let kyber_otpk_id = u32::from_le_bytes(
-        data[kyber_offset..kyber_offset + KYBER_OTPK_ID_SIZE]
-            .try_into()
-            .unwrap(),
-    );
-
-    let kem_len_offset = kyber_offset + KYBER_OTPK_ID_SIZE;
-    let kem_len = u16::from_le_bytes(
-        data[kem_len_offset..kem_len_offset + KEM_LEN_SIZE]
-            .try_into()
-            .unwrap(),
-    ) as usize;
-
-    let prev_chain_offset = kem_len_offset + KEM_LEN_SIZE;
-    let previous_chain_length = u32::from_le_bytes(
-        data[prev_chain_offset..prev_chain_offset + PREV_CHAIN_LEN_SIZE]
-            .try_into()
-            .unwrap(),
-    );
-
-    let suite_id_offset = prev_chain_offset + PREV_CHAIN_LEN_SIZE;
-    let wire_suite_id = u16::from_le_bytes(
-        data[suite_id_offset..suite_id_offset + SUITE_ID_SIZE]
-            .try_into()
-            .unwrap(),
-    );
-    let pqxdh_v2 = wire_suite_id & PQXDH_V2_FLAG != 0;
-    let has_kem_identity = wire_suite_id & KEM_IDENTITY_FLAG != 0;
-    let has_identity_proof = wire_suite_id & IDENTITY_PROOF_FLAG != 0;
-    let ad_version = if wire_suite_id & AD_V4_FLAG != 0 {
-        AD_VERSION_HEADER
-    } else {
-        AD_VERSION_LEGACY
-    };
+    let flag = |flag: u16| wire_suite_id & flag != 0;
     let suite_id = wire_suite_id & !WIRE_FLAGS;
-    if pqxdh_v2 && kem_len == 0 {
-        return Err(WirePayloadError::PqxdhFlagWithoutCiphertext);
+    if flag(PQXDH_V2_FLAG) != (kem_len > 0) {
+        return Err(WirePayloadError::PqxdhFlagMismatch);
     }
-    if has_kem_identity && !pqxdh_v2 {
+    if flag(KEM_IDENTITY_FLAG) && kem_len == 0 {
         return Err(WirePayloadError::KemIdentityWithoutHandshake);
     }
-
-    let sealed_box_start = HEADER_SIZE + kem_len;
-    if data.len() <= sealed_box_start {
-        return Err(WirePayloadError::TooShort(data.len()));
-    }
-
-    let kem_ciphertext = if kem_len > 0 {
-        Some(data[HEADER_SIZE..sealed_box_start].to_vec())
-    } else {
-        None
-    };
-
-    let mut cursor = sealed_box_start;
-    let mut kem_identity_object = |present: bool| -> Result<Option<Vec<u8>>, WirePayloadError> {
-        if !present {
-            return Ok(None);
-        }
-        if data.len() < cursor + 2 {
-            return Err(WirePayloadError::TooShort(data.len()));
-        }
-        let len = u16::from_le_bytes(data[cursor..cursor + 2].try_into().unwrap()) as usize;
-        if len != KEM_IDENTITY_OBJECT_SIZE {
-            return Err(WirePayloadError::KemIdentityObjectSize(len));
-        }
-        cursor += 2;
-        if data.len() < cursor + len {
-            return Err(WirePayloadError::TooShort(data.len()));
-        }
-        let object = data[cursor..cursor + len].to_vec();
-        cursor += len;
-        Ok(Some(object))
-    };
-    let kem_identity = kem_identity_object(has_kem_identity)?;
-    let identity_proof_ciphertext = kem_identity_object(has_identity_proof)?;
-
-    // PQ-ratchet section (strict — these messages are only produced by code that always writes
-    // it; a malformed section is a hard error, not a fallback):
-    // [4B pq_message_epoch][LEB128 pq_key_index][1B type][type-specific payload].
-    // See pack()'s doc. Suite 3, which had no index, is refused outright rather than read as a
-    // message whose section is shorter by the index.
+    // Suite 3 had no key index: read as suite 4 its section would shift every later byte.
     if suite_id == SuiteID::RETIRED_PQ_RATCHET_V1 {
         return Err(WirePayloadError::RetiredSuite(suite_id));
     }
-    let mut pq_message_epoch = 0u32;
-    let mut pq_key_index = 0u32;
-    let mut pq_ratchet_field = None;
+
+    let kem_ciphertext = match kem_len {
+        0 => None,
+        n => Some(r.take(n)?.to_vec()),
+    };
+    let kem_identity = r.kem_identity_object(flag(KEM_IDENTITY_FLAG))?;
+    let identity_proof_ciphertext = r.kem_identity_object(flag(IDENTITY_PROOF_FLAG))?;
+
+    let (mut pq_message_epoch, mut pq_key_index, mut pq_ratchet_field) = (0, 0, None);
     if suite_id == PQ_RATCHET_SUITE {
-        if data.len() < cursor + 4 {
-            return Err(WirePayloadError::TooShort(data.len()));
-        }
-        pq_message_epoch = u32::from_le_bytes(data[cursor..cursor + 4].try_into().unwrap());
-        cursor += 4;
-        pq_key_index = read_leb128(data, &mut cursor)?;
+        pq_message_epoch = r.u32()?;
+        pq_key_index = r.leb128()?;
         if pq_message_epoch == 0 && pq_key_index != 0 {
             return Err(WirePayloadError::PqKeyIndexWithoutEpoch(pq_key_index));
         }
-        if data.len() < cursor + 1 {
-            return Err(WirePayloadError::TooShort(data.len()));
-        }
-        let typ = data[cursor];
-        cursor += 1;
-        match typ {
-            0 => {}
-            1 => {
-                if data.len() < cursor + 6 {
-                    return Err(WirePayloadError::TooShort(data.len()));
-                }
-                let epoch = u32::from_le_bytes(data[cursor..cursor + 4].try_into().unwrap());
-                let len =
-                    u16::from_le_bytes(data[cursor + 4..cursor + 6].try_into().unwrap()) as usize;
-                cursor += 6;
-                if data.len() < cursor + len {
-                    return Err(WirePayloadError::TooShort(data.len()));
-                }
-                pq_ratchet_field = Some(PqRatchetWireField::PublicKey {
-                    epoch,
-                    key: data[cursor..cursor + len].to_vec(),
-                });
-                cursor += len;
-            }
-            2 => {
-                if data.len() < cursor + 14 {
-                    return Err(WirePayloadError::TooShort(data.len()));
-                }
-                let epoch = u32::from_le_bytes(data[cursor..cursor + 4].try_into().unwrap());
-                let mut ek_hash = [0u8; 8];
-                ek_hash.copy_from_slice(&data[cursor + 4..cursor + 12]);
-                let len =
-                    u16::from_le_bytes(data[cursor + 12..cursor + 14].try_into().unwrap()) as usize;
-                cursor += 14;
-                if data.len() < cursor + len {
-                    return Err(WirePayloadError::TooShort(data.len()));
-                }
-                pq_ratchet_field = Some(PqRatchetWireField::Ciphertext {
-                    epoch,
-                    ek_hash,
-                    ct: data[cursor..cursor + len].to_vec(),
-                });
-                cursor += len;
-            }
+        let [field_type] = r.array()?;
+        pq_ratchet_field = match field_type {
+            0 => None,
+            1 => Some(PqRatchetWireField::PublicKey {
+                epoch: r.u32()?,
+                key: r.sized()?.to_vec(),
+            }),
+            2 => Some(PqRatchetWireField::Ciphertext {
+                epoch: r.u32()?,
+                ek_hash: r.array()?,
+                ct: r.sized()?.to_vec(),
+            }),
             other => return Err(WirePayloadError::InvalidPqFieldType(other)),
-        }
+        };
     }
 
-    if data.len() <= cursor {
+    let sealed_box = data[r.at..].to_vec();
+    if sealed_box.is_empty() {
         return Err(WirePayloadError::TooShort(data.len()));
     }
-    let sealed_box = data[cursor..].to_vec();
-
-    Ok(DecodedWirePayload {
+    Ok(WireMessage {
         message_number,
         dh_public_key,
         one_time_prekey_id,
@@ -474,19 +260,97 @@ pub fn unpack(data: &[u8]) -> Result<DecodedWirePayload, WirePayloadError> {
         previous_chain_length,
         suite_id,
         kem_ciphertext,
-        pqxdh_v2,
         kem_identity,
         identity_proof_ciphertext,
-        sealed_box,
         pq_message_epoch,
         pq_key_index,
         pq_ratchet_field,
-        ad_version,
+        ad_version: if flag(AD_V4_FLAG) {
+            AD_VERSION_HEADER
+        } else {
+            AD_VERSION_LEGACY
+        },
+        sealed_box,
     })
 }
 
-/// The PQ-ratchet suite, as the wire carries it.
-const PQ_RATCHET_SUITE: u16 = SuiteID::PQ_RATCHET.as_u16();
+/// The payload and how much of it is read. Every read past its end is `TooShort`.
+struct Reader<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], WirePayloadError> {
+        let (taken, _) = self.data[self.at..]
+            .split_at_checked(n)
+            .ok_or(WirePayloadError::TooShort(self.data.len()))?;
+        self.at += n;
+        Ok(taken)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], WirePayloadError> {
+        let mut out = [0; N];
+        out.copy_from_slice(self.take(N)?);
+        Ok(out)
+    }
+
+    fn u16(&mut self) -> Result<u16, WirePayloadError> {
+        self.array().map(u16::from_le_bytes)
+    }
+
+    fn u32(&mut self) -> Result<u32, WirePayloadError> {
+        self.array().map(u32::from_le_bytes)
+    }
+
+    /// Bytes behind their u16 length (`write_sized`).
+    fn sized(&mut self) -> Result<&'a [u8], WirePayloadError> {
+        let len = self.u16()?;
+        self.take(usize::from(len))
+    }
+
+    fn kem_identity_object(&mut self, present: bool) -> Result<Option<Vec<u8>>, WirePayloadError> {
+        if !present {
+            return Ok(None);
+        }
+        let len = usize::from(self.u16()?);
+        if len != KEM_IDENTITY_OBJECT_SIZE {
+            return Err(WirePayloadError::KemIdentityObjectSize(len));
+        }
+        Ok(Some(self.take(len)?.to_vec()))
+    }
+
+    /// Reads a `u32` written by `write_leb128`, and only that: at most five bytes, no bits beyond
+    /// 32, and no trailing zero group. The value is bound in the AD, but its bytes are not — a
+    /// second encoding of the same number would let a relay alter a message without breaking it.
+    fn leb128(&mut self) -> Result<u32, WirePayloadError> {
+        let mut value = 0;
+        for i in 0..5 {
+            let [byte] = self.array()?;
+            let group = u32::from(byte & 0x7f);
+            if i == 4 && group > 0x0f {
+                break;
+            }
+            value |= group << (7 * i);
+            if byte & 0x80 == 0 {
+                if i > 0 && byte == 0 {
+                    break;
+                }
+                return Ok(value);
+            }
+        }
+        Err(WirePayloadError::NonCanonicalKeyIndex)
+    }
+}
+
+/// `bytes` behind their length as a u16.
+fn write_sized(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), WirePayloadError> {
+    let len =
+        u16::try_from(bytes.len()).map_err(|_| WirePayloadError::PqFieldTooLarge(bytes.len()))?;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(bytes);
+    Ok(())
+}
 
 /// Unsigned LEB128: seven bits per byte, low first, high bit = more follows.
 fn write_leb128(out: &mut Vec<u8>, mut value: u32) {
@@ -501,35 +365,8 @@ fn write_leb128(out: &mut Vec<u8>, mut value: u32) {
     }
 }
 
-/// Reads a `u32` written by `write_leb128`, and only that: at most five bytes, no bits beyond
-/// 32, and no trailing zero group. The value is bound in the AD, but its bytes are not — a
-/// second encoding of the same number would let a relay alter a message without breaking it.
-fn read_leb128(data: &[u8], cursor: &mut usize) -> Result<u32, WirePayloadError> {
-    let mut value: u32 = 0;
-    for i in 0..5 {
-        let Some(&byte) = data.get(*cursor + i) else {
-            return Err(WirePayloadError::TooShort(data.len()));
-        };
-        let group = u32::from(byte & 0x7f);
-        if i == 4 && group > 0x0f {
-            return Err(WirePayloadError::NonCanonicalKeyIndex);
-        }
-        value |= group << (7 * i);
-        if byte & 0x80 == 0 {
-            if i > 0 && byte == 0 {
-                return Err(WirePayloadError::NonCanonicalKeyIndex);
-            }
-            *cursor += i + 1;
-            return Ok(value);
-        }
-    }
-    Err(WirePayloadError::NonCanonicalKeyIndex)
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum WirePayloadError {
-    #[error("DH public key must be 32 bytes, got {0}")]
-    InvalidDhPublicKey(usize),
     #[error("KEM ciphertext too large: {0} bytes (max 65535)")]
     KemTooLarge(usize),
     #[error("PQ ratchet field too large: {0} bytes (max 65535)")]
@@ -538,8 +375,8 @@ pub enum WirePayloadError {
     InvalidPqFieldType(u8),
     #[error("Payload too short: {0} bytes")]
     TooShort(usize),
-    #[error("PQXDH v2 flag set without a KEM ciphertext")]
-    PqxdhFlagWithoutCiphertext,
+    #[error("the PQXDH v2 flag and a KEM ciphertext come only together")]
+    PqxdhFlagMismatch,
     #[error("a KEM identity key outside a handshake header")]
     KemIdentityWithoutHandshake,
     #[error("KEM identity key or answer of {0} bytes (expected 1568)")]
@@ -562,29 +399,24 @@ mod tests {
     }
 
     /// PQXDH v2: a KEM ciphertext sets the flag on the wire and nowhere else; `unpack` strips it
-    /// back off. A caller cannot set it without a ciphertext, and the wire cannot carry it
-    /// without one.
+    /// back off. A caller cannot set it without a ciphertext, and the wire cannot carry one
+    /// without the other.
+    ///
+    /// Mutation: check either half of the pair alone in `unpack` — the other one reddens.
     #[test]
     fn the_pqxdh_v2_flag_follows_the_ciphertext() {
-        let dh_key = vec![0xAA; 32];
+        let dh_key = [0xAA; 32];
         let sealed = make_sealed_box(0xBB);
         let kem = vec![0x44; 1568];
 
-        let packed = pack(
-            &dh_key,
-            0,
-            0,
-            1_000_001,
-            0,
-            4,
-            Some(&kem),
-            None,
-            None,
-            &sealed,
-            0,
-            0,
-            None,
-        )
+        let packed = pack(&WireMessage {
+            dh_public_key: dh_key,
+            kyber_otpk_id: 1_000_001,
+            suite_id: 4,
+            kem_ciphertext: Some(kem.clone()),
+            sealed_box: sealed.clone(),
+            ..Default::default()
+        })
         .unwrap();
         let wire_suite =
             u16::from_le_bytes(packed[HEADER_SIZE - 2..HEADER_SIZE].try_into().unwrap());
@@ -594,38 +426,38 @@ mod tests {
             "an older core sees suite 0x0104 and refuses"
         );
         let decoded = unpack(&packed).unwrap();
-        assert!(decoded.pqxdh_v2);
         assert_eq!(
             decoded.suite_id, 4,
             "stripped: the AEAD authenticated the PQ-ratchet suite"
         );
         assert_eq!(decoded.kem_ciphertext.as_deref(), Some(kem.as_slice()));
 
-        let plain = pack(
-            &dh_key,
-            1,
-            0,
-            0,
-            0,
-            4 | PQXDH_V2_FLAG,
-            None,
-            None,
-            None,
-            &sealed,
-            0,
-            0,
-            None,
-        )
+        let plain = pack(&WireMessage {
+            dh_public_key: dh_key,
+            message_number: 1,
+            suite_id: 4 | PQXDH_V2_FLAG,
+            sealed_box: sealed.clone(),
+            ..Default::default()
+        })
         .unwrap();
         let decoded = unpack(&plain).unwrap();
-        assert!(!decoded.pqxdh_v2, "the caller's bit is not the wire's");
+        assert!(
+            decoded.kem_ciphertext.is_none(),
+            "the caller's bit is not the wire's"
+        );
         assert_eq!(decoded.suite_id, 4);
 
         let mut forged = plain.clone();
         forged[HEADER_SIZE - 2..HEADER_SIZE].copy_from_slice(&(4 | PQXDH_V2_FLAG).to_le_bytes());
         assert!(matches!(
             unpack(&forged),
-            Err(WirePayloadError::PqxdhFlagWithoutCiphertext)
+            Err(WirePayloadError::PqxdhFlagMismatch)
+        ));
+        let mut stripped = packed.clone();
+        stripped[HEADER_SIZE - 2..HEADER_SIZE].copy_from_slice(&4u16.to_le_bytes());
+        assert!(matches!(
+            unpack(&stripped),
+            Err(WirePayloadError::PqxdhFlagMismatch)
         ));
     }
 
@@ -634,7 +466,7 @@ mod tests {
     /// a key outside a handshake or an object of the wrong size is refused both ways.
     #[test]
     fn the_kem_identity_and_its_answer_round_trip() {
-        let dh_key = vec![0xAA; 32];
+        let dh_key = [0xAA; 32];
         let sealed = make_sealed_box(0xBB);
         let (kem, ikk, answer) = (vec![0x44; 1568], vec![0x55; 1568], vec![0x66; 1568]);
         let field = PqRatchetWireField::PublicKey {
@@ -644,21 +476,16 @@ mod tests {
         let suite_of =
             |p: &[u8]| u16::from_le_bytes(p[HEADER_SIZE - 2..HEADER_SIZE].try_into().unwrap());
 
-        let first = pack(
-            &dh_key,
-            0,
-            0,
-            1,
-            0,
-            4,
-            Some(&kem),
-            Some(&ikk),
-            None,
-            &sealed,
-            0,
-            0,
-            Some(field.clone()),
-        )
+        let first = pack(&WireMessage {
+            dh_public_key: dh_key,
+            kyber_otpk_id: 1,
+            suite_id: 4,
+            kem_ciphertext: Some(kem.clone()),
+            kem_identity: Some(ikk.clone()),
+            sealed_box: sealed.clone(),
+            pq_ratchet_field: Some(field.clone()),
+            ..Default::default()
+        })
         .unwrap();
         assert_eq!(suite_of(&first), 4 | PQXDH_V2_FLAG | KEM_IDENTITY_FLAG);
         let d = unpack(&first).unwrap();
@@ -668,25 +495,18 @@ mod tests {
         assert_eq!(d.pq_ratchet_field, Some(field));
         assert_eq!(d.sealed_box, sealed);
 
-        let reply = pack(
-            &dh_key,
-            1,
-            0,
-            0,
-            0,
-            4,
-            None,
-            None,
-            Some(&answer),
-            &sealed,
-            0,
-            0,
-            None,
-        )
+        let reply = pack(&WireMessage {
+            dh_public_key: dh_key,
+            message_number: 1,
+            suite_id: 4,
+            identity_proof_ciphertext: Some(answer.clone()),
+            sealed_box: sealed.clone(),
+            ..Default::default()
+        })
         .unwrap();
         assert_eq!(suite_of(&reply), 4 | IDENTITY_PROOF_FLAG);
         let d = unpack(&reply).unwrap();
-        assert!(!d.pqxdh_v2);
+        assert!(d.kem_ciphertext.is_none());
         assert_eq!(
             d.identity_proof_ciphertext.as_deref(),
             Some(answer.as_slice())
@@ -694,21 +514,14 @@ mod tests {
         assert_eq!(d.sealed_box, sealed);
 
         assert!(matches!(
-            pack(
-                &dh_key,
-                1,
-                0,
-                0,
-                0,
-                4,
-                None,
-                Some(&ikk),
-                None,
-                &sealed,
-                0,
-                0,
-                None
-            ),
+            pack(&WireMessage {
+                dh_public_key: dh_key,
+                message_number: 1,
+                suite_id: 4,
+                kem_identity: Some(ikk.clone()),
+                sealed_box: sealed.clone(),
+                ..Default::default()
+            }),
             Err(WirePayloadError::KemIdentityWithoutHandshake)
         ));
         let mut forged = reply.clone();
@@ -719,32 +532,31 @@ mod tests {
             Err(WirePayloadError::KemIdentityWithoutHandshake)
         ));
         assert!(matches!(
-            pack(
-                &dh_key,
-                1,
-                0,
-                0,
-                0,
-                4,
-                None,
-                None,
-                Some(&[0u8; 100]),
-                &sealed,
-                0,
-                0,
-                None
-            ),
+            pack(&WireMessage {
+                dh_public_key: dh_key,
+                message_number: 1,
+                suite_id: 4,
+                identity_proof_ciphertext: Some(vec![0u8; 100]),
+                sealed_box: sealed.clone(),
+                ..Default::default()
+            }),
             Err(WirePayloadError::KemIdentityObjectSize(100))
         ));
     }
 
     #[test]
     fn round_trip_no_pqc() {
-        let dh_key = vec![0xAA; 32];
+        let dh_key = [0xAA; 32];
         let sealed = make_sealed_box(0xBB);
-        let packed = pack(
-            &dh_key, 7, 42, 0, 3, 1, None, None, None, &sealed, 0, 0, None,
-        )
+        let packed = pack(&WireMessage {
+            dh_public_key: dh_key,
+            message_number: 7,
+            one_time_prekey_id: 42,
+            previous_chain_length: 3,
+            suite_id: 1,
+            sealed_box: sealed.clone(),
+            ..Default::default()
+        })
         .unwrap();
         assert_eq!(packed.len(), HEADER_SIZE + sealed.len());
 
@@ -763,24 +575,18 @@ mod tests {
 
     #[test]
     fn round_trip_with_pqc() {
-        let dh_key = vec![0x11; 32];
+        let dh_key = [0x11; 32];
         let kem_ct = vec![0x22; 1088]; // ML-KEM-768 ciphertext size
         let sealed = make_sealed_box(0x33);
-        let packed = pack(
-            &dh_key,
-            0,
-            99,
-            5,
-            0,
-            1,
-            Some(&kem_ct),
-            None,
-            None,
-            &sealed,
-            0,
-            0,
-            None,
-        )
+        let packed = pack(&WireMessage {
+            dh_public_key: dh_key,
+            one_time_prekey_id: 99,
+            kyber_otpk_id: 5,
+            suite_id: 1,
+            kem_ciphertext: Some(kem_ct.clone()),
+            sealed_box: sealed.clone(),
+            ..Default::default()
+        })
         .unwrap();
         assert_eq!(packed.len(), HEADER_SIZE + kem_ct.len() + sealed.len());
 
@@ -800,33 +606,18 @@ mod tests {
     }
 
     #[test]
-    fn invalid_dh_key_size() {
-        let err = pack(
-            &[0u8; 16],
-            0,
-            0,
-            0,
-            0,
-            1,
-            None,
-            None,
-            None,
-            &make_sealed_box(0),
-            0,
-            0,
-            None,
-        )
-        .unwrap_err();
-        assert!(matches!(err, WirePayloadError::InvalidDhPublicKey(16)));
-    }
-
-    #[test]
     fn round_trip_pq_ratchet_no_field() {
-        let dh_key = vec![0x11; 32];
+        let dh_key = [0x11; 32];
         let sealed = make_sealed_box(0x44);
-        let packed = pack(
-            &dh_key, 3, 0, 0, 1, 4, None, None, None, &sealed, 7, 0, None,
-        )
+        let packed = pack(&WireMessage {
+            dh_public_key: dh_key,
+            message_number: 3,
+            previous_chain_length: 1,
+            suite_id: 4,
+            sealed_box: sealed.clone(),
+            pq_message_epoch: 7,
+            ..Default::default()
+        })
         .unwrap();
         // header + 6-byte PQ section (epoch + index 0 in one LEB128 byte + type 0)
         assert_eq!(packed.len(), HEADER_SIZE + 6 + sealed.len());
@@ -840,28 +631,23 @@ mod tests {
 
     #[test]
     fn round_trip_pq_ratchet_public_key_field() {
-        let dh_key = vec![0x11; 32];
+        let dh_key = [0x11; 32];
         let sealed = make_sealed_box(0x55);
         let ek = vec![0x66; 1184];
         let field = PqRatchetWireField::PublicKey {
             epoch: 8,
             key: ek.clone(),
         };
-        let packed = pack(
-            &dh_key,
-            3,
-            0,
-            0,
-            1,
-            4,
-            None,
-            None,
-            None,
-            &sealed,
-            7,
-            0,
-            Some(field),
-        )
+        let packed = pack(&WireMessage {
+            dh_public_key: dh_key,
+            message_number: 3,
+            previous_chain_length: 1,
+            suite_id: 4,
+            sealed_box: sealed.clone(),
+            pq_message_epoch: 7,
+            pq_ratchet_field: Some(field),
+            ..Default::default()
+        })
         .unwrap();
 
         let decoded = unpack(&packed).unwrap();
@@ -878,7 +664,7 @@ mod tests {
 
     #[test]
     fn round_trip_pq_ratchet_ciphertext_field() {
-        let dh_key = vec![0x11; 32];
+        let dh_key = [0x11; 32];
         let sealed = make_sealed_box(0x77);
         let ct = vec![0x88; 1088];
         let ek_hash = [1u8, 2, 3, 4, 5, 6, 7, 8];
@@ -887,21 +673,16 @@ mod tests {
             ek_hash,
             ct: ct.clone(),
         };
-        let packed = pack(
-            &dh_key,
-            3,
-            0,
-            0,
-            1,
-            4,
-            None,
-            None,
-            None,
-            &sealed,
-            8,
-            0,
-            Some(field),
-        )
+        let packed = pack(&WireMessage {
+            dh_public_key: dh_key,
+            message_number: 3,
+            previous_chain_length: 1,
+            suite_id: 4,
+            sealed_box: sealed.clone(),
+            pq_message_epoch: 8,
+            pq_ratchet_field: Some(field),
+            ..Default::default()
+        })
         .unwrap();
 
         let decoded = unpack(&packed).unwrap();
@@ -923,11 +704,17 @@ mod tests {
 
     #[test]
     fn pq_ratchet_truncated_section_errors() {
-        let dh_key = vec![0x11; 32];
+        let dh_key = [0x11; 32];
         let sealed = make_sealed_box(0x44);
-        let packed = pack(
-            &dh_key, 3, 0, 0, 1, 4, None, None, None, &sealed, 7, 0, None,
-        )
+        let packed = pack(&WireMessage {
+            dh_public_key: dh_key,
+            message_number: 3,
+            previous_chain_length: 1,
+            suite_id: 4,
+            sealed_box: sealed.clone(),
+            pq_message_epoch: 7,
+            ..Default::default()
+        })
         .unwrap();
         // Cut into the 6-byte PQ section: parsing must fail loudly, not misparse.
         let truncated = &packed[..HEADER_SIZE + 2];
@@ -944,46 +731,38 @@ mod tests {
     /// (a slice past the end panics).
     #[test]
     fn a_payload_cut_before_its_sealed_box_is_too_short_at_every_byte() {
-        let dh_key = vec![0xAA; 32];
+        let dh_key = [0xAA; 32];
         let sealed = make_sealed_box(0xBB);
-        let first_flight = pack(
-            &dh_key,
-            0,
-            0,
-            1,
-            0,
-            4,
-            Some(&[0x44; 1568]),
-            Some(&[0x55; 1568]),
-            None,
-            &sealed,
-            1,
-            300,
-            Some(PqRatchetWireField::PublicKey {
+        let first_flight = pack(&WireMessage {
+            dh_public_key: dh_key,
+            kyber_otpk_id: 1,
+            suite_id: 4,
+            kem_ciphertext: Some(vec![0x44; 1568]),
+            kem_identity: Some(vec![0x55; 1568]),
+            sealed_box: sealed.clone(),
+            pq_message_epoch: 1,
+            pq_key_index: 300,
+            pq_ratchet_field: Some(PqRatchetWireField::PublicKey {
                 epoch: 2,
                 key: vec![7; 1184],
             }),
-        )
+            ..Default::default()
+        })
         .unwrap();
-        let answer = pack(
-            &dh_key,
-            1,
-            0,
-            0,
-            0,
-            4,
-            None,
-            None,
-            Some(&[0x66; 1568]),
-            &sealed,
-            1,
-            0,
-            Some(PqRatchetWireField::Ciphertext {
+        let answer = pack(&WireMessage {
+            dh_public_key: dh_key,
+            message_number: 1,
+            suite_id: 4,
+            identity_proof_ciphertext: Some(vec![0x66; 1568]),
+            sealed_box: sealed.clone(),
+            pq_message_epoch: 1,
+            pq_ratchet_field: Some(PqRatchetWireField::Ciphertext {
                 epoch: 3,
                 ek_hash: [9; 8],
                 ct: vec![8; 1088],
             }),
-        )
+            ..Default::default()
+        })
         .unwrap();
         for full in [first_flight, answer] {
             assert!(unpack(&full).is_ok());
@@ -1001,26 +780,18 @@ mod tests {
     /// Mutation: compare a length with `>=` or `==` the limit.
     #[test]
     fn a_length_the_wire_writes_as_u16_fits_up_to_its_max() {
-        let dh_key = vec![0xAA; 32];
+        let dh_key = [0xAA; 32];
         let sealed = make_sealed_box(0xBB);
         let at = vec![1u8; u16::MAX as usize];
         let past = vec![1u8; u16::MAX as usize + 1];
         let with_kem = |kem: &[u8]| {
-            pack(
-                &dh_key,
-                0,
-                0,
-                0,
-                0,
-                1,
-                Some(kem),
-                None,
-                None,
-                &sealed,
-                0,
-                0,
-                None,
-            )
+            pack(&WireMessage {
+                dh_public_key: dh_key,
+                suite_id: 1,
+                kem_ciphertext: Some(kem.to_vec()),
+                sealed_box: sealed.clone(),
+                ..Default::default()
+            })
         };
         assert!(with_kem(&at).is_ok());
         assert!(matches!(
@@ -1029,21 +800,14 @@ mod tests {
         ));
 
         let with_field = |field: PqRatchetWireField| {
-            pack(
-                &dh_key,
-                0,
-                0,
-                0,
-                0,
-                4,
-                None,
-                None,
-                None,
-                &sealed,
-                1,
-                0,
-                Some(field),
-            )
+            pack(&WireMessage {
+                dh_public_key: dh_key,
+                suite_id: 4,
+                sealed_box: sealed.clone(),
+                pq_message_epoch: 1,
+                pq_ratchet_field: Some(field),
+                ..Default::default()
+            })
         };
         let key = |key: &Vec<u8>| PqRatchetWireField::PublicKey {
             epoch: 1,
@@ -1070,11 +834,17 @@ mod tests {
     /// msgNum=1, dh=0x01×32, otpkId=2, kyberOtpkId=0, PN=5, suiteId=1, no PQC, sealed=0xAA×60
     #[test]
     fn known_byte_vector() {
-        let dh_key = vec![0x01; 32];
+        let dh_key = [0x01; 32];
         let sealed = vec![0xAA; 60];
-        let packed = pack(
-            &dh_key, 1, 2, 0, 5, 1, None, None, None, &sealed, 0, 0, None,
-        )
+        let packed = pack(&WireMessage {
+            dh_public_key: dh_key,
+            message_number: 1,
+            one_time_prekey_id: 2,
+            previous_chain_length: 5,
+            suite_id: 1,
+            sealed_box: sealed.clone(),
+            ..Default::default()
+        })
         .unwrap();
 
         // message_number = 1 LE → [01 00 00 00]
@@ -1111,9 +881,9 @@ mod tests {
             let mut out = Vec::new();
             write_leb128(&mut out, value);
             assert_eq!(out, bytes, "{value}");
-            let mut cursor = 0;
-            assert_eq!(read_leb128(&out, &mut cursor).unwrap(), value);
-            assert_eq!(cursor, bytes.len());
+            let mut r = Reader { data: &out, at: 0 };
+            assert_eq!(r.leb128().unwrap(), value);
+            assert_eq!(r.at, bytes.len());
         }
         for bad in [
             vec![0x80, 0x00],                   // 0 in two bytes
@@ -1121,10 +891,9 @@ mod tests {
             vec![0xff, 0xff, 0xff, 0xff, 0x1f], // beyond 32 bits
             vec![0x80, 0x80, 0x80, 0x80, 0x80], // six bytes
         ] {
-            let mut cursor = 0;
             assert!(
                 matches!(
-                    read_leb128(&bad, &mut cursor),
+                    Reader { data: &bad, at: 0 }.leb128(),
                     Err(WirePayloadError::NonCanonicalKeyIndex)
                 ),
                 "{bad:02x?}"
@@ -1136,11 +905,16 @@ mod tests {
     /// It is refused by name instead; and an index without an epoch is malformed.
     #[test]
     fn suite_3_is_refused_and_an_index_needs_an_epoch() {
-        let dh_key = vec![0x11; 32];
+        let dh_key = [0x11; 32];
         let sealed = make_sealed_box(0x44);
-        let mut packed = pack(
-            &dh_key, 3, 0, 0, 1, 1, None, None, None, &sealed, 0, 0, None,
-        )
+        let mut packed = pack(&WireMessage {
+            dh_public_key: dh_key,
+            message_number: 3,
+            previous_chain_length: 1,
+            suite_id: 1,
+            sealed_box: sealed.clone(),
+            ..Default::default()
+        })
         .unwrap();
         packed[HEADER_SIZE - 2..HEADER_SIZE].copy_from_slice(&3u16.to_le_bytes());
         assert!(matches!(
@@ -1148,9 +922,14 @@ mod tests {
             Err(WirePayloadError::RetiredSuite(3))
         ));
 
-        let mut packed = pack(
-            &dh_key, 3, 0, 0, 1, 4, None, None, None, &sealed, 0, 0, None,
-        )
+        let mut packed = pack(&WireMessage {
+            dh_public_key: dh_key,
+            message_number: 3,
+            previous_chain_length: 1,
+            suite_id: 4,
+            sealed_box: sealed.clone(),
+            ..Default::default()
+        })
         .unwrap();
         packed[HEADER_SIZE + 4] = 0x05; // index 5 on epoch 0
         assert!(matches!(
@@ -1159,15 +938,21 @@ mod tests {
         ));
     }
 
-    /// The wire names the AD version: `pack_message` with v4 sets `AD_V4_FLAG`, `unpack` reads
-    /// it back and strips it from the suite; `pack` (the fixtures' shorthand) is legacy.
+    /// The wire names the AD version: v4 sets `AD_V4_FLAG`, `unpack` reads it back and strips it
+    /// from the suite.
     #[test]
     fn the_wire_names_the_ad_version() {
         let dh_key = [7u8; 32];
         let sealed = vec![9u8; 40];
-        let v4 = pack_message(
-            4, &dh_key, 3, 0, 0, 2, 1, None, None, None, &sealed, 0, 0, None,
-        )
+        let v4 = pack(&WireMessage {
+            ad_version: 4,
+            dh_public_key: dh_key,
+            message_number: 3,
+            previous_chain_length: 2,
+            suite_id: 1,
+            sealed_box: sealed.clone(),
+            ..Default::default()
+        })
         .unwrap();
         let wire_suite = u16::from_le_bytes(v4[HEADER_SIZE - 2..HEADER_SIZE].try_into().unwrap());
         assert_eq!(
@@ -1179,9 +964,14 @@ mod tests {
         assert_eq!(d.suite_id, 1, "stripped");
         assert_eq!(d.previous_chain_length, 2);
 
-        let v3 = pack(
-            &dh_key, 3, 0, 0, 2, 1, None, None, None, &sealed, 0, 0, None,
-        )
+        let v3 = pack(&WireMessage {
+            dh_public_key: dh_key,
+            message_number: 3,
+            previous_chain_length: 2,
+            suite_id: 1,
+            sealed_box: sealed.clone(),
+            ..Default::default()
+        })
         .unwrap();
         assert_eq!(unpack(&v3).unwrap().ad_version, 3);
         assert_ne!(v3, v4);
