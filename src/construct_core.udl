@@ -3114,20 +3114,6 @@ dictionary LocalPeerDevice {
     i64 first_seen_at;
 };
 
-/// One decrypted chunk of an incoming message not yet complete.
-dictionary LocalPendingChunk {
-    string sender_id;
-    string message_id;
-    u32 chunk_index;
-    u32 total_chunks;
-    u64 plaintext_length;
-    u8 content_type;
-    bytes payload;
-    /// The envelope that carried it.
-    string? envelope_id;
-    i64 received_at;
-};
-
 /// A message the core asked to send again to one device; `message_id` is the id the reader named.
 dictionary LocalPendingResend {
     string message_id;
@@ -3146,16 +3132,29 @@ dictionary LocalIssuedInvite {
     string? sitting;
 };
 
-/// One message with chunks held.
 /// A message and what it says, for the full-text index (null for media and control).
 dictionary LocalMessageInsert {
     LocalMessage message;
     string? search_text;
 };
 
-dictionary LocalPendingChunkMessage {
+/// What became of a message part. In every case its envelope is done with: mark it processed.
+[Enum]
+interface LocalPartOutcome {
+    /// The message is here, whole.
+    Complete(bytes body);
+    /// Kept; others are still to come.
+    Waiting();
+    /// Damaged. Nothing of it is kept.
+    Refused();
+};
+
+/// A message given up for want of its other parts: the person never sees it.
+dictionary LocalLostMessage {
     string sender_id;
     string message_id;
+    u32 held;
+    u32 total;
 };
 
 dictionary LocalKvEntry {
@@ -3616,21 +3615,14 @@ interface LocalStore {
     [Throws=LocalStoreError]
     u64 forget_processed_before(i64 cutoff);
 
-    /// A redelivered chunk keeps the copy held. Returns whether it was new.
+    /// Take a part `MessageDecrypted` carried, from the account `sender_id`: every part, a message
+    /// sent whole included. The one place a split message is put together
+    /// (construct-rules `receiving::message_parts`); what it answers is already on disk.
     [Throws=LocalStoreError]
-    boolean add_pending_chunk(LocalPendingChunk chunk);
-    /// One sender's message, by chunk index.
+    LocalPartOutcome accept_message_part(string sender_id, MessagePart part, i64 received_at);
+    /// Give up the messages whose other parts did not come within seven days, and name them.
     [Throws=LocalStoreError]
-    sequence<LocalPendingChunk> pending_chunks(string sender_id, string message_id);
-    [Throws=LocalStoreError]
-    u32 pending_chunk_count(string sender_id, string message_id);
-    /// Every message with chunks held, by its first chunk's arrival.
-    [Throws=LocalStoreError]
-    sequence<LocalPendingChunkMessage> pending_chunk_messages();
-    [Throws=LocalStoreError]
-    void delete_pending_chunks(string sender_id, string message_id);
-    [Throws=LocalStoreError]
-    u64 forget_pending_chunks_before(i64 cutoff);
+    sequence<LocalLostMessage> give_up_message_parts(i64 now);
 
     /// A second request for the same copy keeps the first row. Returns whether it was new.
     [Throws=LocalStoreError]

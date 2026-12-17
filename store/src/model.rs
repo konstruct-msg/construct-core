@@ -172,19 +172,38 @@ pub struct PeerDevice {
     pub first_seen_at: i64,
 }
 
-/// One decrypted chunk of an incoming message not yet complete.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PendingChunk {
+/// One decrypted part of an incoming message (`construct_core::MessagePart`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessagePart {
+    pub content_type: u8,
+    /// The sender's id of the message, the same in each part.
+    pub message_id: String,
+    pub index: u16,
+    pub total: u16,
+    /// The whole message's length, the same in each part.
+    pub length: u32,
+    pub body: Vec<u8>,
+}
+
+/// What became of a part (`Store::accept_message_part`). In every case its envelope is done with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartOutcome {
+    /// The message is here: its whole body.
+    Complete(Vec<u8>),
+    /// The part is kept; others are still to come.
+    Waiting,
+    /// The part, or the message it completed, is damaged. Nothing of it is kept.
+    Refused,
+}
+
+/// A message given up for want of its other parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostMessage {
     pub sender_id: String,
     pub message_id: String,
-    pub chunk_index: u32,
-    pub total_chunks: u32,
-    pub plaintext_length: u64,
-    pub content_type: u8,
-    pub payload: Vec<u8>,
-    /// The envelope that carried it.
-    pub envelope_id: Option<String>,
-    pub received_at: i64,
+    /// The parts that came.
+    pub held: u32,
+    pub total: u32,
 }
 
 /// A message the core asked to send again to one device, not sent yet. `message_id` is the id
