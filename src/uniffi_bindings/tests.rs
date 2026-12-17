@@ -160,24 +160,33 @@ fn identity_secret(core: &OrchestratorCore) -> Vec<u8> {
 
 #[test]
 fn signing_with_the_device_key_is_the_signature_the_exported_key_made() {
+    use ed25519_dalek::Signer as _;
     let (core, _) = named_core();
     let message = b"device-id1700000000".to_vec();
-    let signature = core.sign_with_device_key(message.clone()).unwrap();
-    let exported = signing_secret(&core);
-    let old = crate::crypto::invite_crypto::sign_invite_data(
-        std::str::from_utf8(&message).unwrap(),
-        &exported,
-    )
-    .unwrap();
-    assert_eq!(signature, old.signature);
-    let verifying_key = core.get_registration_bundle_fields().unwrap().verifying_key;
-    assert!(
-        verify_invite_signature(
-            String::from_utf8(message).unwrap(),
-            signature,
-            verifying_key
+    let exported = ed25519_dalek::SigningKey::try_from(&signing_secret(&core)[..]).unwrap();
+    assert_eq!(
+        core.sign_with_device_key(message.clone()).unwrap(),
+        exported.sign(&message).to_bytes()
+    );
+}
+
+/// What a redeemer does with the bundle the server gives it for the inviter.
+#[test]
+fn an_invite_this_device_mints_verifies_under_the_keys_it_publishes() {
+    let (core, _) = named_core();
+    let invite = core
+        .mint_invite(
+            "14f28d31-5b2a-4c1e-9a3d-6f0e2b7c8d90".into(),
+            "konstruct.cc".into(),
+            vec![0x3d; 32],
+            crate::invite::InviteUse::Link,
+            1_790_000_000,
         )
-        .unwrap()
+        .unwrap();
+    let keys = core.get_registration_bundle_fields().unwrap();
+    assert_eq!(
+        invite.verify(&keys.verifying_key, &keys.identity_public, invite.ts),
+        Ok(())
     );
 }
 

@@ -26,6 +26,7 @@
 //! version bytes did not change, and every frame is length-checked exactly.
 
 use super::{HistoryFailure, ct_eq};
+use crate::byte_reader::{ByteReader, CutShort};
 
 pub const PREFIX_LEN: usize = 4 + 1 + 32 + 1 + 8;
 const EPH: usize = 32;
@@ -109,21 +110,9 @@ impl Prefix {
     }
 }
 
-/// Cuts a frame into fixed fields; the caller has checked the total length.
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Cursor<'a> {
-    fn take(&mut self, n: usize) -> &'a [u8] {
-        let out = &self.bytes[self.at..self.at + n];
-        self.at += n;
-        out
-    }
-
-    fn array<const N: usize>(&mut self) -> [u8; N] {
-        self.take(N).try_into().expect("fixed field")
+impl From<CutShort> for HistoryFailure {
+    fn from(_: CutShort) -> Self {
+        Self::Malformed
     }
 }
 
@@ -151,22 +140,19 @@ impl Opening {
         if prefix.version != CTT1_V2 || prefix.transfer_type == transfer_type::BACKUP {
             return Err(HistoryFailure::Malformed);
         }
-        let mut c = Cursor {
-            bytes,
-            at: PREFIX_LEN,
-        };
+        let mut c = ByteReader::new(&bytes[PREFIX_LEN..]);
         let o = Self {
             sender_eph: prefix.sender_eph,
             skipped: prefix.transfer_type == transfer_type::HISTORY_SKIPPED,
             payload_len: prefix.payload_len,
-            sender_identity: c.array(),
-            sender_hybrid: c.take(HYBRID_PUBLIC).to_vec(),
-            snapshot_id: c.array(),
-            sender_device_id: c.array(),
-            receiver_device_id: c.array(),
-            receiver_kyber_key_id: u32::from_le_bytes(c.array()),
-            kem_ct: c.take(KEM_CT).to_vec(),
-            signature: c.take(HYBRID_SIGNATURE).to_vec(),
+            sender_identity: c.array()?,
+            sender_hybrid: c.take(HYBRID_PUBLIC)?.to_vec(),
+            snapshot_id: c.array()?,
+            sender_device_id: c.array()?,
+            receiver_device_id: c.array()?,
+            receiver_kyber_key_id: u32::from_le_bytes(c.array()?),
+            kem_ct: c.take(KEM_CT)?.to_vec(),
+            signature: c.take(HYBRID_SIGNATURE)?.to_vec(),
         };
         o.check_kem_shape()?;
         Ok(o)
@@ -248,12 +234,12 @@ impl Reply {
         if bytes.len() != REPLY_LEN {
             return Err(HistoryFailure::Malformed);
         }
-        let mut c = Cursor { bytes, at: 0 };
+        let mut c = ByteReader::new(bytes);
         Ok(Self {
-            receiver_eph: c.array(),
-            receiver_identity: c.array(),
-            receiver_hybrid: c.take(HYBRID_PUBLIC).to_vec(),
-            signature: c.take(HYBRID_SIGNATURE).to_vec(),
+            receiver_eph: c.array()?,
+            receiver_identity: c.array()?,
+            receiver_hybrid: c.take(HYBRID_PUBLIC)?.to_vec(),
+            signature: c.take(HYBRID_SIGNATURE)?.to_vec(),
         })
     }
 
@@ -305,18 +291,18 @@ impl CthfHeader {
         if bytes.len() != CTHF_HEADER_LEN || &bytes[..4] != CTHF_MAGIC || bytes[4] != CTHF_V1 {
             return Err(HistoryFailure::Malformed);
         }
-        let mut c = Cursor { bytes, at: 5 };
+        let mut c = ByteReader::new(&bytes[5..]);
         let h = Self {
-            user_id: c.array(),
-            recipient_device_id: c.array(),
-            source_device_id: c.array(),
-            snapshot_id: c.array(),
-            sender_eph: c.array(),
-            sender_identity: c.array(),
-            sender_hybrid: c.take(HYBRID_PUBLIC).to_vec(),
-            recipient_kyber_key_id: u32::from_le_bytes(c.array()),
-            kem_ct: c.take(KEM_CT).to_vec(),
-            signature: c.take(HYBRID_SIGNATURE).to_vec(),
+            user_id: c.array()?,
+            recipient_device_id: c.array()?,
+            source_device_id: c.array()?,
+            snapshot_id: c.array()?,
+            sender_eph: c.array()?,
+            sender_identity: c.array()?,
+            sender_hybrid: c.take(HYBRID_PUBLIC)?.to_vec(),
+            recipient_kyber_key_id: u32::from_le_bytes(c.array()?),
+            kem_ct: c.take(KEM_CT)?.to_vec(),
+            signature: c.take(HYBRID_SIGNATURE)?.to_vec(),
         };
         if h.kem_ct.iter().all(|&b| b == 0) {
             return Err(HistoryFailure::Malformed);

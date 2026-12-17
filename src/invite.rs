@@ -16,6 +16,7 @@
 //! - An invite lives `min(ttl, LINK_TTL_SECONDS)` from `ts`: the server clamps a longer one, so a
 //!   client does the same.
 
+use crate::byte_reader::{ByteReader, CutShort};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -38,7 +39,7 @@ const FLAG_HAS_USERNAME: u8 = 0x01;
 const DEVICE_ID_LEN: usize = 16;
 const SIG_LEN: usize = 64;
 
-/// One invite, as signed. `sig` is empty in a draft (`draft`), before the device signs it.
+/// One invite, as signed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invite {
     pub v: u8,
@@ -74,15 +75,61 @@ pub enum InviteError {
     DeviceMismatch,
     #[error("invite signature does not verify")]
     BadSignature,
+    /// This device could not sign its own invite.
+    #[error("invite could not be signed")]
+    SigningFailed,
+}
+
+/// What an invite is minted for: how long it lives and whether it names its issuer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InviteUse {
+    /// Shown on a screen and scanned within minutes. It carries the username, so the new contact
+    /// sees who it added.
+    Qr { username: Option<String> },
+    /// A link sent through other messengers, whose previews and scanners fetch it and keep it in
+    /// their logs. Without a username it names an opaque account id; with one, whoever holds those
+    /// logs could tie the invite to the name the person goes by (vault TODO 95).
+    Link,
 }
 
 type Result<T> = std::result::Result<T, InviteError>;
 
 impl Invite {
+    /// A fresh invite from this device. `device_id` is this device's own, `sign` its Ed25519
+    /// signature; `server` may be a URL.
+    pub(crate) fn mint(
+        user_id: &str,
+        device_id: String,
+        server: &str,
+        addr: &[u8],
+        purpose: InviteUse,
+        now: i64,
+        sign: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+    ) -> Result<Self> {
+        let (ttl, un) = match purpose {
+            InviteUse::Qr { username } => (QR_TTL_SECONDS, username),
+            InviteUse::Link => (LINK_TTL_SECONDS, None),
+        };
+        let mut invite = Self {
+            v: VERSION,
+            jti: random_uuid(),
+            uuid: user_id.to_lowercase(),
+            device_id,
+            server: normalize_server(server),
+            ts: now,
+            sig: Vec::new(),
+            un: un.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            ttl,
+            addr: addr.to_vec(),
+        };
+        invite.sig = sign(invite.canonical().as_bytes())?;
+        invite.check_fields()?;
+        Ok(invite)
+    }
+
     /// The string the issuing device signs.
-    pub fn canonical(&self) -> Result<String> {
-        self.check_fields(false)?;
-        Ok(format!(
+    fn canonical(&self) -> String {
+        format!(
             "{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.v,
             self.jti.to_lowercase(),
@@ -93,12 +140,12 @@ impl Invite {
             self.un.as_deref().unwrap_or(""),
             self.ttl,
             hex::encode(&self.addr)
-        ))
+        )
     }
 
     /// The `CIv1` bytes: what a QR carries and, in base64url, a link.
     pub fn encode(&self) -> Result<Vec<u8>> {
-        self.check_fields(true)?;
+        self.check_fields()?;
         let un = self.un.as_deref().filter(|s| !s.is_empty());
         let mut out = Vec::with_capacity(180);
         out.extend_from_slice(MAGIC);
@@ -158,37 +205,27 @@ impl Invite {
     /// signature under that device's `verifying_key` — which covers `addr`. The server's own
     /// check at redeem burns the `jti`; it is not the authority on the signature.
     pub fn verify(&self, verifying_key: &[u8], identity_public: &[u8], now: i64) -> Result<()> {
-        self.check_fields(true)?;
+        self.check_fields()?;
         self.check_time(now)?;
         if crate::device_id::derive_device_id(identity_public) != self.device_id {
             return Err(InviteError::DeviceMismatch);
         }
-        self.check_signature(&self.sig, verifying_key)
+        self.check_signature(verifying_key)
     }
 
-    /// The draft signed by `signature`, once it verifies under `verifying_key`.
-    pub fn signed(&self, signature: &[u8], verifying_key: &[u8]) -> Result<Invite> {
-        self.check_signature(signature, verifying_key)?;
-        Ok(Invite {
-            sig: signature.to_vec(),
-            ..self.clone()
-        })
-    }
-
-    fn check_signature(&self, signature: &[u8], verifying_key: &[u8]) -> Result<()> {
-        let key: [u8; 32] = verifying_key
+    fn check_signature(&self, verifying_key: &[u8]) -> Result<()> {
+        let key = verifying_key
             .try_into()
-            .map_err(|_| InviteError::BadSignature)?;
-        let key = VerifyingKey::from_bytes(&key).map_err(|_| InviteError::BadSignature)?;
-        let sig: [u8; SIG_LEN] = signature
-            .try_into()
-            .map_err(|_| InviteError::BadSignature)?;
-        key.verify_strict(self.canonical()?.as_bytes(), &Signature::from_bytes(&sig))
+            .ok()
+            .and_then(|key| VerifyingKey::from_bytes(key).ok())
+            .ok_or(InviteError::BadSignature)?;
+        let sig = Signature::from_slice(&self.sig).map_err(|_| InviteError::BadSignature)?;
+        key.verify_strict(self.canonical().as_bytes(), &sig)
             .map_err(|_| InviteError::BadSignature)
     }
 
     /// The checks that need no clock and no key.
-    fn check_fields(&self, signed: bool) -> Result<()> {
+    fn check_fields(&self) -> Result<()> {
         if self.v != VERSION {
             return Err(version_error(self.v));
         }
@@ -201,13 +238,13 @@ impl Invite {
         if !is_device_id(&self.device_id) {
             return Err(InviteError::Malformed("device id"));
         }
-        if self.server.is_empty() || self.server.len() > 255 || !self.server.contains('.') {
+        if self.server.len() > 255 || !self.server.contains('.') || self.server.contains('|') {
             return Err(InviteError::Malformed("server"));
         }
         if self.ts <= 0 {
             return Err(InviteError::Malformed("timestamp"));
         }
-        if signed && self.sig.len() != SIG_LEN {
+        if self.sig.len() != SIG_LEN {
             return Err(InviteError::Malformed("signature"));
         }
         if self.un.as_deref().is_some_and(|un| un.len() > 255) {
@@ -228,39 +265,9 @@ pub fn effective_ttl(ttl: u32) -> u32 {
     ttl.min(LINK_TTL_SECONDS)
 }
 
-/// An unsigned invite from this device, for it to sign (`OrchestratorCore.sign_with_device_key`
-/// over `canonical`) and then `signed`. `jti` is fresh; `server` may be a URL.
-pub fn draft(
-    user_id: &str,
-    device_id: &str,
-    server: &str,
-    username: Option<&str>,
-    ttl: u32,
-    addr: &[u8],
-    now: i64,
-) -> Result<Invite> {
-    let invite = Invite {
-        v: VERSION,
-        jti: random_uuid(),
-        uuid: user_id.to_lowercase(),
-        device_id: device_id.to_lowercase(),
-        server: normalize_server(server),
-        ts: now,
-        sig: Vec::new(),
-        un: username
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
-        ttl,
-        addr: addr.to_vec(),
-    };
-    invite.check_fields(false)?;
-    Ok(invite)
-}
-
 /// `CIv1` bytes, as a QR in byte mode carries them. Every check but the clock and the signature.
 pub fn decode(data: &[u8]) -> Result<Invite> {
-    let mut r = Reader { data, at: 0 };
+    let mut r = ByteReader::new(data);
     if r.take(4)? != MAGIC {
         return Err(InviteError::Malformed("not an invite"));
     }
@@ -274,7 +281,8 @@ pub fn decode(data: &[u8]) -> Result<Invite> {
     let jti = uuid_string(r.take(16)?);
     let uuid = uuid_string(r.take(16)?);
     let device_id = hex::encode(r.take(DEVICE_ID_LEN)?);
-    let ts = i64::try_from(r.u64()?).map_err(|_| InviteError::Malformed("timestamp"))?;
+    let ts = i64::try_from(u64::from_be_bytes(r.array()?))
+        .map_err(|_| InviteError::Malformed("timestamp"))?;
     let sig = r.take(SIG_LEN)?.to_vec();
     let server_len = usize::from(r.u8()?);
     let server = utf8(r.take(server_len)?, "server")?;
@@ -284,9 +292,9 @@ pub fn decode(data: &[u8]) -> Result<Invite> {
     } else {
         None
     };
-    let ttl = r.u32()?;
+    let ttl = u32::from_be_bytes(r.array()?);
     let addr = r.take(ADDR_LEN)?.to_vec();
-    if r.at != data.len() {
+    if !r.rest().is_empty() {
         return Err(InviteError::Malformed("trailing bytes"));
     }
     let invite = Invite {
@@ -301,7 +309,7 @@ pub fn decode(data: &[u8]) -> Result<Invite> {
         ttl,
         addr,
     };
-    invite.check_fields(true)?;
+    invite.check_fields()?;
     Ok(invite)
 }
 
@@ -320,7 +328,7 @@ pub fn parse(text: &str) -> Result<Invite> {
 }
 
 /// `scheme://host`, a trailing slash and the default port off: the host the invite names.
-pub fn normalize_server(server: &str) -> String {
+fn normalize_server(server: &str) -> String {
     let s = server.trim();
     let s = s
         .strip_prefix("https://")
@@ -392,34 +400,9 @@ fn utf8(b: &[u8], field: &'static str) -> Result<String> {
     String::from_utf8(b.to_vec()).map_err(|_| InviteError::Malformed(field))
 }
 
-struct Reader<'a> {
-    data: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let end = self.at.checked_add(n).filter(|&e| e <= self.data.len());
-        let end = end.ok_or(InviteError::Malformed("cut short"))?;
-        let slice = &self.data[self.at..end];
-        self.at = end;
-        Ok(slice)
-    }
-
-    fn u8(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_be_bytes(
-            self.take(4)?.try_into().expect("4 bytes"),
-        ))
-    }
-
-    fn u64(&mut self) -> Result<u64> {
-        Ok(u64::from_be_bytes(
-            self.take(8)?.try_into().expect("8 bytes"),
-        ))
+impl From<CutShort> for InviteError {
+    fn from(_: CutShort) -> Self {
+        Self::Malformed("cut short")
     }
 }
 
@@ -470,7 +453,7 @@ mod tests {
                 "{name}"
             );
             assert_eq!(invite.un.as_deref(), f["un"].as_str(), "{name}");
-            let canonical = invite.canonical().unwrap();
+            let canonical = invite.canonical();
             assert_eq!(canonical, case["canonical"].as_str().unwrap(), "{name}");
             let sig = sk.sign(canonical.as_bytes()).to_bytes();
             assert_eq!(
@@ -481,7 +464,7 @@ mod tests {
             assert_eq!(invite.sig, sig.to_vec(), "{name}");
             assert_eq!(invite.encode().unwrap(), binary, "{name}: written back");
             let vk = hex::decode(case["verifying_key"].as_str().unwrap()).unwrap();
-            invite.check_signature(&invite.sig, &vk).unwrap();
+            invite.check_signature(&vk).unwrap();
         }
         for case in doc["refused"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();
@@ -567,30 +550,33 @@ mod tests {
         ));
     }
 
+    const IDENTITY: [u8; 32] = [7; 32];
+    const ADDR: [u8; ADDR_LEN] = [0x3d; ADDR_LEN];
+
+    fn mint(server: &str, addr: &[u8], purpose: InviteUse) -> Result<Invite> {
+        Invite::mint(
+            "14F28D31-5B2A-4C1E-9A3D-6F0E2B7C8D90",
+            crate::device_id::derive_device_id(&IDENTITY),
+            server,
+            addr,
+            purpose,
+            1_790_000_000,
+            |message| Ok(signing_key().sign(message).to_bytes().to_vec()),
+        )
+    }
+
+    fn qr(username: &str) -> InviteUse {
+        InviteUse::Qr {
+            username: Some(username.into()),
+        }
+    }
+
     #[test]
     fn verify_checks_the_device_the_server_names_and_the_signature() {
-        let sk = signing_key();
-        let vk = sk.verifying_key().to_bytes();
-        let identity = [7u8; 32];
-        let device = crate::device_id::derive_device_id(&identity);
-        let addr = [0x3d; ADDR_LEN];
-        let draft = draft(
-            "14F28D31-5B2A-4C1E-9A3D-6F0E2B7C8D90",
-            &device,
-            "https://konstruct.cc/",
-            Some("  alice "),
-            QR_TTL_SECONDS,
-            &addr,
-            1_790_000_000,
-        )
-        .unwrap();
-        assert_eq!(draft.uuid, "14f28d31-5b2a-4c1e-9a3d-6f0e2b7c8d90");
-        assert_eq!(draft.server, "konstruct.cc");
-        assert_eq!(draft.un.as_deref(), Some("alice"));
-        let sig = sk.sign(draft.canonical().unwrap().as_bytes()).to_bytes();
-        let invite = draft.signed(&sig, &vk).unwrap();
+        let vk = signing_key().verifying_key().to_bytes();
+        let invite = mint("konstruct.cc", &ADDR, qr("alice")).unwrap();
         let now = invite.ts + 10;
-        assert_eq!(invite.verify(&vk, &identity, now), Ok(()));
+        assert_eq!(invite.verify(&vk, &IDENTITY, now), Ok(()));
         assert_eq!(
             invite.verify(&vk, &[8u8; 32], now),
             Err(InviteError::DeviceMismatch)
@@ -598,71 +584,74 @@ mod tests {
         let other = SigningKey::from_bytes(&[9u8; 32])
             .verifying_key()
             .to_bytes();
-        assert_eq!(
-            invite.verify(&other, &identity, now),
-            Err(InviteError::BadSignature)
-        );
+        for wrong in [&other[..], &vk[1..]] {
+            assert_eq!(
+                invite.verify(wrong, &IDENTITY, now),
+                Err(InviteError::BadSignature)
+            );
+        }
         let mut moved = invite.clone();
         moved.addr = vec![0x3e; ADDR_LEN];
         assert_eq!(
-            moved.verify(&vk, &identity, now),
+            moved.verify(&vk, &IDENTITY, now),
             Err(InviteError::BadSignature)
         );
         assert_eq!(
-            invite.verify(&vk, &identity, invite.expires_at() + 1),
+            invite.verify(&vk, &IDENTITY, invite.expires_at() + 1),
             Err(InviteError::Expired)
         );
     }
 
     #[test]
-    fn a_draft_cannot_be_signed_by_another_key() {
-        let (invite, _) = with_username();
-        let draft = Invite {
-            sig: Vec::new(),
-            ..invite
-        };
-        let other = SigningKey::from_bytes(&[9u8; 32]);
-        let sig = other.sign(draft.canonical().unwrap().as_bytes()).to_bytes();
-        let vk = signing_key().verifying_key().to_bytes();
-        assert_eq!(draft.signed(&sig, &vk), Err(InviteError::BadSignature));
-    }
-
-    /// A draft has no signature yet; written out, it would be an invite nobody can verify.
-    #[test]
-    fn a_draft_is_not_written_out_unsigned() {
-        let (invite, _) = with_username();
-        let draft = Invite {
-            sig: Vec::new(),
-            ..invite
-        };
-        assert_eq!(draft.encode(), Err(InviteError::Malformed("signature")));
-        assert!(draft.canonical().is_ok(), "but it can be signed");
-    }
-
-    #[test]
-    fn two_drafts_get_two_jtis() {
-        let a = draft(
-            "14f28d31-5b2a-4c1e-9a3d-6f0e2b7c8d90",
-            "6f5e37ac1b2c3d4e5f60718293a4b5c6",
-            "konstruct.cc",
-            None,
-            QR_TTL_SECONDS,
-            &[1; ADDR_LEN],
-            1,
-        )
-        .unwrap();
-        let b = draft(
-            "14f28d31-5b2a-4c1e-9a3d-6f0e2b7c8d90",
-            "6f5e37ac1b2c3d4e5f60718293a4b5c6",
-            "konstruct.cc",
-            None,
-            QR_TTL_SECONDS,
-            &[1; ADDR_LEN],
-            1,
-        )
-        .unwrap();
+    fn a_minted_invite_is_normalised_and_fresh() {
+        let a = mint("https://konstruct.cc/", &ADDR, qr("  alice ")).unwrap();
+        assert_eq!(a.uuid, "14f28d31-5b2a-4c1e-9a3d-6f0e2b7c8d90");
+        assert_eq!(a.server, "konstruct.cc");
+        assert_eq!(a.un.as_deref(), Some("alice"));
+        assert_eq!(mint("konstruct.cc", &ADDR, qr("  ")).unwrap().un, None);
+        assert_eq!(decode(&a.encode().unwrap()), Ok(a.clone()));
+        let b = mint("https://konstruct.cc/", &ADDR, qr("  alice ")).unwrap();
         assert_ne!(a.jti, b.jti);
         assert_eq!(&a.jti[14..15], "4", "a v4 UUID");
+    }
+
+    #[test]
+    fn a_qr_is_short_lived_and_named_and_a_link_neither() {
+        let qr = mint("konstruct.cc", &ADDR, qr("alice")).unwrap();
+        assert_eq!((qr.ttl, qr.un.as_deref()), (QR_TTL_SECONDS, Some("alice")));
+        let link = mint("konstruct.cc", &ADDR, InviteUse::Link).unwrap();
+        assert_eq!((link.ttl, link.un), (LINK_TTL_SECONDS, None));
+    }
+
+    /// The signed string joins its fields with `|`. Were one allowed in the server, a signed invite
+    /// could be read again with the server, the time and the username cut elsewhere.
+    #[test]
+    fn one_signature_is_for_one_invite() {
+        let signed = mint("konstruct.cc", &ADDR, qr("a|1790009999|b")).unwrap();
+        let moved = Invite {
+            server: "konstruct.cc|1790000000|a".into(),
+            ts: 1_790_009_999,
+            un: Some("b".into()),
+            ..signed.clone()
+        };
+        assert_eq!(moved.canonical(), signed.canonical());
+        let vk = signing_key().verifying_key().to_bytes();
+        assert_eq!(
+            moved.verify(&vk, &IDENTITY, moved.ts),
+            Err(InviteError::Malformed("server"))
+        );
+    }
+
+    #[test]
+    fn an_invite_nobody_could_redeem_is_not_minted() {
+        assert_eq!(
+            mint("localhost", &ADDR, InviteUse::Link),
+            Err(InviteError::Malformed("server"))
+        );
+        assert_eq!(
+            mint("konstruct.cc", &ADDR[1..], InviteUse::Link),
+            Err(InviteError::Malformed("address"))
+        );
     }
 
     #[test]

@@ -16,40 +16,6 @@ pub struct KtVerdicts {
     pub hybrid: Option<KtVerdict>,
 }
 
-// Invite crypto types (exported via UDL)
-// Note: These are UniFFI-compatible wrappers, actual crypto logic is in crypto::invite_crypto
-#[derive(Clone)]
-pub struct EphemeralKeyPair {
-    pub secret_key: Vec<u8>, // 32 bytes
-    pub public_key: Vec<u8>, // 32 bytes
-}
-
-use crate::crypto::invite_crypto;
-
-/// Generate ephemeral X25519 keypair for a single invite
-/// Returns a fresh keypair. Secret key should be discarded after invite creation.
-pub fn generate_ephemeral_keypair() -> Result<EphemeralKeyPair, CryptoError> {
-    let keypair = invite_crypto::generate_ephemeral_keypair()?;
-    Ok(EphemeralKeyPair {
-        secret_key: keypair.secret_key.into_vec(),
-        public_key: keypair.public_key,
-    })
-}
-
-/// Verify invite signature with Ed25519 verifying key
-/// Returns true if signature is valid, false otherwise.
-pub fn verify_invite_signature(
-    data: String,
-    signature: Vec<u8>,
-    verifying_key: Vec<u8>,
-) -> Result<bool, CryptoError> {
-    Ok(invite_crypto::verify_invite_signature(
-        &data,
-        &signature,
-        &verifying_key,
-    )?)
-}
-
 // Device certificates — construct-docs/decisions/devices-of-an-account-sign-each-other.md
 // ============================================================================
 

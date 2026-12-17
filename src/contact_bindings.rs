@@ -5,7 +5,7 @@
 use crate::rule_state::account_address;
 
 pub use crate::contact_card::ContactCard;
-pub use crate::invite::{Invite, InviteError};
+pub use crate::invite::{Invite, InviteError, InviteUse};
 pub use crate::profile_share::{AvatarAction, AvatarRef, ProfileAvatar, SharedProfile};
 
 // ── Invites ──────────────────────────────────────────────────────────────────────────────────────
@@ -16,38 +16,6 @@ pub fn invite_decode(data: Vec<u8>) -> Result<Invite, InviteError> {
 
 pub fn invite_parse(text: String) -> Result<Invite, InviteError> {
     crate::invite::parse(&text)
-}
-
-pub fn invite_draft(
-    user_id: String,
-    device_id: String,
-    server: String,
-    username: Option<String>,
-    ttl: u32,
-    addr: Vec<u8>,
-    now_s: i64,
-) -> Result<Invite, InviteError> {
-    crate::invite::draft(
-        &user_id,
-        &device_id,
-        &server,
-        username.as_deref(),
-        ttl,
-        &addr,
-        now_s,
-    )
-}
-
-pub fn invite_canonical(invite: Invite) -> Result<String, InviteError> {
-    invite.canonical()
-}
-
-pub fn invite_signed(
-    draft: Invite,
-    signature: Vec<u8>,
-    verifying_key: Vec<u8>,
-) -> Result<Invite, InviteError> {
-    draft.signed(&signature, &verifying_key)
 }
 
 pub fn invite_encode(invite: Invite) -> Result<Vec<u8>, InviteError> {
