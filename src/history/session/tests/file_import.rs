@@ -256,7 +256,7 @@ fn a_file_merges_contacts_and_routes_messages_to_local_chats() {
     store
         .upsert_contact(&Contact {
             id: peer.clone(),
-            display_name: construct_rules::names::generated(&peer),
+            display_name: construct_rules::contacts::names::generated(&peer),
             local_alias: Some("my local alias".into()),
             is_blocked: true,
             known_identity_key: Some(vec![4; 32]),

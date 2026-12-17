@@ -73,7 +73,7 @@ pub enum SealError {
 /// A server media id: `8-4-4-4-12` hex, either case. The history gate uses this same check.
 #[must_use]
 pub fn is_media_id(id: &str) -> bool {
-    construct_rules::media_id::is_media_id(id)
+    construct_rules::media::id::is_media_id(id)
 }
 
 /// Associated data for a media file: `media/<id>`. Apple's `MediaManager.sealContext`.

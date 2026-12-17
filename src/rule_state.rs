@@ -9,63 +9,61 @@
 //! the state starts empty and the reason goes to the log. A notice nobody can read is a notice
 //! nobody can show; refusing to start over it would only keep the person from seeing the next one.
 
-pub use construct_rules::{
-    access_renewal, account_address, block_sync, call_machine, calls, device_join, device_refusal,
-    device_set, fanout_retry, intake, mailbox_gap, media_retry, message_order, names, privacy_pass,
-    reactions, read_sync, send_failure, stream_cursor, transport_route, veil_fronts,
-};
+pub use construct_rules::{account, calls, chat, contacts, media, network, receiving, sending};
 
 use crate::cfe::{self, CfeError, CfeMessageType};
 
 /// The notice as bytes to keep.
-pub fn encode_mailbox_gap(notice: &mailbox_gap::Notice) -> Result<Vec<u8>, CfeError> {
+pub fn encode_mailbox_gap(notice: &receiving::mailbox_gap::Notice) -> Result<Vec<u8>, CfeError> {
     cfe::encode(CfeMessageType::MailboxGapNotice, notice)
 }
 
 /// The notice that was kept, or an empty one when the bytes are not a notice.
-pub fn decode_mailbox_gap(kept: &[u8]) -> mailbox_gap::Notice {
+pub fn decode_mailbox_gap(kept: &[u8]) -> receiving::mailbox_gap::Notice {
     cfe::decode_as(kept, CfeMessageType::MailboxGapNotice).unwrap_or_else(|e| {
         tracing::warn!(target: "rules", "kept mailbox-gap notice does not read, starting empty: {e}");
-        mailbox_gap::Notice::default()
+        receiving::mailbox_gap::Notice::default()
     })
 }
 
 /// The owed copies as bytes to keep.
-pub fn encode_fanout_retry(queue: &fanout_retry::Queue) -> Result<Vec<u8>, CfeError> {
+pub fn encode_fanout_retry(queue: &sending::fanout_retry::Queue) -> Result<Vec<u8>, CfeError> {
     cfe::encode(CfeMessageType::FanoutRetryQueue, queue)
 }
 
 /// The owed copies that were kept, or none when the bytes are not that queue. A copy lost so is
 /// one device without a message the others have — the same as before the queue existed.
-pub fn decode_fanout_retry(kept: &[u8]) -> fanout_retry::Queue {
+pub fn decode_fanout_retry(kept: &[u8]) -> sending::fanout_retry::Queue {
     cfe::decode_as(kept, CfeMessageType::FanoutRetryQueue).unwrap_or_else(|e| {
         tracing::warn!(target: "rules", "kept fan-out retry queue does not read, starting empty: {e}");
-        fanout_retry::Queue::default()
+        sending::fanout_retry::Queue::default()
     })
 }
 
 /// Read sync as bytes to keep.
-pub fn encode_read_sync(state: &read_sync::State) -> Result<Vec<u8>, CfeError> {
+pub fn encode_read_sync(state: &chat::read_sync::State) -> Result<Vec<u8>, CfeError> {
     cfe::encode(CfeMessageType::ReadSyncState, state)
 }
 
 /// The read state that was kept, or an empty one: unread counts stay this device's own until the
 /// next marker.
-pub fn decode_read_sync(kept: &[u8]) -> read_sync::State {
+pub fn decode_read_sync(kept: &[u8]) -> chat::read_sync::State {
     cfe::decode_as(kept, CfeMessageType::ReadSyncState).unwrap_or_else(|e| {
         tracing::warn!(target: "rules", "kept read sync does not read, starting empty: {e}");
-        read_sync::State::default()
+        chat::read_sync::State::default()
     })
 }
 
 /// The last intake publish as bytes to keep.
-pub fn encode_intake_published(published: &intake::Published) -> Result<Vec<u8>, CfeError> {
+pub fn encode_intake_published(
+    published: &sending::intake::Published,
+) -> Result<Vec<u8>, CfeError> {
     cfe::encode(CfeMessageType::IntakePublished, published)
 }
 
 /// The last intake publish, or `None` when the bytes are not one — the next check publishes again,
 /// which is cheap.
-pub fn decode_intake_published(kept: &[u8]) -> Option<intake::Published> {
+pub fn decode_intake_published(kept: &[u8]) -> Option<sending::intake::Published> {
     cfe::decode_as(kept, CfeMessageType::IntakePublished)
         .map_err(
             |e| tracing::info!(target: "rules", "kept intake publish marker does not read: {e}"),
@@ -75,23 +73,23 @@ pub fn decode_intake_published(kept: &[u8]) -> Option<intake::Published> {
 
 /// The block wishes as bytes to keep (CFE `ClientBlockWishes`, the type construct-client kept them
 /// under before the rule was the core's).
-pub fn encode_block_wishes(wishes: &block_sync::Wishes) -> Result<Vec<u8>, CfeError> {
+pub fn encode_block_wishes(wishes: &contacts::block_sync::Wishes) -> Result<Vec<u8>, CfeError> {
     cfe::encode(CfeMessageType::ClientBlockWishes, wishes)
 }
 
 /// The block wishes that were kept, or none when the bytes are not that list. A wish lost so is a
 /// row the server may still hold: the read-back after the next pass shows it.
-pub fn decode_block_wishes(kept: &[u8]) -> block_sync::Wishes {
+pub fn decode_block_wishes(kept: &[u8]) -> contacts::block_sync::Wishes {
     cfe::decode_as(kept, CfeMessageType::ClientBlockWishes).unwrap_or_else(|e| {
         tracing::warn!(target: "rules", "kept block wishes do not read, starting empty: {e}");
-        block_sync::Wishes::default()
+        contacts::block_sync::Wishes::default()
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mailbox_gap::{Notice, Report};
+    use receiving::mailbox_gap::{Notice, Report};
 
     fn report(after: &str, resumes: &str) -> Report {
         Report {
@@ -129,7 +127,7 @@ mod tests {
         let mut earlier = std::collections::HashMap::new();
         earlier.insert(
             "bob".to_owned(),
-            block_sync::Intent {
+            contacts::block_sync::Intent {
                 blocked: false,
                 reason: None,
             },
@@ -148,7 +146,7 @@ mod tests {
     /// Mutation: write one state under another's type.
     #[test]
     fn the_batch_4_states_read_back_under_their_types() {
-        let mut queue = fanout_retry::Queue::default();
+        let mut queue = sending::fanout_retry::Queue::default();
         queue.enqueue("m1", "bob", "me", vec!["d1".into()], 1_000);
         let kept = encode_fanout_retry(&queue).unwrap();
         assert_eq!(
@@ -157,9 +155,9 @@ mod tests {
         );
         assert_eq!(decode_fanout_retry(&kept), queue);
 
-        let mut read = read_sync::State::default();
-        read.note_read("bob", read_sync::Boundary::new(10, "m"));
-        read.note_incoming("bob", read_sync::Boundary::new(12, "n"));
+        let mut read = chat::read_sync::State::default();
+        read.note_read("bob", chat::read_sync::Boundary::new(10, "m"));
+        read.note_incoming("bob", chat::read_sync::Boundary::new(12, "n"));
         let kept = encode_read_sync(&read).unwrap();
         assert_eq!(
             cfe::decode(&kept).unwrap().msg_type,
@@ -167,7 +165,7 @@ mod tests {
         );
         assert_eq!(decode_read_sync(&kept), read);
 
-        let published = intake::Published {
+        let published = sending::intake::Published {
             account_id: "me".into(),
             epoch: 10,
             key_id: "k".into(),
@@ -179,8 +177,11 @@ mod tests {
         );
         assert_eq!(decode_intake_published(&kept), Some(published));
 
-        assert_eq!(decode_fanout_retry(b"[]"), fanout_retry::Queue::default());
-        assert_eq!(decode_read_sync(&kept), read_sync::State::default());
+        assert_eq!(
+            decode_fanout_retry(b"[]"),
+            sending::fanout_retry::Queue::default()
+        );
+        assert_eq!(decode_read_sync(&kept), chat::read_sync::State::default());
         assert_eq!(decode_intake_published(b"7"), None);
     }
 

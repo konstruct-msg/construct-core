@@ -4,31 +4,23 @@
 
 use crate::uniffi_bindings::CryptoError;
 
-mod access_renewal;
-mod call_machine;
+mod account;
 mod calls;
-mod delivery;
-mod devices;
-mod intake;
-mod media_retry;
-mod message_order;
-mod names;
-mod reactions;
-mod transport_route;
-mod veil_fronts;
+mod chat;
+mod contacts;
+mod media;
+mod network;
+mod receiving;
+mod sending;
 
-pub use access_renewal::*;
-pub use call_machine::*;
+pub use account::*;
 pub use calls::*;
-pub use delivery::*;
-pub use devices::*;
-pub use intake::*;
-pub use media_retry::*;
-pub use message_order::*;
-pub use names::*;
-pub use reactions::*;
-pub use transport_route::*;
-pub use veil_fronts::*;
+pub use chat::*;
+pub use contacts::*;
+pub use media::*;
+pub use network::*;
+pub use receiving::*;
+pub use sending::*;
 
 fn rule_bytes<E: std::fmt::Debug>(
     what: &str,

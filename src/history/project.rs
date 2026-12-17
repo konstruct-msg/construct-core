@@ -73,7 +73,7 @@ impl ContactImport {
         }
         if c.display_name.is_empty()
             || (!r.display_name.is_empty()
-                && construct_rules::names::is_generated(&c.display_name, &c.id))
+                && construct_rules::contacts::names::is_generated(&c.display_name, &c.id))
         {
             c.display_name = r.display_name;
         }

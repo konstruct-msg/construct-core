@@ -56,7 +56,7 @@ pub fn encode(kind: u8, bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-pub use construct_rules::message_order::local as local_order_key;
+pub use construct_rules::chat::message_order::local as local_order_key;
 
 #[cfg(test)]
 mod tests {

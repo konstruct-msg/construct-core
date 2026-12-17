@@ -23,13 +23,13 @@ pub enum CfeMessageType {
     MlsStore = 0x44,
 
     // Client rules (`construct-rules`), 0x60–0x67: a rule's state as every client keeps it.
-    /// The "messages may not have arrived" notice (`construct_rules::mailbox_gap::Notice`).
+    /// The "messages may not have arrived" notice (`construct_rules::receiving::mailbox_gap::Notice`).
     MailboxGapNotice = 0x60,
-    /// Devices still owed their copy of a sent message (`construct_rules::fanout_retry::Queue`).
+    /// Devices still owed their copy of a sent message (`construct_rules::sending::fanout_retry::Queue`).
     FanoutRetryQueue = 0x61,
-    /// Read boundaries, newest incoming and unsent markers (`construct_rules::read_sync::State`).
+    /// Read boundaries, newest incoming and unsent markers (`construct_rules::chat::read_sync::State`).
     ReadSyncState = 0x62,
-    /// What the last intake publish covered (`construct_rules::intake::Published`).
+    /// What the last intake publish covered (`construct_rules::sending::intake::Published`).
     IntakePublished = 0x63,
     /// The Privacy Pass wallet: finalized tokens, oldest first (`privacy_pass::wallet::Wallet`).
     PrivacyPassWallet = 0x64,

@@ -1,4 +1,4 @@
-use crate::rule_state::transport_route;
+use crate::rule_state::network::transport_route;
 
 use super::*;
 
@@ -185,7 +185,7 @@ fn the_relay_urls_cross_the_bridge() {
 }
 
 /// The call machine's exports carry its state and every step through. Mutations that redden
-/// it: swap two arms of any `call_machine` conversion, a snapshot field, an `Ended` field, a
+/// it: swap two arms of any `machine` conversion, a snapshot field, an `Ended` field, a
 /// timing.
 #[test]
 fn the_call_machine_crosses_the_bridge_whole() {
