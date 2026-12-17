@@ -961,7 +961,6 @@ impl SessionLifecycleManager {
 
     /// Export the full orchestrator coordination state (pins) as a CFE binary blob — msg_type 0x05.
     ///
-    /// `init_locks` is managed by `OrchestratorCore`; pass the current set here.
     /// The caller should persist the blob under `SecureStoreSlot::OrchestratorState`
     /// via `SaveToSecureStore` after every significant state change.
     ///
@@ -979,10 +978,7 @@ impl SessionLifecycleManager {
     /// blobs still decode; `import` keeps reading it, so an existing device warms
     /// L1 once on the launch after the update and the next save shrinks the blob
     /// permanently.
-    pub fn export_orchestrator_state_cfe(
-        &self,
-        init_locks: &std::collections::HashSet<String>,
-    ) -> Result<Vec<u8>, String> {
+    pub fn export_orchestrator_state_cfe(&self) -> Result<Vec<u8>, String> {
         use crate::cfe::{CfeMessageType, CfeOrchestratorStateV1};
 
         let state = CfeOrchestratorStateV1 {
@@ -990,7 +986,7 @@ impl SessionLifecycleManager {
             // Keep the field on disk; importing this record never sets the live identity.
             my_user_id: self.my_user_id().to_owned(),
             processed_ids: Vec::new(),
-            init_locks: init_locks.iter().cloned().collect(),
+            init_locks: Vec::new(),
             hybrid_identity_pins: self
                 .hybrid_identity_pins
                 .iter()
@@ -1022,13 +1018,7 @@ impl SessionLifecycleManager {
     }
 
     /// Restore the orchestrator coordination state from a CFE binary blob.
-    ///
-    /// Returns the `init_locks` set so the caller (`OrchestratorCore`) can
-    /// restore its own field.  All other fields are applied in-place.
-    pub fn import_orchestrator_state_cfe(
-        &mut self,
-        data: &[u8],
-    ) -> Result<std::collections::HashSet<String>, String> {
+    pub fn import_orchestrator_state_cfe(&mut self, data: &[u8]) -> Result<(), String> {
         use crate::cfe::{CfeMessageType, CfeOrchestratorStateV1};
 
         let state = crate::cfe::decode_as::<CfeOrchestratorStateV1>(
@@ -1076,8 +1066,7 @@ impl SessionLifecycleManager {
         self.client
             .restore_envelope_book(&state.envelope_book, || self.clock.now_secs());
 
-        // Return init_locks for the caller to restore.
-        Ok(state.init_locks.into_iter().collect())
+        Ok(())
     }
 
     // ── Internal helpers ──────────────────────────────────────────────────────
@@ -1222,9 +1211,7 @@ mod tests {
     /// carries the envelope book. A session restored without it is refused
     /// (`SESSION_PREDATES_ENVELOPE`), as one made before the envelope is.
     fn carry_orchestrator_state(from: &SessionLifecycleManager, to: &mut SessionLifecycleManager) {
-        let blob = from
-            .export_orchestrator_state_cfe(&std::collections::HashSet::new())
-            .unwrap();
+        let blob = from.export_orchestrator_state_cfe().unwrap();
         to.import_orchestrator_state_cfe(&blob).unwrap();
     }
 
@@ -1547,10 +1534,7 @@ mod tests {
             .encrypt_message(&bob_id, b"on the current session")
             .unwrap();
         let saved = Zeroizing::new(bob.export_session_bytes_for(&alice_id).unwrap());
-        let coordination = Zeroizing::new(
-            bob.export_orchestrator_state_cfe(&Default::default())
-                .unwrap(),
-        );
+        let coordination = Zeroizing::new(bob.export_orchestrator_state_cfe().unwrap());
         let mut record = decode_orchestrator_state(&coordination);
         assert_eq!(record.envelope_book.len(), 2);
         record
@@ -1682,9 +1666,7 @@ mod tests {
         let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
         mgr.spk_epochs.insert("bob".to_string(), 0);
         mgr.spk_epochs.insert("carol".to_string(), 4);
-        let bytes = mgr
-            .export_orchestrator_state_cfe(&std::collections::HashSet::new())
-            .unwrap();
+        let bytes = mgr.export_orchestrator_state_cfe().unwrap();
 
         let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
         let mut restored = SessionLifecycleManager::new(client, "alice".to_string());
@@ -2030,8 +2012,7 @@ mod tests {
         }
         book.retire_session("expired", now - RETIRED_RETENTION_SECS);
         book.retire_session("late", now - RETIRED_RETENTION_SECS + 1);
-        let locks = Default::default();
-        let saved = Zeroizing::new(source.export_orchestrator_state_cfe(&locks).unwrap());
+        let saved = Zeroizing::new(source.export_orchestrator_state_cfe().unwrap());
         assert_eq!(decode_orchestrator_state(&saved).envelope_book.len(), 3);
 
         let mut restored = fresh();
@@ -2041,7 +2022,7 @@ mod tests {
             EnvelopePair::derive(&[4; 32], "alice", "carol"),
         );
         restored.import_orchestrator_state_cfe(&saved).unwrap();
-        let exported = Zeroizing::new(restored.export_orchestrator_state_cfe(&locks).unwrap());
+        let exported = Zeroizing::new(restored.export_orchestrator_state_cfe().unwrap());
         let record = decode_orchestrator_state(&exported);
         let ids: Vec<_> = record
             .envelope_book
@@ -2080,8 +2061,7 @@ mod tests {
         use zeroize::Zeroizing;
 
         let (mut alice, mut bob, alice_id, bob_id) = make_session_pair();
-        let locks = Default::default();
-        let bytes = Zeroizing::new(alice.export_orchestrator_state_cfe(&locks).unwrap());
+        let bytes = Zeroizing::new(alice.export_orchestrator_state_cfe().unwrap());
         let mut state = decode_orchestrator_state(&bytes);
         assert_eq!(state.my_user_id, alice_id, "export names the live device");
         assert_eq!(alice.my_user_id(), alice_id);
@@ -2095,7 +2075,7 @@ mod tests {
             alice_id,
             "restore does not change the live device"
         );
-        let restored = Zeroizing::new(alice.export_orchestrator_state_cfe(&locks).unwrap());
+        let restored = Zeroizing::new(alice.export_orchestrator_state_cfe().unwrap());
         assert_eq!(decode_orchestrator_state(&restored).my_user_id, alice_id);
 
         reopen(&mut alice, &mut bob, &alice_id, &bob_id);
@@ -2113,14 +2093,13 @@ mod tests {
     fn test_orchestrator_state_export_omits_processed_ids() {
         let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
         let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
-        let locks = std::collections::HashSet::new();
 
         for i in 0..100 {
             mgr.ack_store.mark_processed(&format!("msg-{i:04}"));
         }
         assert_eq!(mgr.ack_store.cache_len(), 100, "L1 cache still tracks them");
 
-        let state = decode_orchestrator_state(&mgr.export_orchestrator_state_cfe(&locks).unwrap());
+        let state = decode_orchestrator_state(&mgr.export_orchestrator_state_cfe().unwrap());
         assert!(
             state.processed_ids.is_empty(),
             "ACK cache must never be snapshotted — it is what made the blob unbounded"
@@ -2131,14 +2110,13 @@ mod tests {
     fn test_orchestrator_state_blob_does_not_grow_with_acks() {
         let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
         let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
-        let locks = std::collections::HashSet::new();
 
-        let baseline = mgr.export_orchestrator_state_cfe(&locks).unwrap().len();
+        let baseline = mgr.export_orchestrator_state_cfe().unwrap().len();
         for i in 0..1_000 {
             mgr.ack_store
                 .mark_processed(&format!("11111111-2222-3333-4444-{i:012}"));
         }
-        let after = mgr.export_orchestrator_state_cfe(&locks).unwrap().len();
+        let after = mgr.export_orchestrator_state_cfe().unwrap().len();
 
         assert_eq!(
             baseline, after,
@@ -2182,9 +2160,7 @@ mod tests {
         );
 
         // …and the very next save drops them permanently — the blob shrinks itself.
-        let locks = std::collections::HashSet::new();
-        let re_exported =
-            decode_orchestrator_state(&mgr.export_orchestrator_state_cfe(&locks).unwrap());
+        let re_exported = decode_orchestrator_state(&mgr.export_orchestrator_state_cfe().unwrap());
         assert!(re_exported.processed_ids.is_empty());
     }
 
@@ -2196,9 +2172,7 @@ mod tests {
         use crate::cfe::{CfeMessageType, CfeOrchestratorStateV1};
         let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
         let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
-        let bytes = mgr
-            .export_orchestrator_state_cfe(&std::collections::HashSet::new())
-            .unwrap();
+        let bytes = mgr.export_orchestrator_state_cfe().unwrap();
         let mut state = crate::cfe::decode_as::<CfeOrchestratorStateV1>(
             &bytes,
             CfeMessageType::OrchestratorState,
@@ -2240,8 +2214,7 @@ mod tests {
         let bytes = crate::cfe::encode(CfeMessageType::OrchestratorState, &old).unwrap();
         let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
         let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
-        let locks = mgr.import_orchestrator_state_cfe(&bytes).unwrap();
-        assert!(locks.contains("bob"));
+        mgr.import_orchestrator_state_cfe(&bytes).unwrap();
         assert_eq!(
             mgr.ack_store.is_processed("old-msg"),
             crate::orchestration::AckCheckResult::InCache
@@ -2256,10 +2229,9 @@ mod tests {
         // makes dropping the snapshot safe.
         let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
         let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
-        let locks = std::collections::HashSet::new();
 
         mgr.ack_store.mark_processed("msg-seen-before-restart");
-        let bytes = mgr.export_orchestrator_state_cfe(&locks).unwrap();
+        let bytes = mgr.export_orchestrator_state_cfe().unwrap();
 
         let fresh_client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
         let mut restarted = SessionLifecycleManager::new(fresh_client, "alice".to_string());

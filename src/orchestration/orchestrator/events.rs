@@ -336,14 +336,8 @@ impl Orchestrator {
         let mut actions = Vec::new();
 
         let decision = self.router.route_message(&mut self.lifecycle, &incoming);
-        // Decrypted: ack_store.mark_processed() mutates the ACK cache — persist it so the L1
-        // in-memory dedup survives a restart (without this, every message received since the
-        // last orchestrator_state save would hit L2 DB on restart, creating duplicate-processing
-        // risk before the DB check fires).
         let needs_state_save = Self::decision_mutates_coordination_state(&decision);
         actions.extend(self.decision_to_actions(decision, &from));
-        // Persist coordination state (ACK cache, init_locks) for
-        // paths that don't already trigger a session-keyed save on the Swift side.
         if needs_state_save && let Some(save_action) = self.orchestrator_state_action() {
             actions.push(save_action);
         }
@@ -521,17 +515,11 @@ impl Orchestrator {
         actions
     }
 
-    /// Whether acting on `decision` changes what `orchestrator_state_action` persists — the ACK
-    /// cache (`mark_processed`) or the init locks — on a path with no session-keyed save of its
-    /// own. One answer for `MessageReceived` and `AckDbResult`: until 2026-10-20 the second had
-    /// none, and a message that went through the DB check left its ack in memory only (TODO 195).
+    /// Whether acting on `decision` changes what `orchestrator_state_action` persists: a read
+    /// message can settle the first-flight key in the envelope book. One answer for
+    /// `MessageReceived` and `AckDbResult`.
     fn decision_mutates_coordination_state(decision: &RoutingDecision) -> bool {
-        matches!(
-            decision,
-            RoutingDecision::Decrypted { .. }
-                | RoutingDecision::NeedSessionInit { .. }
-                | RoutingDecision::DecryptionErrorNeeded { .. }
-        )
+        matches!(decision, RoutingDecision::Decrypted { .. })
     }
 
     /// The platform's answer to `OpenSession`: reopen from the bundle, and settle everything the
@@ -604,10 +592,7 @@ impl Orchestrator {
         if self.has_session_for_sending(&contact_id) {
             return vec![Action::SessionHeld { contact_id }];
         }
-        match self
-            .sessions
-            .handle(&contact_id, SessionEvent::SendNeedsOpen)
-        {
+        match self.sessions.handle(&contact_id, SessionEvent::WantToOpen) {
             SessionEffect::Open => vec![Action::OpenSession { contact_id }],
             SessionEffect::WaitForOpen => vec![Action::OpenInFlight { contact_id }],
             // The machine answers a want with `Open` or `WaitForOpen`; nothing else reaches here.
@@ -891,19 +876,10 @@ impl Orchestrator {
 
     // ── Orchestrator state persistence ────────────────────────────────────────
 
-    /// Build a `SaveToSecureStore` action that persists the full
-    /// orchestrator coordination state (init_locks, pins, envelope book) to the platform's secure store.
-    ///
-    /// Must be called after any event that mutates coordination state and does
-    /// NOT already trigger a session-keyed save (e.g. NeedSessionInit,
-    /// DecryptionErrorNeeded).  The `Decrypted` path already causes
-    /// Swift to call `saveOrchestratorStateCFE()` as a side-effect of the
-    /// session save, so it does not need this action.
+    /// The save of the orchestrator coordination state, after an event that changed it
+    /// (`decision_mutates_coordination_state`).
     fn orchestrator_state_action(&self) -> Option<Action> {
-        let lock_ids: std::collections::HashSet<String> =
-            self.sessions.opening_device_ids().into_iter().collect();
-        self.lifecycle
-            .export_orchestrator_state_cfe(&lock_ids)
+        self.export_orchestrator_state_cfe()
             .ok()
             .map(|cfe| Action::SaveToSecureStore {
                 slot: SecureStoreSlot::OrchestratorState,

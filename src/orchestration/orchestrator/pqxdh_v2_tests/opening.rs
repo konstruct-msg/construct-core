@@ -212,10 +212,7 @@ fn the_kem_identity_pin_survives_a_restart() {
     respond(&mut bob, &alice, "alice", &msg0).unwrap();
     let pinned = *bob.lifecycle.pinned_kem_identity("alice").unwrap();
 
-    let state = bob
-        .lifecycle
-        .export_orchestrator_state_cfe(&Default::default())
-        .unwrap();
+    let state = bob.lifecycle.export_orchestrator_state_cfe().unwrap();
     let mut restarted = device("bob");
     restarted
         .lifecycle
@@ -722,10 +719,10 @@ fn a_new_launch_asks_again_for_what_is_still_classical() {
         .unwrap();
 
     let mut relaunched = device("zed");
-    // The envelope book loads with the orchestrator state before any session. Only the book
-    // is carried here: the state's open locks would make the sweep this test is about skip
-    // devices still marked as opening.
-    *relaunched.lifecycle.client.envelopes_mut() = zed.lifecycle.client.envelopes().clone();
+    // The envelope book loads with the orchestrator state before any session.
+    relaunched
+        .import_orchestrator_state_cfe(&zed.export_orchestrator_state_cfe().unwrap())
+        .unwrap();
     for contact_id in ["amy", "bob"] {
         let saved = zed.lifecycle.export_session_bytes_for(contact_id).unwrap();
         relaunched
@@ -1085,21 +1082,40 @@ fn a_first_open_without_a_bundle_lets_the_next_send_open() {
     assert_eq!(opened(&need(&mut zed, "bob")), ["bob"]);
 }
 
-/// The app died while it fetched a bundle; the restored state still says `Opening`. A send
-/// after the restart opens: nothing is running that open any more, and a send told to wait
-/// would wait for nothing until the TTL.
+/// The app died while it fetched a bundle. Nobody runs that open any more, so after the restart
+/// nothing waits behind it: a send opens, and a first message from the peer opens receiving.
+/// Until 0.101.2 the lock was saved with the state, and the message waited for an open that
+/// would never end — until another message came after the TTL.
 ///
-/// Mutation: restore openings as this run's own — this reddens.
+/// Mutation: restore the openings with the state — this reddens.
 #[test]
-fn a_send_after_a_restart_is_not_held_by_the_dead_open() {
-    let mut zed = device("zed");
+fn nothing_waits_behind_an_open_the_last_run_left() {
+    let (mut zed, mut bob) = (device("zed"), device("bob"));
     need(&mut zed, "bob");
     let state = zed.export_orchestrator_state_cfe().unwrap();
+    let restart = || {
+        let mut restarted = device("zed");
+        restarted.import_orchestrator_state_cfe(&state).unwrap();
+        restarted
+    };
 
-    let mut restarted = device("zed");
-    restarted.import_orchestrator_state_cfe(&state).unwrap();
-    assert!(still_opening(&mut restarted, "bob"));
-    assert_eq!(opened(&need(&mut restarted, "bob")), ["bob"]);
+    assert_eq!(opened(&need(&mut restart(), "bob")), ["bob"]);
+
+    let mut restarted = restart();
+    let (x3dh, kyber) = bundle_of(&mut restarted, false);
+    bob.reopen_session_with_bundle("zed", x3dh, kyber, false)
+        .unwrap();
+    let first = bob.encrypt_text_for("zed", b"first").unwrap();
+    // The platform's store has not seen it either.
+    deliver(&mut restarted, "bob", "m1", first);
+    let answer = restarted.handle_event(IncomingEvent::AckDbResult {
+        message_id: "m1".to_string(),
+        is_processed: false,
+    });
+    assert!(
+        matches!(answer.first(), Some(Action::OpenReceiving { contact_id }) if contact_id == "bob"),
+        "{answer:?}"
+    );
 }
 
 /// No session held, and the peer has been away for longer than a rotation takes to reach the

@@ -10,7 +10,7 @@
 /// The `Orchestrator` holds the full orchestration state:
 /// - `SessionLifecycleManager` (sessions current and previous, ACK, PQ)
 /// - `MessageRouter` (routing decisions)
-/// - Coordinator state: init locks, cooldowns
+/// - Coordinator state: which opens are in flight
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -316,22 +316,15 @@ impl Orchestrator {
 
     /// Export the full orchestrator coordination state as a CFE binary blob.
     ///
-    /// Captures init locks, the identity pins and the envelope book.  Persist under `SecureStoreSlot::OrchestratorState`.
+    /// Captures the identity pins, the prekey epochs and the envelope book. Persist under
+    /// `SecureStoreSlot::OrchestratorState`.
     pub fn export_orchestrator_state_cfe(&self) -> Result<Vec<u8>, String> {
-        // Serialise only the device ids — timestamps are ephemeral, and the machine re-dates
-        // what it restores (`SessionMachine::restore_opening`).
-        let lock_ids: std::collections::HashSet<String> =
-            self.sessions.opening_device_ids().into_iter().collect();
-        self.lifecycle.export_orchestrator_state_cfe(&lock_ids)
+        self.lifecycle.export_orchestrator_state_cfe()
     }
 
     /// Restore the full orchestrator coordination state from a CFE binary blob.
-    ///
-    /// All in-memory queues and the init_locks set are replaced.
     pub fn import_orchestrator_state_cfe(&mut self, data: &[u8]) -> Result<(), String> {
-        let restored_ids = self.lifecycle.import_orchestrator_state_cfe(data)?;
-        self.sessions.restore_opening(restored_ids);
-        Ok(())
+        self.lifecycle.import_orchestrator_state_cfe(data)
     }
 
     // ── Session-crypto delegates ──────────────────────────────────────────────

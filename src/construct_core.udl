@@ -2515,7 +2515,7 @@ interface OrchestratorCore {
     [Throws=CryptoError]
     RotatedSpkBundle rotate_signed_prekey();
 
-    /// Export the full orchestrator coordination state (init locks, pins) as a
+    /// Export the full orchestrator coordination state (identity pins, envelope book) as a
     /// CFE binary blob.
     /// Persist under CfeSecureStoreSlot::OrchestratorState.
     [Throws=CryptoError]
