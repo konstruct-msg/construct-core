@@ -24,10 +24,8 @@ use crate::orchestration::clock::{Clock, system_clock};
 use crate::orchestration::decryption_error::DecryptionError;
 use crate::orchestration::decryption_error::DecryptionErrorHint;
 use crate::orchestration::message_router::{IncomingMessage, MessageRouter, RoutingDecision};
+use crate::orchestration::opens_in_flight::OpensInFlight;
 use crate::orchestration::session_lifecycle::SessionLifecycleManager;
-#[cfg(test)]
-use crate::orchestration::session_machine::Effect as SessionEffect;
-use crate::orchestration::session_machine::{Event as SessionEvent, SessionMachine};
 use crate::wire_payload::WireMessage;
 
 mod session_opening;
@@ -75,13 +73,7 @@ pub enum PeekVerdict {
 pub struct Orchestrator {
     lifecycle: SessionLifecycleManager,
     router: MessageRouter,
-    /// What phase each ratchet is in, and the only thing that decides whether a session may be
-    /// opened or torn down right now.
-    ///
-    /// Replaces three maps — `init_locks`, `cooldowns` and `pending_end_sessions` — which were
-    /// three views of one lifecycle, each with its own window and no owner of the sequence. See
-    /// `session_machine` and `decisions/session-is-one-state-machine.md`.
-    sessions: SessionMachine,
+    opens: OpensInFlight,
     /// A responder init burned a Kyber one-time prekey since `take_kyber_prekeys_to_persist`.
     kyber_prekeys_dirty: bool,
     /// Devices the PQXDH v2 upgrade sweep has already asked to reopen since launch.
@@ -105,7 +97,7 @@ pub struct Orchestrator {
     /// The server keys a sender certificate is checked against before it opens a session
     /// (`set_trusted_server_keys`). In memory: the platform sets them at every launch.
     server_trust: crate::crypto::sealed_sender::ServerTrust,
-    /// Read for a certificate's age; the same clock as the router's and the machine's.
+    /// Read for a certificate's age; the same clock as the router's.
     clock: Arc<dyn Clock>,
 }
 
@@ -218,7 +210,7 @@ impl Orchestrator {
         Self {
             lifecycle: SessionLifecycleManager::new_with_clock(client, my_user_id, clock.clone()),
             router: MessageRouter::with_clock(clock.clone()),
-            sessions: SessionMachine::new(clock.clone()),
+            opens: OpensInFlight::new(clock.clone()),
             kyber_prekeys_dirty: false,
             pq_upgrade_asked: HashSet::new(),
             resent_after_error: HashSet::new(),
@@ -303,7 +295,7 @@ impl Orchestrator {
     pub fn forget_contact_state(&mut self, contact_id: &str) {
         self.router.forget_contact(contact_id);
         self.lifecycle.forget_contact_state(contact_id);
-        self.sessions.handle(contact_id, SessionEvent::Forget);
+        self.opens.end(contact_id);
     }
 
     pub fn ack_is_processed(&self, message_id: &str) -> crate::orchestration::AckCheckResult {
@@ -482,7 +474,7 @@ impl Orchestrator {
         }
 
         // The opening the queue asked for ends either way; what differs is the queue.
-        self.sessions.handle(device, SessionEvent::OpenFailed);
+        self.opens.end(device);
         if awaiting_server_key {
             return ReceivingOpen {
                 opened_device: None,
@@ -562,7 +554,7 @@ impl Orchestrator {
             device,
         ));
 
-        self.sessions.handle(device, SessionEvent::OpenFinished);
+        self.opens.end(device);
         actions.extend(self.after_session_opened(device));
 
         ReceivingOpen {

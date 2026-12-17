@@ -92,7 +92,7 @@ pub enum Action {
     /// Open a new session with `contact_id` — a device — as INITIATOR, over the one held: fetch
     /// that device's bundle and answer with `IncomingEvent::SessionBundleFetched` (or
     /// `SessionBundleUnavailable`). The core reopens inside the event, keeps the held state as a
-    /// previous one, and answers with the save, the drained queue and the end of `Opening`.
+    /// previous one, and answers with the save, the drained queue and the end of the open.
     /// Nothing is sent for it: the handshake header rides on the next message to the device.
     ///
     /// Raised by the PQXDH v2 upgrade sweep (`Orchestrator::pq_upgrade_candidates`), and by
@@ -328,12 +328,12 @@ pub enum IncomingEvent {
     },
     /// The answer to `Action::OpenSession`: the bundle of that one device. The core reopens from
     /// it and answers with everything that follows — the save of the record, the messages queued
-    /// behind the open, the end of `Opening`. `Err` is a bundle the FFI boundary already refused
+    /// behind the open, the end of the open. `Err` is a bundle the FFI boundary already refused
     /// (stale, malformed), handled as any refused reopen.
     ///
     /// Until 2026-09-28 the platform called `reopen_session` itself, which returns only an id: the
-    /// save, the queue and the end of the phase had nobody to do them. iOS saved, Android did not,
-    /// neither drained, and `Opening` lasted its full TTL. This event replaced the JSON
+    /// save, the queue and the end of the open had nobody to do them. iOS saved, Android did not,
+    /// neither drained, and the open held its lock for the full TTL. This event replaced the JSON
     /// `KeyBundleFetched` → `InitSession` pair, which no platform answered.
     SessionBundleFetched {
         contact_id: String,
@@ -342,7 +342,7 @@ pub enum IncomingEvent {
         bundle: Box<Result<SessionBundle, String>>,
     },
     /// The answer to `Action::OpenSession` when no bundle could be fetched (network, no such
-    /// device on the server). Ends `Opening` now rather than at its TTL; the held session stays.
+    /// device on the server). Ends the open now rather than at its TTL; the held session stays.
     SessionBundleUnavailable {
         contact_id: String,
     },

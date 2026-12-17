@@ -696,12 +696,8 @@ fn the_upgrade_sweep_reopens_only_classical_sessions() {
     let first = sweep(&mut zed);
     assert_eq!(opened(&first), ["amy", "bob", "zzz"]);
     assert!(!rearmed(&first));
-    // The ask is the machine's too: a second open of the same ratchet waits.
-    assert!(
-        zed.sessions
-            .handle("bob", SessionEvent::WantToOpen)
-            .eq(&SessionEffect::WaitForOpen)
-    );
+    // The sweep's ask holds the lock: a second open with the same device waits.
+    assert!(!zed.opens.begin("bob"));
     // Once per launch, even while the sessions are still classical.
     assert!(opened(&sweep(&mut zed)).is_empty());
 }
@@ -829,18 +825,15 @@ fn answer_open(
 }
 
 fn still_opening(o: &mut Orchestrator, contact_id: &str) -> bool {
-    matches!(
-        o.sessions.phase(contact_id),
-        crate::orchestration::session_machine::Phase::Opening { .. }
-    )
+    o.opens.contains(contact_id)
 }
 
 /// The upgrade asks, the platform answers with the bundle, and the core settles all of it:
 /// the record is saved, the open is over, the session is v2. Until 2026-09-28 the platform
 /// called `reopen_session`, which returns an id and nothing else — Android never saved the
-/// record, neither platform drained what waited, and `Opening` held for its full 30 s.
+/// record, neither platform drained what waited, and the open held its lock for its full 30 s.
 ///
-/// Mutations that redden it: drop `OpenFinished` from `handle_session_bundle_fetched`; answer
+/// Mutations that redden it: do not end the open in `handle_session_bundle_fetched`; answer
 /// the success with no actions.
 #[test]
 fn an_answered_open_session_saves_the_record_and_ends_the_opening() {
@@ -910,7 +903,7 @@ fn a_refused_open_session_keeps_the_session_and_ends_the_opening() {
 /// A bundle refused at the FFI boundary (stale, malformed) and a bundle that could not be
 /// fetched at all end the open the same way: at once, with the held session untouched.
 ///
-/// Mutation: make `SessionBundleUnavailable` a no-op — the phase outlives the answer, and
+/// Mutation: make `SessionBundleUnavailable` a no-op — the open outlives the answer, and
 /// this reddens.
 #[test]
 fn an_open_session_without_a_usable_bundle_ends_at_once() {
@@ -927,10 +920,7 @@ fn an_open_session_without_a_usable_bundle_ends_at_once() {
     );
     assert!(!still_opening(&mut zed, "bob"));
 
-    assert_eq!(
-        zed.sessions.handle("bob", SessionEvent::WantToOpen),
-        SessionEffect::Open
-    );
+    assert!(zed.opens.begin("bob"));
     let unavailable = zed.handle_event(IncomingEvent::SessionBundleUnavailable {
         contact_id: "bob".to_string(),
     });
@@ -940,7 +930,7 @@ fn an_open_session_without_a_usable_bundle_ends_at_once() {
 }
 
 /// The peer's own new state crosses our upgrade: its message carries a header nothing held
-/// reads, and it waits behind our `Opening`. The answer to `OpenSession` drains it — it asks
+/// reads, and it waits behind our open. The answer to `OpenSession` drains it — it asks
 /// for the receiving open, and the message is read. Until 2026-09-28 nothing drained this
 /// queue after a reopen: the message sat until a reconnect or a restart.
 ///
@@ -952,11 +942,8 @@ fn what_waited_behind_the_open_is_read_once_it_is_answered() {
     bob.set_trusted_server_keys(vec![server.verifying_key()]);
     converged(&mut bob, &bob_id, &mut alice, &alice_id, &server);
 
-    // What the upgrade sweep does for a device: the machine's ask, then `OpenSession`.
-    assert_eq!(
-        alice.sessions.handle(&bob_id, SessionEvent::WantToOpen),
-        SessionEffect::Open
-    );
+    // What the upgrade sweep does for a device: the lock, then `OpenSession`.
+    assert!(alice.opens.begin(&bob_id));
 
     let (x3dh, kyber) = bundle_of(&mut alice, true);
     bob.reopen_session_with_bundle(&alice_id, x3dh, kyber, false)
@@ -994,7 +981,7 @@ fn what_waited_behind_the_open_is_read_once_it_is_answered() {
     );
 }
 
-// ── A first send asks the machine to open ────────────────────────────────
+// ── A first send asks the core to open ───────────────────────────────────
 
 fn need(o: &mut Orchestrator, contact_id: &str) -> Vec<Action> {
     o.handle_event(IncomingEvent::SessionNeeded {

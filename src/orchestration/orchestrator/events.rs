@@ -8,7 +8,6 @@ use crate::orchestration::actions::{Action, IncomingEvent, SecureStoreSlot};
 use crate::orchestration::decryption_error::{DecryptionError, DecryptionErrorHint};
 use crate::orchestration::message_router::{IncomingMessage, RoutingDecision};
 use crate::orchestration::session_lifecycle::RatchetKeyOwner;
-use crate::orchestration::session_machine::{Effect as SessionEffect, Event as SessionEvent};
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -439,10 +438,10 @@ impl Orchestrator {
     ) -> Vec<Action> {
         let mut actions: Vec<Action> = Vec::new();
 
-        // Import the newly created session from CFE binary (or JSON legacy fallback).
-        // If import fails, emit an error action and abort — do not drain the queue
-        // or notify the platform of a session that was never actually created. The phase is
-        // settled by what the import says: nothing opened is `OpenFailed`, not `OpenFinished`.
+        self.opens.end(&contact_id);
+
+        // If the import fails nothing was opened: say so, and do not drain the queue or announce
+        // a session.
         if !session_data.is_empty()
             && let Err(e) = self
                 .lifecycle
@@ -454,18 +453,12 @@ impl Orchestrator {
                 error = %e,
                 "SessionInitCompleted: import_session_bytes failed — aborting session init"
             );
-            self.sessions.handle(&contact_id, SessionEvent::OpenFailed);
             actions.push(Action::NotifyError {
                 code: "session_import_failed".to_string(),
                 message: format!("contact={}: {}", contact_id, e),
             });
             return actions;
         }
-
-        // Releases the `Opening` phase and voids any teardown owed from before this session was
-        // built — sending it would tear down the session that just replaced the broken one.
-        self.sessions
-            .handle(&contact_id, SessionEvent::OpenFinished);
 
         actions.extend(self.after_session_opened(&contact_id));
         actions
@@ -474,8 +467,8 @@ impl Orchestrator {
     /// Everything a session that now exists settles: the save, the queue behind it, the notice.
     ///
     /// Shared by the platform's `SessionInitCompleted`, `open_receiving` and the answer to
-    /// `OpenSession` (`SessionBundleFetched`). The machine's phase is settled by the caller, after
-    /// the import — which can fail, and then it is `OpenFailed` — and before this.
+    /// `OpenSession` (`SessionBundleFetched`). The caller ends the open in flight before this, so
+    /// that what is drained may open.
     pub(super) fn after_session_opened(&mut self, contact_id: &str) -> Vec<Action> {
         let mut actions = Vec::new();
         if let Ok(bytes) = self.lifecycle.export_session_bytes_for(contact_id) {
@@ -525,7 +518,7 @@ impl Orchestrator {
     /// The platform's answer to `OpenSession`: reopen from the bundle, and settle everything the
     /// open settles — `after_session_opened` saves the record and drains what waited behind the
     /// open, exactly as for a receiving open. A refusal keeps the held session (the reopen puts it
-    /// back) and ends `Opening`; the reason goes out as `OPEN_SESSION_REFUSED`, its message
+    /// back) and ends the open; the reason goes out as `OPEN_SESSION_REFUSED`, its message
     /// starting with the core's prefix (`PQ_REQUIRED: …` for a peer without Kyber-1024 keys).
     ///
     /// A bundle past the signed-prekey age limit opens only when no session is held and waiting
@@ -546,8 +539,7 @@ impl Orchestrator {
         });
         match opened {
             Ok(_) => {
-                self.sessions
-                    .handle(&contact_id, SessionEvent::OpenFinished);
+                self.opens.end(&contact_id);
                 let mut actions = self.after_session_opened(&contact_id);
                 if at_risk {
                     tracing::warn!(
@@ -560,8 +552,8 @@ impl Orchestrator {
                 actions
             }
             Err(reason) => {
-                // `reopen_session_with_bundle` ends the phase on its own refusals; a bundle the
-                // FFI refused never reached it. Idempotent either way.
+                // `reopen_session_with_bundle` does this for its own refusals; a bundle the FFI
+                // refused never reached it.
                 self.reopen_refused(&contact_id);
                 vec![Action::NotifyError {
                     code: "OPEN_SESSION_REFUSED".to_string(),
@@ -592,11 +584,10 @@ impl Orchestrator {
         if self.has_session_for_sending(&contact_id) {
             return vec![Action::SessionHeld { contact_id }];
         }
-        match self.sessions.handle(&contact_id, SessionEvent::WantToOpen) {
-            SessionEffect::Open => vec![Action::OpenSession { contact_id }],
-            SessionEffect::WaitForOpen => vec![Action::OpenInFlight { contact_id }],
-            // The machine answers a want with `Open` or `WaitForOpen`; nothing else reaches here.
-            SessionEffect::Nothing => Vec::new(),
+        if self.opens.begin(&contact_id) {
+            vec![Action::OpenSession { contact_id }]
+        } else {
+            vec![Action::OpenInFlight { contact_id }]
         }
     }
 
@@ -662,7 +653,7 @@ impl Orchestrator {
         candidates
     }
 
-    /// One batch of the upgrade: reopen, through the machine.
+    /// One batch of the upgrade: reopen.
     ///
     /// `OpenSession` and not a teardown first. The platform answers it by fetching the peer's
     /// bundle and calling `reopen_session_with_bundle`, which keeps the held session when the
@@ -678,8 +669,7 @@ impl Orchestrator {
         let mut actions = Vec::new();
         for contact_id in candidates.into_iter().take(PQ_UPGRADE_BATCH) {
             self.pq_upgrade_asked.insert(contact_id.clone());
-            if let SessionEffect::Open = self.sessions.handle(&contact_id, SessionEvent::WantToOpen)
-            {
+            if self.opens.begin(&contact_id) {
                 tracing::info!(
                     target: "crypto::orchestrator",
                     contact_id = %contact_id,
@@ -701,7 +691,7 @@ impl Orchestrator {
         match timer_id.as_str() {
             "gc_sweep" => {
                 let mut actions = self.lifecycle.prune_expired_acks();
-                self.sessions.prune_expired();
+                self.opens.prune_expired();
                 actions.extend(self.retire_stale_handshakes());
                 // Re-armed here: until 2026-10-20 the sweep ran once per launch or reconnect
                 // and never again in a long-lived process (TODO 195).
@@ -799,17 +789,16 @@ impl Orchestrator {
                 contact_id: cid,
                 queued_count,
             } => {
-                match self.sessions.handle(&cid, SessionEvent::WantToOpen) {
-                    // Our own init is in flight. The message waits in `pending_queues` (see
-                    // `enqueue_or_reject`) and is routed again when the init completes: it
-                    // decrypts on the state we built, or opens beside it.
-                    SessionEffect::WaitForOpen => {
-                        vec![Action::MessageQueuedPendingInit {
-                            contact_id: cid,
-                            queued_count: queued_count as u32,
-                        }]
-                    }
-                    _ => vec![Action::OpenReceiving { contact_id: cid }],
+                if self.opens.begin(&cid) {
+                    vec![Action::OpenReceiving { contact_id: cid }]
+                } else {
+                    // Our own open is in flight. The message waits in `pending_queues` (see
+                    // `enqueue_or_reject`) and is routed again when it completes: it decrypts on
+                    // the state we built, or opens beside it.
+                    vec![Action::MessageQueuedPendingInit {
+                        contact_id: cid,
+                        queued_count: queued_count as u32,
+                    }]
                 }
             }
             RoutingDecision::DecryptionErrorNeeded {

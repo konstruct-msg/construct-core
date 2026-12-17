@@ -8,7 +8,7 @@
 ///   clock            — Clock trait + SystemClock + MockClock (time injection)
 ///   ack_store        — ACK deduplication
 ///   session_lifecycle— The sessions held, current and previous states: encrypt/decrypt, retire
-///   session_machine  — What phase a ratchet is in, and what may happen to it next
+///   opens_in_flight  — One session open at a time per device
 ///   message_router   — Incoming message → dedup, session lookup, decrypt → RoutingDecision
 ///   decryption_error — "I could not read your message": the sealed error that replaced END_SESSION
 ///   initiation_plan  — Whether to open a session with a device now
@@ -28,6 +28,7 @@ pub mod decryption_error {
 }
 pub mod initiation_plan;
 pub mod message_router;
+mod opens_in_flight;
 pub mod orchestrator;
 pub mod pq_prekey_plan;
 pub mod receiving_init_plan;
@@ -35,7 +36,6 @@ pub mod reorder_stats;
 pub mod send_plan;
 mod session_bundle;
 pub mod session_lifecycle;
-pub mod session_machine;
 pub mod stale_spk_plan;
 
 pub use ack_store::{AckCheckResult, AckStore};
@@ -52,7 +52,4 @@ pub use reorder_stats::ReorderStats;
 pub use send_plan::{DeliveryAudience, DeliveryTarget, plan_send};
 pub use session_lifecycle::{DecryptResult, SessionLifecycleManager};
 pub use session_lifecycle::{SPK_EPOCH_REGRESSED, SpkEpochRegressed};
-pub use session_machine::{
-    Effect as SessionEffect, Event as SessionEvent, OPENING_TTL_MS, Phase, SessionMachine,
-};
 pub use stale_spk_plan::{StaleSpkPlan, plan_stale_spk};

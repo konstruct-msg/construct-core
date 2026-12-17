@@ -4,7 +4,6 @@ use std::collections::HashSet;
 
 use super::{KyberBundleKeys, OpenRefusal, Orchestrator};
 use crate::orchestration::session_lifecycle::SessionLifecycleManager;
-use crate::orchestration::session_machine::Event as SessionEvent;
 use crate::wire_payload::WireMessage;
 
 impl Orchestrator {
@@ -245,11 +244,10 @@ impl Orchestrator {
         opened
     }
 
-    /// The machine's half of a refused reopen: the `Opening` it granted ends, gate included.
-    /// Called from here and, for a bundle refused before it reaches the orchestrator, from the FFI
-    /// `reopen_session`. Idempotent: a device not in `Opening` is left as it is.
+    /// A refused reopen is over: the next open need not wait for it. Called from here and, for a
+    /// bundle refused before it reaches the orchestrator, from the FFI `reopen_session`.
     pub fn reopen_refused(&mut self, contact_id: &str) {
-        self.sessions.handle(contact_id, SessionEvent::OpenFailed);
+        self.opens.end(contact_id);
     }
 
     /// Whether any of `devices` is opening a session with us right now — a handshake of theirs

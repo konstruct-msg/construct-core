@@ -396,18 +396,16 @@ fn test_ack_received_produces_mark_delivered() {
     );
 }
 
-/// The init-in-flight lock is released by the completion — for a responder outright, and for
-/// an initiator into the wait for the peer's acknowledgement, which is the confirm gate the
-/// platform used to hold separately.
+/// The completion ends the open in flight and announces the session.
 #[test]
 fn test_session_init_completed_clears_lock() {
     let mut o = make_orchestrator("alice");
-    o.sessions.handle("bob", SessionEvent::WantToOpen);
+    assert!(o.opens.begin("bob"));
     let actions = o.handle_event(IncomingEvent::SessionInitCompleted {
         contact_id: "bob".to_string(),
-        session_data: vec![], // empty → only releases the Opening phase
+        session_data: vec![], // empty → only ends the open
     });
-    assert_eq!(o.sessions.phase("bob"), crate::orchestration::Phase::Absent);
+    assert!(!o.opens.contains("bob"));
     // Should include NotifySessionCreated.
     assert!(
         actions
@@ -519,7 +517,7 @@ fn test_message_arriving_during_init_is_reported_queued_not_dropped() {
     // SessionInitCompleted — iOS logged "holding the cursor for redelivery" over a message
     // the core was holding perfectly well.
     let mut o = make_orchestrator("alice");
-    o.sessions.handle("bob", SessionEvent::WantToOpen);
+    assert!(o.opens.begin("bob"));
 
     let actions = o.decision_to_actions(
         RoutingDecision::NeedSessionInit {
