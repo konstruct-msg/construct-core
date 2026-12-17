@@ -183,7 +183,7 @@ remaining entries stay is in `~/Code/construct-docs/decisions/architecture-lint-
   together; the UDL is the source of truth.
 - CFE payloads are MessagePack (`rmp_serde::to_vec_named`, named fields so fields can be added with
   `#[serde(default)]`) in a 16-byte header (magic, version, type, flags, length, CRC32). JSON is
-  legacy migration and human-readable export only; do not add another format. Persistent state is
+  human-readable export only; do not add another format. Persistent state is
   versioned. Session state persists as CFE from `export_session_bytes_for`.
 - `construct-tui` is paused (2026-09-25) and does not build against `main`; a change here need not
   keep it building. It is brought up to date in one piece when work resumes.

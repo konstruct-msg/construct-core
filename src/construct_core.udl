@@ -1666,8 +1666,7 @@ namespace construct_core {
 
     // ── Orchestration (Phase 0) ───────────────────────────────────────────────
 
-    /// Create an OrchestratorCore from CFE binary or legacy JSON key bytes.
-    /// Accepts both formats — Rust handles detection and migration internally.
+    /// Create an OrchestratorCore from the device keys' CFE record.
     [Throws=CryptoError]
     OrchestratorCore create_orchestrator_core_from_keys(bytes keys_data, string my_user_id);
 };

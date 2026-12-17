@@ -2,9 +2,7 @@
 
 use construct_core::cfe::{self, CfeMessageType, CfeSessionStateV1};
 use construct_core::crypto::client_api::ClassicClient;
-use construct_core::crypto::messaging::double_ratchet::{
-    DoubleRatchetSession, SerializableSession,
-};
+use construct_core::crypto::messaging::double_ratchet::DoubleRatchetSession;
 use construct_core::crypto::sealed_sender::{SenderCertificate, build_cert_sign_payload};
 use construct_core::crypto::suites::classic::ClassicSuiteProvider;
 use construct_core::orchestration::orchestrator::{KyberBundleKeys, Orchestrator};
@@ -231,7 +229,7 @@ pub fn decode_session(core: &Orchestrator, peer: &str) -> CfeSessionStateV1 {
 }
 
 pub fn ratchet_from(cfe: CfeSessionStateV1) -> Ratchet {
-    Ratchet::from_serializable(SerializableSession::from_cfe_v1(cfe).unwrap()).unwrap()
+    Ratchet::from_record(cfe).unwrap()
 }
 
 /// All setup copies and imports happen outside the measured operation.

@@ -1042,8 +1042,4 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     pub(super) fn bytes_to_kem_public_key(bytes: &[u8]) -> Result<P::KemPublicKey, String> {
         Ok(P::kem_public_key_from_bytes(bytes.to_vec()))
     }
-
-    pub(super) fn bytes_to_kem_private_key(bytes: &[u8]) -> Result<P::KemPrivateKey, String> {
-        Ok(P::kem_private_key_from_bytes(bytes.to_vec()))
-    }
 }

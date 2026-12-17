@@ -1,7 +1,6 @@
 use super::PqRatchetWireField;
 use super::{
-    AD_VERSION_HEADER, AD_VERSION_LEGACY, DoubleRatchetSession, EncryptedRatchetMessage,
-    SerializableSession, SuiteID,
+    AD_VERSION_HEADER, AD_VERSION_LEGACY, DoubleRatchetSession, EncryptedRatchetMessage, SuiteID,
 };
 use crate::crypto::handshake::{KeyAgreement, x3dh::X3DHProtocol};
 use crate::crypto::keys::build_prologue;
@@ -483,17 +482,17 @@ fn test_cleanup_on_deserialize() {
     );
 
     // Serialize Bob's session and give skipped keys an ancient timestamp.
-    let mut snap = bob.to_serializable();
-    for entry in &mut snap.skipped_keys {
+    let mut snap = bob.to_record().unwrap();
+    for entry in &mut snap.skipped {
         entry.timestamp = 0; // epoch → older than any max_age
     }
 
     // Deserialize — cleanup should run automatically on restore.
-    let bob2 = DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(snap).unwrap();
+    let bob2 = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(snap).unwrap();
     assert_eq!(
         bob2.skipped_message_keys.len(),
         0,
-        "Stale skipped keys must be evicted on from_serializable"
+        "Stale skipped keys must be evicted on from_record"
     );
 }
 
@@ -984,7 +983,7 @@ fn make_session_pair(
 }
 
 /// Fingerprint observability (`state_fingerprint`):
-/// 1. A persist round-trip (`to_serializable` → `from_serializable`) preserves the fingerprint —
+/// 1. A persist round-trip (`to_record` → `from_record`) preserves the fingerprint —
 ///    proving it commits only to state that survives serialization, and that a healthy
 ///    save/restore does not itself cause divergence.
 /// 2. The fingerprint tracks ratchet position: two peers at different positions differ, and
@@ -1007,7 +1006,7 @@ fn test_state_fingerprint_stable_across_roundtrip_and_detects_divergence() {
 
     // (1) Persist round-trip must preserve the fingerprint.
     let restored =
-        DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(alice.to_serializable())
+        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(alice.to_record().unwrap())
             .unwrap();
     assert_eq!(
         fp_alice,
@@ -1032,7 +1031,7 @@ fn test_state_fingerprint_stable_across_roundtrip_and_detects_divergence() {
 // ── Crash-recovery soak (п.2) ──────────────────────────────────────────────
 //
 // A "crash" is simulated by serialising the live session and rebuilding it from those bytes
-// (`to_serializable` -> `from_serializable`) — the exact round-trip the app performs when it
+// (`to_record` -> `from_record`) — the exact round-trip the app performs when it
 // persists to / restores from the Keychain. `state_fingerprint()` is the oracle: a *healthy*
 // reload must not change it. The soak then asserts that reloading at boundaries never breaks
 // subsequent decryption — the deterministic, off-device reproduction of the recurring
@@ -1045,8 +1044,8 @@ fn crash_reload(
 ) -> DoubleRatchetSession<ClassicSuiteProvider> {
     let fp = s.state_fingerprint();
     let restored =
-        DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(s.to_serializable())
-            .expect("crash-reload: from_serializable failed");
+        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(s.to_record().unwrap())
+            .expect("crash-reload: from_record failed");
     assert_eq!(
         fp,
         restored.state_fingerprint(),
@@ -1131,8 +1130,8 @@ fn soak_crash_reload_out_of_order_burst() {
 // recovery boundary: which dropped-save shapes self-heal (via server redelivery) and which wedge into
 // the permanent "never heals" desync.
 //
-// Model: `*_saved` holds the last *durable* SerializableSession; a "dropped save" simply does NOT
-// update it before the crash; a "crash" = `from_serializable(saved)`.
+// Model: `*_saved` holds the last *durable* record; a "dropped save" simply does NOT
+// update it before the crash; a "crash" = `from_record(saved)`.
 
 /// Dropped save on the RECEIVER, with no send in between → RECOVERS via redelivery.
 /// Bob decrypts a message but its save is dropped; Bob crashes and reloads the stale snapshot (as if
@@ -1144,11 +1143,11 @@ fn fault_stale_receiver_reload_recovers_on_redelivery() {
     let b = "bbbbbbbb-0000-4000-8000-000000000006";
     let (mut alice, mut bob) = make_session_pair(a, b);
 
-    let mut bob_saved = bob.to_serializable();
+    let mut bob_saved = bob.to_record().unwrap();
     for i in 0..3u32 {
         let ct = alice.encrypt(format!("warm-{i}").as_bytes()).unwrap();
         bob.decrypt(&ct).unwrap();
-        bob_saved = bob.to_serializable(); // save succeeds
+        bob_saved = bob.to_record().unwrap(); // save succeeds
     }
 
     // Fateful message: Bob decrypts it, but the save is DROPPED (bob_saved not updated).
@@ -1157,8 +1156,7 @@ fn fault_stale_receiver_reload_recovers_on_redelivery() {
     assert_eq!(bob.decrypt(&ctx).unwrap(), x);
 
     // Crash → reload the stale snapshot (message X never recorded).
-    let mut bob =
-        DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(bob_saved).unwrap();
+    let mut bob = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(bob_saved).unwrap();
 
     // Server redelivers X (never durably ACKed). Stale Bob must re-consume it.
     let pt = bob
@@ -1182,11 +1180,11 @@ fn fault_stale_sender_reload_wedges_desync() {
     let b = "bbbbbbbb-0000-4000-8000-000000000008";
     let (mut alice, mut bob) = make_session_pair(a, b);
 
-    let mut alice_saved = alice.to_serializable();
+    let mut alice_saved = alice.to_record().unwrap();
     for i in 0..3u32 {
         let ct = alice.encrypt(format!("warm-{i}").as_bytes()).unwrap();
         bob.decrypt(&ct).unwrap();
-        alice_saved = alice.to_serializable(); // save succeeds
+        alice_saved = alice.to_record().unwrap(); // save succeeds
     }
 
     // Alice sends X (chain advances), Bob receives the real X. Alice's save is DROPPED.
@@ -1194,8 +1192,7 @@ fn fault_stale_sender_reload_wedges_desync() {
     assert_eq!(bob.decrypt(&ctx).unwrap(), b"real-X");
 
     // Crash → Alice reloads the stale snapshot (as if X was never sent).
-    let mut alice =
-        DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(alice_saved).unwrap();
+    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(alice_saved).unwrap();
 
     // Alice sends fresh content Y — but on the stale chain it reuses X's message number.
     let cty = alice.encrypt(b"new-Y").unwrap();
@@ -1343,9 +1340,9 @@ fn test_serialize_midconversation_no_desync() {
 
     // Simulate app restart: serialize → deserialize
     let (mut alice, mut bob) = (
-        DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(alice.to_serializable())
+        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(alice.to_record().unwrap())
             .unwrap(),
-        DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(bob.to_serializable())
+        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(bob.to_record().unwrap())
             .unwrap(),
     );
 
@@ -1384,9 +1381,9 @@ fn test_long_one_sided_flood_then_reply() {
     }
 
     // No skipped keys: everything arrived in order
-    let snap = bob.to_serializable();
+    let snap = bob.to_record().unwrap();
     assert!(
-        snap.skipped_keys.is_empty(),
+        snap.skipped.is_empty(),
         "In-order delivery must not accumulate any skipped keys"
     );
 
@@ -1471,16 +1468,10 @@ fn test_alternating_10_round_exchange_no_desync() {
     }
 
     // No stale skipped keys after clean alternating exchange
-    let a_snap = alice.to_serializable();
-    let b_snap = bob.to_serializable();
-    assert!(
-        a_snap.skipped_keys.is_empty(),
-        "Alice must have 0 skipped keys"
-    );
-    assert!(
-        b_snap.skipped_keys.is_empty(),
-        "Bob must have 0 skipped keys"
-    );
+    let a_snap = alice.to_record().unwrap();
+    let b_snap = bob.to_record().unwrap();
+    assert!(a_snap.skipped.is_empty(), "Alice must have 0 skipped keys");
+    assert!(b_snap.skipped.is_empty(), "Bob must have 0 skipped keys");
 }
 
 /// Cross-session binding: a message encrypted under session-A must not decrypt
@@ -1636,7 +1627,7 @@ fn test_full_pq_skipped_store_drops_its_oldest_key_and_stays_loadable() {
     assert_eq!(bob.pq_skipped_keys.len(), limit);
 
     let reloaded =
-        DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(bob.to_serializable())
+        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(bob.to_record().unwrap())
             .unwrap();
     assert_eq!(reloaded.current_pq_epoch, bob.current_pq_epoch);
     assert_eq!(reloaded.pq_skipped_keys.len(), limit);
@@ -2419,27 +2410,135 @@ fn test_pq_ratchet_chain_retention_bounded() {
 // secret (pending ciphertext) — after the initiator activates an epoch it is
 // the responder's only copy, so dropping it on restore bricks the epoch.
 
-/// Serialize a live session through the full production path
-/// (`to_serializable` → `into_cfe_v1` → CFE envelope encode → decode →
-/// `from_cfe_v1` → `from_serializable`) and hand back the restored session.
+/// A live session through the full production path: record → CFE envelope → record → session.
 fn cfe_round_trip(
     session: &DoubleRatchetSession<ClassicSuiteProvider>,
 ) -> DoubleRatchetSession<ClassicSuiteProvider> {
-    let cfe = super::storage::checked_cfe_transfer(session.to_serializable());
-    let bytes = crate::cfe::encode(crate::cfe::CfeMessageType::SessionState, &cfe).unwrap();
+    let record = session.to_record().unwrap();
+    let bytes = crate::cfe::encode(crate::cfe::CfeMessageType::SessionState, &record).unwrap();
     let decoded = crate::cfe::decode_as::<crate::cfe::CfeSessionStateV1>(
         &bytes,
         crate::cfe::CfeMessageType::SessionState,
     )
     .unwrap();
-    let ser = super::SerializableSession::from_cfe_v1(decoded).unwrap();
-    DoubleRatchetSession::from_serializable(ser).unwrap()
+    DoubleRatchetSession::from_record(decoded).unwrap()
 }
 
-/// TODO 296: the second snapshot-to-CFE copy made a 500-gap save allocate 3,531 buffers.
-/// A consumed snapshot must hand its buffers over and still open a delayed PQ message.
+/// Every field of a record comes back from a loaded session, and the fields a swap would hide
+/// (written and read under the wrong name alike) are checked against the session itself.
+///
+/// Mutation: write a constant for any field in `to_record`, ignore any in `from_record`, or swap
+/// two keys or two lengths in both.
 #[test]
-fn consuming_cfe_keeps_skipped_keys_without_copying_their_buffers() {
+fn every_record_field_survives_a_load() {
+    use crate::cfe::*;
+    use crate::crypto::SecretBytes;
+    use crate::crypto::kyber_prekey_auth::{PqAuthentication, PqHandshake};
+    let key = |n: u8| SecretBytes::from(vec![n; 32]);
+    let now = time::now();
+    let chains = |epoch, n: u8, send: bool| CfePqEpochChainsV2 {
+        epoch,
+        send: send.then(|| CfePqChainV2 {
+            index: u32::from(n),
+            key: key(n),
+        }),
+        recv: CfePqChainV2 {
+            index: u32::from(n) + 1,
+            key: key(n + 1),
+        },
+    };
+    let record = CfeSessionStateV1 {
+        ver: 1,
+        suite_id: SuiteID::PQ_RATCHET.as_u16() as u8,
+        contact_id: "bob".into(),
+        local_uid: "alice".into(),
+        session_id: vec![0x1A; 16].into(),
+        rk: key(1),
+        sck: key(2),
+        rck: key(3),
+        scl: 11,
+        rcl: 12,
+        psl: 13,
+        dh_priv: Some(key(4)),
+        dh_pub: vec![5; 32].into(),
+        rdh_pub: Some(vec![6; 32].into()),
+        skipped: vec![CfeSkippedKeyEntryV1 {
+            dh_pub: vec![7; 32].into(),
+            msg_number: 14,
+            key_bytes: key(8),
+            timestamp: now - 1,
+        }],
+        left_chains: vec![CfeLeftChainV1 {
+            dh_pub: vec![9; 32].into(),
+            reached: 15,
+        }],
+        prekey_header: Some(CfePrekeyHeaderV1 {
+            one_time_prekey_id: 16,
+            kyber_prekey_id: 17,
+            kem_ciphertext: vec![18].into(),
+            kem_identity: vec![19].into(),
+        }),
+        pq_handshake: Some(PqHandshake::DeferredV1.as_u8()),
+        last_ratchet_at: 20,
+        peer_ad_version: AD_VERSION_HEADER,
+        pq_authentication: PqAuthentication::Received.as_u8(),
+        pq_applied: Some(true),
+        identity_proof_awaiting: false,
+        identity_proof_ciphertext: Some(vec![21].into()),
+        pqr: Some(CfePqRatchetStateV2 {
+            is_initiator: true,
+            current_epoch: 2,
+            chains: vec![chains(1, 30, false), chains(2, 40, true)],
+            skipped: vec![CfePqSkippedKeyV2 {
+                epoch: 1,
+                index: 22,
+                key: key(23),
+                at: now - 2,
+            }],
+            pending_exchange: None,
+            pending_ciphertext: Some(CfePqPendingCiphertextV2 {
+                epoch: 3,
+                ek_hash: vec![24; 8].into(),
+                ciphertext: vec![25; 1088].into(),
+                chains: chains(3, 50, true),
+            }),
+            pending_since: 26,
+            turns_since_mix: 27,
+            epoch_since: 28,
+        }),
+        previous: Vec::new(),
+        retired: None,
+    };
+
+    let session = Dr::from_record(record.clone()).unwrap();
+    assert!(session.to_record().unwrap() == record);
+    assert_eq!(session.root_key.as_ref() as &[u8], [1; 32]);
+    assert_eq!(session.sending_chain_key.as_ref() as &[u8], [2; 32]);
+    assert_eq!(session.receiving_chain_key.as_ref() as &[u8], [3; 32]);
+    assert_eq!(session.sending_chain_length, 11);
+    assert_eq!(session.receiving_chain_length, 12);
+    assert_eq!(session.previous_sending_length, 13);
+    assert_eq!(session.pq_pending_since, 26);
+    assert_eq!(session.pq_epoch_since, 28);
+
+    // The two states a responder's record cannot hold.
+    let mut record = record;
+    record.identity_proof_ciphertext = None;
+    record.identity_proof_awaiting = true;
+    let pq = record.pqr.as_mut().unwrap();
+    pq.pending_ciphertext = None;
+    pq.pending_exchange = Some(CfePqPendingExchangeV1 {
+        epoch: 3,
+        public: vec![29; super::storage::MLKEM768_PUBLIC_LEN].into(),
+        secret: vec![31; super::storage::MLKEM768_SECRET_LEN].into(),
+    });
+    let session = Dr::from_record(record.clone()).unwrap();
+    assert!(session.to_record().unwrap() == record);
+}
+
+/// A restored session still opens a delayed message from its skipped classical and PQ keys.
+#[test]
+fn a_restored_session_reads_a_delayed_message() {
     let (mut alice, mut bob) = make_pq_session_pair("alice", "bob");
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
     let late = alice.encrypt(b"delayed").unwrap();
@@ -2607,12 +2706,11 @@ fn test_pq_ratchet_blob_without_pqr_restores_degraded() {
     );
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
 
-    let mut cfe = bob.to_serializable().to_cfe_v1().unwrap();
+    let mut cfe = bob.to_record().unwrap();
     assert!(cfe.pqr.is_some());
     cfe.pqr = None; // simulate a pre-persistence blob
 
-    let ser = super::SerializableSession::from_cfe_v1(cfe).unwrap();
-    let mut bob2 = DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(ser).unwrap();
+    let mut bob2 = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe).unwrap();
     assert_eq!(bob2.current_pq_epoch, 0, "PQ state reset");
     assert!(bob2.pending_pq_ciphertext.is_none());
 
@@ -2654,7 +2752,7 @@ fn test_pq_ratchet_new_blob_readable_by_old_decoder() {
     );
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
 
-    let cfe = alice.to_serializable().to_cfe_v1().unwrap();
+    let cfe = alice.to_record().unwrap();
     assert!(cfe.pqr.is_some(), "new blob carries the PQ state");
     let bytes = rmp_serde::to_vec_named(&cfe).unwrap();
     let old: Result<OldCfeSessionState, _> = rmp_serde::from_slice(&bytes);
@@ -2678,10 +2776,9 @@ fn test_pq_ratchet_corrupted_state_dropped_on_restore() {
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
 
     // Corrupt variant 1: wrong chain key length.
-    let mut cfe = alice.to_serializable().to_cfe_v1().unwrap();
+    let mut cfe = alice.to_record().unwrap();
     cfe.pqr.as_mut().unwrap().chains[0].recv.key = crate::crypto::SecretBytes::from(vec![0u8; 5]);
-    let ser = super::SerializableSession::from_cfe_v1(cfe).unwrap();
-    let restored = DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(ser).unwrap();
+    let restored = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe).unwrap();
     assert_eq!(
         restored.current_pq_epoch, 0,
         "corrupted state must be dropped"
@@ -2689,35 +2786,15 @@ fn test_pq_ratchet_corrupted_state_dropped_on_restore() {
     assert!(restored.pq_chains.is_empty());
 
     // Corrupt variant 2: pending-exchange epoch violating the current+1 invariant.
-    let mut cfe = alice.to_serializable().to_cfe_v1().unwrap();
+    let mut cfe = alice.to_record().unwrap();
     cfe.pqr.as_mut().unwrap().pending_exchange = Some(crate::cfe::CfePqPendingExchangeV1 {
         epoch: 9,
         public: ByteBuf::from(vec![0u8; 1184]),
         secret: crate::crypto::SecretBytes::from(vec![0u8; 2400]),
     });
-    let ser = super::SerializableSession::from_cfe_v1(cfe).unwrap();
-    let restored = DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(ser).unwrap();
+    let restored = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe).unwrap();
     assert_eq!(restored.current_pq_epoch, 0);
     assert!(restored.pending_pq_exchange.is_none());
-}
-
-/// The legacy JSON import path (`import_session` fallback) round-trips the PQ
-/// state too — `SerializableSession` carries it in both encodings.
-#[test]
-fn test_pq_ratchet_state_survives_json_round_trip() {
-    let (mut alice, mut bob) = make_pq_session_pair(
-        "aaaaaaaa-0000-4000-8000-0000000000f5",
-        "bbbbbbbb-0000-4000-8000-0000000000f6",
-    );
-    pq_drive_to_epoch(&mut alice, &mut bob, 1);
-
-    let json = serde_json::to_string(&alice.to_serializable()).unwrap();
-    let ser: super::SerializableSession = serde_json::from_str(&json).unwrap();
-    let alice2 = DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(ser).unwrap();
-
-    assert!(alice2.is_pq_initiator);
-    assert_eq!(alice2.current_pq_epoch, 1);
-    assert_pq_epoch_agrees(&alice2, &alice, 1);
 }
 
 // ── PQR-2: one PQ key per message ─────────────────────────────────────────────
@@ -2895,9 +2972,9 @@ fn test_pqr2_a_stored_suite_3_session_is_refused() {
         "bbbbbbbb-0000-4000-8000-0000000001a8",
     );
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
-    let mut ser = alice.to_serializable();
-    ser.suite_id = SuiteID::RETIRED_PQ_RATCHET_V1;
-    let refused = Dr::from_serializable(ser)
+    let mut ser = alice.to_record().unwrap();
+    ser.suite_id = SuiteID::RETIRED_PQ_RATCHET_V1 as u8;
+    let refused = Dr::from_record(ser)
         .err()
         .expect("suite 3 must not restore");
     assert!(refused.contains("Invalid suite_id"), "{refused}");
@@ -3130,29 +3207,22 @@ fn peer_ad_version_is_persisted() {
     bob.decrypt(&v4).unwrap();
     assert_eq!(bob.peer_ad_version, AD_VERSION_HEADER);
 
-    let plain =
-        DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(bob.to_serializable())
-            .unwrap();
+    let plain = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(bob.to_record().unwrap())
+        .unwrap();
     assert_eq!(plain.peer_ad_version, AD_VERSION_HEADER);
 
-    let cfe = bob.to_serializable().to_cfe_v1().unwrap();
+    let cfe = bob.to_record().unwrap();
     assert_eq!(cfe.peer_ad_version, AD_VERSION_HEADER);
-    let back = DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(
-        SerializableSession::from_cfe_v1(cfe).unwrap(),
-    )
-    .unwrap();
+    let back = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe).unwrap();
     assert_eq!(back.peer_ad_version, AD_VERSION_HEADER);
     // Through the bytes too: the field is left out of the blob when zero
     // (`skip_serializing_if`), so a wrong skip test drops it only on this path.
     // Mutation: skip it always, or skip it when not zero.
     assert_eq!(cfe_round_trip(&bob).peer_ad_version, AD_VERSION_HEADER);
 
-    let mut old = alice.to_serializable().to_cfe_v1().unwrap();
+    let mut old = alice.to_record().unwrap();
     old.peer_ad_version = 0;
-    let legacy = DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(
-        SerializableSession::from_cfe_v1(old).unwrap(),
-    )
-    .unwrap();
+    let legacy = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(old).unwrap();
     assert_eq!(legacy.peer_ad_version, AD_VERSION_LEGACY);
 }
 
@@ -3164,10 +3234,10 @@ fn a_session_blob_of_a_later_version_is_refused_not_misread() {
         "aaaaaaaa-0000-4000-8000-0000000000f1",
         "bbbbbbbb-0000-4000-8000-0000000000f2",
     );
-    let mut cfe = alice.to_serializable().to_cfe_v1().unwrap();
+    let mut cfe = alice.to_record().unwrap();
     assert_eq!(cfe.ver, 1);
     cfe.ver = 2;
-    match super::SerializableSession::from_cfe_v1(cfe) {
+    match Dr::from_record(cfe) {
         Err(err) => assert!(err.contains("version 2"), "{err}"),
         Ok(_) => panic!("a version-2 record was read as v1"),
     }
@@ -3369,7 +3439,7 @@ fn test_jump_guard_on_the_previous_chain_refuses_past_the_limit_only() {
     let mut over = turned.clone();
     over.previous_chain_length = at + max_jump + 1;
     assert!(refused_by_a_jump_guard(bob.decrypt(&over)));
-    let mut kept = Dr::from_serializable(bob.to_serializable()).unwrap();
+    let mut kept = Dr::from_record(bob.to_record().unwrap()).unwrap();
     assert_eq!(
         kept.decrypt(&turned).unwrap(),
         b"turned",
@@ -3501,24 +3571,6 @@ fn test_decrypt_ages_out_skipped_keys_on_the_hundredth_position() {
     );
 }
 
-// ── A persisted session is loaded only as what it says it is (TODO 302) ──────────────────────
-
-/// Versions 1 and 2 load; any other is refused rather than read as one of them.
-///
-/// Mutation: `!=` → `==` in the version check — version 3 loads and this reddens.
-#[test]
-fn test_an_unknown_session_version_is_refused() {
-    let (_alice, bob) = make_session_pair(
-        "aaaaaaaa-0000-4000-8000-00000000003b",
-        "bbbbbbbb-0000-4000-8000-00000000003c",
-    );
-    let mut ser = bob.to_serializable();
-    assert_eq!(ser.version, 2);
-    assert!(Dr::from_serializable(bob.to_serializable()).is_ok());
-    ser.version = 3;
-    assert!(Dr::from_serializable(ser).is_err());
-}
-
 /// A message written before the AD version was carried reads as v3 (`AD_VERSION_LEGACY`), never
 /// as 0 or 1.
 ///
@@ -3543,8 +3595,8 @@ fn test_a_message_without_an_ad_version_reads_as_legacy() {
 // message after a restart. So: valid states — at the retention bound, at epoch 0 — survive; each
 // broken invariant, alone, is refused.
 
-fn reloaded(ser: super::SerializableSession) -> Dr {
-    Dr::from_serializable(ser).unwrap()
+fn reloaded(ser: crate::cfe::CfeSessionStateV1) -> Dr {
+    Dr::from_record(ser).unwrap()
 }
 
 fn pq_pair_at_epoch(epoch: u32, n: u8) -> (Dr, Dr) {
@@ -3566,16 +3618,16 @@ fn pq_pair_at_epoch(epoch: u32, n: u8) -> (Dr, Dr) {
 #[test]
 fn test_valid_pq_states_survive_a_reload() {
     let (_alice, bob) = pq_pair_at_epoch(3, 1);
-    let ser = bob.to_serializable();
+    let ser = bob.to_record().unwrap();
     assert_eq!(
-        ser.pq_ratchet.as_ref().unwrap().chains.len(),
+        ser.pqr.as_ref().unwrap().chains.len(),
         super::PQ_CHAIN_RETENTION
     );
     assert_eq!(reloaded(ser).current_pq_epoch, bob.current_pq_epoch);
 
     let (alice, _bob) = pq_pair_at_epoch(0, 2);
     assert!(alice.is_pq_initiator);
-    let back = reloaded(alice.to_serializable());
+    let back = reloaded(alice.to_record().unwrap());
     assert!(back.is_pq_initiator, "the epoch-0 state was kept");
 }
 
@@ -3587,7 +3639,7 @@ fn test_valid_pq_states_survive_a_reload() {
 /// exchange sizes `||` → `&&` — each reddens one case here.
 #[test]
 fn test_each_broken_pq_invariant_is_refused_on_load() {
-    type Edit = fn(&mut super::storage::SerializablePqRatchetState);
+    type Edit = fn(&mut crate::cfe::CfePqRatchetStateV2);
     let cases: [(&str, Edit); 6] = [
         ("one epoch more than retention", |pq| {
             let mut extra = pq.chains[0].clone();
@@ -3618,20 +3670,20 @@ fn test_each_broken_pq_invariant_is_refused_on_load() {
         ("one skipped key more than the bound", |pq| {
             let limit = limits::MAX_SKIPPED_MESSAGES;
             pq.skipped = (0..=limit)
-                .map(|i| super::storage::SerializablePqSkippedKey {
+                .map(|i| crate::cfe::CfePqSkippedKeyV2 {
                     epoch: pq.current_epoch,
                     index: i,
-                    key: vec![1; 32],
+                    key: vec![1; 32].into(),
                     at: time::now(),
                 })
                 .collect();
         }),
         ("a pending exchange with a short public key", |pq| {
             pq.pending_ciphertext = None;
-            pq.pending_exchange = Some(super::storage::SerializablePqPendingExchange {
+            pq.pending_exchange = Some(crate::cfe::CfePqPendingExchangeV1 {
                 epoch: pq.current_epoch + 1,
-                public: vec![0; super::storage::MLKEM768_PUBLIC_LEN - 1],
-                secret: vec![0; super::storage::MLKEM768_SECRET_LEN],
+                public: vec![0; super::storage::MLKEM768_PUBLIC_LEN - 1].into(),
+                secret: vec![0; super::storage::MLKEM768_SECRET_LEN].into(),
             });
         }),
     ];
@@ -3640,21 +3692,21 @@ fn test_each_broken_pq_invariant_is_refused_on_load() {
     assert!(epoch >= 3);
 
     // The control: the same pending exchange with the right sizes is accepted.
-    let mut ok = alice.to_serializable();
+    let mut ok = alice.to_record().unwrap();
     {
-        let pq = ok.pq_ratchet.as_mut().unwrap();
+        let pq = ok.pqr.as_mut().unwrap();
         pq.pending_ciphertext = None;
-        pq.pending_exchange = Some(super::storage::SerializablePqPendingExchange {
+        pq.pending_exchange = Some(crate::cfe::CfePqPendingExchangeV1 {
             epoch: epoch + 1,
-            public: vec![0; super::storage::MLKEM768_PUBLIC_LEN],
-            secret: vec![0; super::storage::MLKEM768_SECRET_LEN],
+            public: vec![0; super::storage::MLKEM768_PUBLIC_LEN].into(),
+            secret: vec![0; super::storage::MLKEM768_SECRET_LEN].into(),
         });
     }
     assert_eq!(reloaded(ok).current_pq_epoch, epoch, "control case loads");
 
     for (name, edit) in cases {
-        let mut ser = alice.to_serializable();
-        edit(ser.pq_ratchet.as_mut().unwrap());
+        let mut ser = alice.to_record().unwrap();
+        edit(ser.pqr.as_mut().unwrap());
         assert_eq!(reloaded(ser).current_pq_epoch, 0, "{name}: must be refused");
     }
 }

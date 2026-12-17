@@ -1,7 +1,5 @@
-use super::compat::legacy_json_error_if_detected;
 use super::error::CfeError;
 use super::types::CfeMessageType;
-use crc32fast::Hasher as Crc32Hasher;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::io::{self, Write};
@@ -43,19 +41,23 @@ pub fn max_payload_len(msg_type: CfeMessageType) -> usize {
         CfeMessageType::PrivateKeys
         | CfeMessageType::SessionState
         | CfeMessageType::OtpkBundle
-        | CfeMessageType::RegistrationBundle
         | CfeMessageType::OrchestratorState
         | CfeMessageType::KyberPrivateKeys
         | CfeMessageType::MlsStore => MAX_STATE_PAYLOAD_LEN,
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CfeEnvelope {
-    pub version: u8,
+/// A checked envelope. The payload is borrowed: it may hold private keys, and a copy of it
+/// would stay in memory after the decoded value is wiped.
+pub struct CfeEnvelope<'a> {
     pub msg_type: CfeMessageType,
-    pub flags: u8,
-    pub payload: Vec<u8>,
+    pub payload: &'a [u8],
+}
+
+impl std::fmt::Debug for CfeEnvelope<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}, {} bytes", self.msg_type, self.payload.len())
+    }
 }
 
 /// Like rmp-serde's to_vec_named writer, allocation failure remains a serialization error.
@@ -99,11 +101,7 @@ pub fn encode<T: Serialize>(msg_type: CfeMessageType, value: &T) -> Result<Vec<u
         });
     }
 
-    let crc = {
-        let mut hasher = Crc32Hasher::new();
-        hasher.update(&out.0[CFE_HEADER_LEN..]);
-        hasher.finalize()
-    };
+    let crc = crc32fast::hash(&out.0[CFE_HEADER_LEN..]);
 
     out.0[..2].copy_from_slice(&CFE_MAGIC);
     out.0[2] = CFE_VERSION;
@@ -116,27 +114,23 @@ pub fn encode<T: Serialize>(msg_type: CfeMessageType, value: &T) -> Result<Vec<u
     Ok(out.0.into_boxed_slice().into_vec())
 }
 
-pub fn decode(data: &[u8]) -> Result<CfeEnvelope, CfeError> {
-    parse_header(data)
-}
-
 pub fn decode_as<T: DeserializeOwned>(
     data: &[u8],
     expected_type: CfeMessageType,
 ) -> Result<T, CfeError> {
-    let envelope = parse_header(data)?;
+    let envelope = decode(data)?;
     if envelope.msg_type != expected_type {
         return Err(CfeError::TypeMismatch {
             expected: expected_type,
             got: envelope.msg_type,
         });
     }
-    rmp_serde::from_slice(&envelope.payload).map_err(|e| CfeError::DeserializeFailed(e.to_string()))
+    rmp_serde::from_slice(envelope.payload).map_err(|e| CfeError::DeserializeFailed(e.to_string()))
 }
 
-pub fn parse_header(data: &[u8]) -> Result<CfeEnvelope, CfeError> {
+/// Check the header, the length and the checksum.
+pub fn decode(data: &[u8]) -> Result<CfeEnvelope<'_>, CfeError> {
     if data.len() < CFE_HEADER_LEN {
-        legacy_json_error_if_detected(data)?;
         return Err(CfeError::TooShort {
             min: CFE_HEADER_LEN,
             got: data.len(),
@@ -144,7 +138,6 @@ pub fn parse_header(data: &[u8]) -> Result<CfeEnvelope, CfeError> {
     }
 
     if data[0..2] != CFE_MAGIC {
-        legacy_json_error_if_detected(data)?;
         return Err(CfeError::InvalidMagic);
     }
 
@@ -184,13 +177,8 @@ pub fn parse_header(data: &[u8]) -> Result<CfeEnvelope, CfeError> {
     }
 
     let stored_crc = u32::from_le_bytes([data[12], data[13], data[14], data[15]]);
-    let raw_payload = &data[CFE_HEADER_LEN..total_len];
-
-    let computed_crc = {
-        let mut hasher = Crc32Hasher::new();
-        hasher.update(raw_payload);
-        hasher.finalize()
-    };
+    let payload = &data[CFE_HEADER_LEN..total_len];
+    let computed_crc = crc32fast::hash(payload);
     if stored_crc != computed_crc {
         return Err(CfeError::ChecksumMismatch {
             stored: stored_crc,
@@ -198,12 +186,7 @@ pub fn parse_header(data: &[u8]) -> Result<CfeEnvelope, CfeError> {
         });
     }
 
-    Ok(CfeEnvelope {
-        version,
-        msg_type,
-        flags,
-        payload: raw_payload.to_vec(),
-    })
+    Ok(CfeEnvelope { msg_type, payload })
 }
 
 #[cfg(test)]
@@ -315,10 +298,10 @@ mod tests {
     }
 
     #[test]
-    fn test_legacy_json_detected() {
-        let data = br#"{"k":"v"}"#;
+    fn json_is_refused() {
+        let data = br#"{"key":"a value past the header"}"#;
         let err = decode(data).expect_err("must fail");
-        assert!(matches!(err, CfeError::LegacyJson), "got {err:?}");
+        assert!(matches!(err, CfeError::InvalidMagic), "got {err:?}");
     }
 
     #[test]
@@ -403,7 +386,6 @@ mod tests {
             CfeMessageType::PrivateKeys,
             CfeMessageType::OtpkBundle,
             CfeMessageType::KyberPrivateKeys,
-            CfeMessageType::RegistrationBundle,
         ] {
             let bytes = encode(msg_type, &big).expect("a state blob is not capped at 256 KiB");
             let back: Big = decode_as(&bytes, msg_type).expect("and reads back");

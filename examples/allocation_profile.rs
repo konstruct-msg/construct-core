@@ -253,16 +253,12 @@ fn main() {
         let cfe = decode_session(&pair.bob, &pair.alice_id);
         let metadata = json!({"skipped":skipped,"pq_skipped":cfe.pqr.as_ref().unwrap().skipped.len(),"previous":previous,"each_previous_skipped":skipped,"cfe":pair.bob.export_session_cfe(&pair.alice_id).unwrap().len(),"epoch":cfe.pqr.as_ref().unwrap().current_epoch});
         let ratchet = ratchet_from(cfe.clone());
-        let serial = ratchet.to_serializable();
         let mut current = cfe.clone();
         current.previous.clear();
         let label = format!("k{skipped}_p{previous}");
         let rows = [
             measure(&format!("save/S1/{label}"), &metadata, || {
-                drop(black_box(ratchet.to_serializable()))
-            }),
-            measure(&format!("save/S2/{label}"), &metadata, || {
-                drop(black_box(serial.to_cfe_v1().unwrap()))
+                drop(black_box(ratchet.to_record().unwrap()))
             }),
             measure(&format!("save/S3/{label}"), &metadata, || {
                 drop(black_box(rmp_serde::to_vec_named(&current).unwrap()))

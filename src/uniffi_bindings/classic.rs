@@ -83,44 +83,35 @@ impl ClassicCryptoCore {
         let session = client
             .get_session(&contact_id)
             .ok_or(CryptoError::SessionNotFound)?;
-        let serializable = session.messaging_session().to_serializable();
-        let payload = serializable
-            .into_cfe_v1()
-            .map_err(|e| serialization_failed("classic export_session/to_cfe_v1", e))?;
+        let record = session
+            .messaging_session()
+            .to_record()
+            .map_err(|e| serialization_failed("classic export_session/to_record", e))?;
 
-        crate::cfe::encode(crate::cfe::CfeMessageType::SessionState, &payload)
+        crate::cfe::encode(crate::cfe::CfeMessageType::SessionState, &record)
             .map_err(|e| serialization_failed("classic export_session/encode", e))
     }
 
-    /// Import session from CFE bytes (with legacy JSON fallback).
+    /// Import session from CFE bytes .
     pub fn import_session(&self, contact_id: String, data: Vec<u8>) -> Result<String, CryptoError> {
-        use crate::crypto::messaging::double_ratchet::{DoubleRatchetSession, SerializableSession};
+        use crate::crypto::messaging::double_ratchet::DoubleRatchetSession;
 
-        let serializable = match crate::cfe::decode_as::<crate::cfe::CfeSessionStateV1>(
+        let record = crate::cfe::decode_as::<crate::cfe::CfeSessionStateV1>(
             &data,
             crate::cfe::CfeMessageType::SessionState,
-        ) {
-            Ok(cfe_state) => SerializableSession::from_cfe_v1(cfe_state)
-                .map_err(|e| serialization_failed("classic import_session/from_cfe_v1", e))?,
-            Err(crate::cfe::CfeError::LegacyJson) => {
-                let s = std::str::from_utf8(&data).map_err(|_| CryptoError::InvalidKeyData)?;
-                serde_json::from_str(s)
-                    .map_err(|e| serialization_failed("classic import_session/legacy_json", e))?
-            }
-            Err(e) => return Err(serialization_failed("classic import_session/decode", e)),
-        };
-
+        )
+        .map_err(|e| serialization_failed("classic import_session/decode", e))?;
         let mut client = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         client
-            .verify_session_record_identity(&contact_id, &serializable)
+            .verify_session_record_identity(&contact_id, &record)
             .map_err(|e| serialization_failed("classic import_session/identity", e))?;
 
-        let ratchet = DoubleRatchetSession::<ClassicSuiteProvider>::from_serializable(serializable)
-            .map_err(|e| serialization_failed("classic import_session/from_serializable", e))?;
+        let ratchet = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(record)
+            .map_err(|e| serialization_failed("classic import_session/from_record", e))?;
 
         let session_id = client.import_session(&contact_id, ratchet);
         Ok(session_id)

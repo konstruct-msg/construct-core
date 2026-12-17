@@ -88,15 +88,11 @@ fn saving(c: &mut Criterion) {
             cfe.pqr.as_ref().unwrap().current_epoch
         );
         let ratchet = ratchet_from(cfe.clone());
-        let serial = ratchet.to_serializable();
         let label = format!("k{skipped}_p{previous}");
         group.bench_function(format!("S1/{label}"), |b| {
-            b.iter(|| drop(black_box(ratchet.to_serializable())))
+            b.iter(|| drop(black_box(ratchet.to_record().unwrap())))
         });
-        group.bench_function(format!("S2/{label}"), |b| {
-            b.iter(|| drop(black_box(serial.to_cfe_v1().unwrap())))
-        });
-        // S3/S4 encode the current state only, like S1/S2. SF includes previous states.
+        // S3/S4 encode the current state only, like S1. SF includes previous states.
         let mut current = cfe.clone();
         current.previous.clear();
         group.bench_function(format!("S3/{label}"), |b| {

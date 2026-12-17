@@ -78,11 +78,11 @@ impl From<crate::error::CryptoError> for CryptoError {
 
 /// Build a `SerializationFailed` that carries the underlying error's detail so an
 /// otherwise-opaque CFE/serde failure becomes diagnosable in client logs — e.g. the
-/// exact `CfeError` variant (`ChecksumMismatch` vs `LegacyJson` vs `DeserializeFailed`
+/// exact `CfeError` variant (`ChecksumMismatch` vs `DeserializeFailed`
 /// vs `TypeMismatch`). Before this, every distinct cause collapsed into a bare
 /// "Serialization failed", which is why the recurring OTPK-import corruption could not
 /// be root-caused from logs. `{:?}` (Debug) works for every error type at the call
-/// sites (CfeError, serde_json::Error, String).
+/// sites (`CfeError`, `String`).
 pub(super) fn serialization_failed(context: &str, err: impl std::fmt::Debug) -> CryptoError {
     CryptoError::SerializationFailed {
         detail: format!("{context}: {err:?}"),

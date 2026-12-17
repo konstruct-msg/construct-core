@@ -8,9 +8,6 @@ pub enum CfeError {
     #[error("Invalid magic bytes (expected 0x4346)")]
     InvalidMagic,
 
-    #[error("Legacy JSON detected — use migration path")]
-    LegacyJson,
-
     #[error("Unsupported CFE version {0}")]
     UnsupportedVersion(u8),
 
@@ -38,21 +35,9 @@ pub enum CfeError {
         got: CfeMessageType,
     },
 
-    #[error("Invalid data format")]
-    InvalidFormat,
-
     #[error("Serialize failed: {0}")]
     SerializeFailed(String),
 
     #[error("Deserialize failed: {0}")]
     DeserializeFailed(String),
-
-    #[error("Legacy JSON parse failed: {0}")]
-    LegacyJsonParseFailed(String),
-
-    #[error("Base64 decode failed: {0}")]
-    Base64DecodeFailed(String),
-
-    #[error("Invalid field: {0}")]
-    InvalidField(String),
 }
