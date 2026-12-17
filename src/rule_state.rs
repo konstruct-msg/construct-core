@@ -40,6 +40,22 @@ pub fn decode_fanout_retry(kept: &[u8]) -> sending::fanout_retry::Queue {
     })
 }
 
+/// The owed receipts as bytes to keep.
+pub fn encode_owed_receipts(
+    owed: &receiving::owed_receipts::OwedReceipts,
+) -> Result<Vec<u8>, CfeError> {
+    cfe::encode(CfeMessageType::OwedReceipts, owed)
+}
+
+/// The owed receipts that were kept, or none: those messages stay "sent" for the people who wrote
+/// them, as before receipts were kept at all.
+pub fn decode_owed_receipts(kept: &[u8]) -> receiving::owed_receipts::OwedReceipts {
+    cfe::decode_as(kept, CfeMessageType::OwedReceipts).unwrap_or_else(|e| {
+        tracing::warn!(target: "rules", "kept owed receipts do not read, starting empty: {e}");
+        receiving::owed_receipts::OwedReceipts::default()
+    })
+}
+
 /// Read sync as bytes to keep.
 pub fn encode_read_sync(state: &chat::read_sync::State) -> Result<Vec<u8>, CfeError> {
     cfe::encode(CfeMessageType::ReadSyncState, state)
@@ -183,6 +199,26 @@ mod tests {
         );
         assert_eq!(decode_read_sync(&kept), chat::read_sync::State::default());
         assert_eq!(decode_intake_published(b"7"), None);
+    }
+
+    /// Receipts waiting and receipts refused both survive a restart: the wait, the attempts and the
+    /// devices missed. Mutation: skip a field of `Receipt` or the waiting list.
+    #[test]
+    fn owed_receipts_read_back_as_they_were_kept() {
+        let mut owed = receiving::owed_receipts::OwedReceipts::default();
+        owed.owe("bob", "m1", 1_000);
+        let id = owed.take_due(2_000, None)[0].id;
+        owed.settled(id, vec!["tablet".into()]);
+        owed.owe("eve", "m2", 2_000);
+
+        let kept = encode_owed_receipts(&owed).unwrap();
+        assert_eq!(
+            cfe::decode(&kept).unwrap().msg_type,
+            CfeMessageType::OwedReceipts
+        );
+        assert_eq!(decode_owed_receipts(&kept), owed);
+        assert!(decode_owed_receipts(b"garbage").is_empty());
+        assert!(decode_owed_receipts(&encode_mailbox_gap(&Notice::default()).unwrap()).is_empty());
     }
 
     /// A blob that is not this notice — JSON from an older build, another CFE type, garbage —
