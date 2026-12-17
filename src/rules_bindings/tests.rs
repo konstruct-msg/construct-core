@@ -434,7 +434,7 @@ fn the_call_machine_crosses_the_bridge_whole() {
 }
 
 /// The call exports carry every variant through, both ways. Mutation that reddens it: swap two
-/// arms of any call `From`, or of `call_on_hangup` / `call_on_answer` / `call_glare`.
+/// arms of any call `From`.
 #[test]
 fn the_call_exports_carry_every_variant() {
     use CallHangupReason as R;
@@ -505,40 +505,16 @@ fn the_call_exports_carry_every_variant() {
         assert!(call_outcome_wants_attention(o), "{o:?}");
     }
 
-    use CallDirection::{Incoming, Outgoing};
+    use crate::rule_state::calls::decisions::HistoryStatus;
     use CallHistoryStatus as H;
-    let declined = CallEndCause::Hangup {
-        reason: R::Declined,
-    };
-    assert_eq!(
-        call_history_status(Incoming, declined, false),
-        Some(H::Declined)
-    );
-    assert_eq!(
-        call_history_status(Outgoing, declined, false),
-        Some(H::Missed)
-    );
-    assert_eq!(
-        call_history_status(Outgoing, CallEndCause::Local, true),
-        Some(H::Completed)
-    );
-    assert_eq!(
-        call_history_status(Outgoing, CallEndCause::Local, false),
-        Some(H::Failed)
-    );
-    assert_eq!(
-        call_history_status(
-            Incoming,
-            CallEndCause::Hangup {
-                reason: R::AcceptedElsewhere
-            },
-            false
-        ),
-        None
-    );
-    assert_eq!(call_local_hangup_reason(Incoming, true), R::Declined);
-    assert_eq!(call_local_hangup_reason(Outgoing, true), R::Normal);
-    assert_eq!(call_duration_seconds(Some(0), 2_500), 2);
+    for (status, crossed) in [
+        (HistoryStatus::Completed, H::Completed),
+        (HistoryStatus::Missed, H::Missed),
+        (HistoryStatus::Declined, H::Declined),
+        (HistoryStatus::Failed, H::Failed),
+    ] {
+        assert_eq!(H::from(status), crossed);
+    }
 
     let offered = vec!["d1".to_string(), "d2".to_string()];
     assert_eq!(
@@ -551,41 +527,6 @@ fn the_call_exports_carry_every_variant() {
     );
     assert!(!call_admits("d2".into(), Some("d1".into())));
     assert!(call_admits("d1".into(), Some("d1".into())));
-    assert_eq!(
-        call_on_answer("d1".into(), None, offered.clone()),
-        CallAnswerDisposition::Accept {
-            device: "d1".into(),
-            release: vec!["d2".into()]
-        }
-    );
-    assert_eq!(
-        call_on_answer("d2".into(), Some("d1".into()), offered.clone()),
-        CallAnswerDisposition::ReleaseLate {
-            device: "d2".into()
-        }
-    );
-    assert_eq!(
-        call_on_hangup("d1".into(), R::Busy, None, offered.clone()),
-        CallHangupDisposition::DropDevice {
-            remaining: vec!["d2".into()]
-        }
-    );
-    assert_eq!(
-        call_on_hangup("d1".into(), R::Declined, None, offered.clone()),
-        CallHangupDisposition::End {
-            release: vec!["d2".into()]
-        }
-    );
-    assert_eq!(
-        call_on_hangup("d1".into(), R::AcceptedElsewhere, Some("d1".into()), vec![]),
-        CallHangupDisposition::EndTakenElsewhere
-    );
-    assert_eq!(
-        call_on_hangup("d2".into(), R::Normal, Some("d1".into()), vec![]),
-        CallHangupDisposition::Ignore
-    );
-    assert_eq!(call_glare("b".into(), "a".into()), CallGlare::KeepOurs);
-    assert_eq!(call_glare("a".into(), "b".into()), CallGlare::Yield);
 }
 
 /// A set is a set across the boundary: an answer in another order is the same set, and the
@@ -791,62 +732,10 @@ fn the_stream_cursor_carries_outcomes_and_holds() {
     assert_eq!(cursor.in_flight(), 0);
 }
 
-/// The offer, stream and hangup-route exports carry every case through. Mutations that redden
-/// it: swap two arms of `CallOfferAction`, `CallStreamClosedAction` or `CallHangupSide`; drop a
-/// field of `CallHeldCall`; swap `e2ee` and `stream`.
+/// The hangup-route export carries every case through. Mutations that redden it: swap two arms of
+/// `CallHangupSide`; swap `e2ee` and `stream`.
 #[test]
-fn the_offer_stream_and_route_exports_carry_every_case() {
-    let held = |same_call, direction, answered, awaiting| CallHeldCall {
-        same_call,
-        direction,
-        with_offerer: true,
-        answered,
-        awaiting_offer_after_answer: awaiting,
-    };
-    use CallDirection::{Incoming, Outgoing};
-    use CallOfferAction as A;
-    let offer =
-        |ended, h: Option<CallHeldCall>, me: &str| call_on_offer(ended, h, me.into(), "m".into());
-    assert_eq!(offer(true, None, "a"), A::IgnoreEnded);
-    assert_eq!(offer(false, None, "a"), A::Ring);
-    assert_eq!(
-        offer(false, Some(held(true, Incoming, true, true)), "a"),
-        A::ResumeAnswer
-    );
-    assert_eq!(
-        offer(false, Some(held(true, Incoming, false, false)), "a"),
-        A::HoldUntilAnswered
-    );
-    assert_eq!(
-        offer(false, Some(held(true, Incoming, true, false)), "a"),
-        A::Renegotiate
-    );
-    assert_eq!(
-        offer(false, Some(held(false, Outgoing, false, false)), "z"),
-        A::KeepOurs
-    );
-    assert_eq!(
-        offer(false, Some(held(false, Outgoing, false, false)), "a"),
-        A::ReplaceOutgoing
-    );
-    let other = CallHeldCall {
-        with_offerer: false,
-        ..held(false, Outgoing, false, false)
-    };
-    assert_eq!(offer(false, Some(other), "a"), A::Busy);
-
-    use CallStreamClosedAction as S;
-    assert_eq!(call_on_stream_closed(true, false, false), S::Reconnect);
-    assert_eq!(
-        call_on_stream_closed(false, true, false),
-        S::KeepOnMessagePath
-    );
-    assert_eq!(
-        call_on_stream_closed(false, false, true),
-        S::KeepOnMessagePath
-    );
-    assert_eq!(call_on_stream_closed(false, false, false), S::EndCall);
-
+fn the_hangup_route_export_carries_every_case() {
     let route = |side, reason| call_hangup_route(side, reason);
     assert_eq!(
         route(CallHangupSide::Local, CallHangupReason::Normal),

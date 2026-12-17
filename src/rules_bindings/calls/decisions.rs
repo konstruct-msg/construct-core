@@ -170,20 +170,6 @@ pub enum CallAnswerDisposition {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CallHangupDisposition {
-    End { release: Vec<String> },
-    EndTakenElsewhere,
-    DropDevice { remaining: Vec<String> },
-    Ignore,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallGlare {
-    KeepOurs,
-    Yield,
-}
-
 pub fn call_hangup_reason_from_wire(value: i32) -> CallHangupReason {
     decisions::HangupReason::from_wire(value).into()
 }
@@ -216,132 +202,12 @@ pub fn call_admits(device: String, chosen: Option<String>) -> bool {
     decisions::admits(&device, chosen.as_deref())
 }
 
-pub fn call_on_answer(
-    device: String,
-    chosen: Option<String>,
-    offered: Vec<String>,
-) -> CallAnswerDisposition {
-    match decisions::on_answer(&device, chosen.as_deref(), &offered) {
-        decisions::AnswerDisposition::Accept { device, release } => {
-            CallAnswerDisposition::Accept { device, release }
-        }
-        decisions::AnswerDisposition::ReleaseLate { device } => {
-            CallAnswerDisposition::ReleaseLate { device }
-        }
-    }
-}
-
-pub fn call_on_hangup(
-    device: String,
-    reason: CallHangupReason,
-    chosen: Option<String>,
-    offered: Vec<String>,
-) -> CallHangupDisposition {
-    match decisions::on_hangup(&device, reason.into(), chosen.as_deref(), &offered) {
-        decisions::HangupDisposition::End { release } => CallHangupDisposition::End { release },
-        decisions::HangupDisposition::EndTakenElsewhere => CallHangupDisposition::EndTakenElsewhere,
-        decisions::HangupDisposition::DropDevice { remaining } => {
-            CallHangupDisposition::DropDevice { remaining }
-        }
-        decisions::HangupDisposition::Ignore => CallHangupDisposition::Ignore,
-    }
-}
-
-pub fn call_local_hangup_reason(direction: CallDirection, still_ringing: bool) -> CallHangupReason {
-    decisions::local_hangup_reason(direction.into(), still_ringing).into()
-}
-
-pub fn call_glare(my_user_id: String, peer_user_id: String) -> CallGlare {
-    match decisions::glare(&my_user_id, &peer_user_id) {
-        decisions::Glare::KeepOurs => CallGlare::KeepOurs,
-        decisions::Glare::Yield => CallGlare::Yield,
-    }
-}
-
 pub fn call_end_outcome(cause: CallEndCause, connected_seconds: Option<u32>) -> CallEndOutcome {
     decisions::outcome(cause.into(), connected_seconds).into()
 }
 
 pub fn call_outcome_wants_attention(outcome: CallEndOutcome) -> bool {
     decisions::Outcome::from(outcome).wants_attention()
-}
-
-pub fn call_history_status(
-    direction: CallDirection,
-    cause: CallEndCause,
-    answered: bool,
-) -> Option<CallHistoryStatus> {
-    decisions::history_status(direction.into(), cause.into(), answered).map(Into::into)
-}
-
-pub fn call_duration_seconds(answered_at_ms: Option<i64>, ended_at_ms: i64) -> u32 {
-    decisions::duration_seconds(answered_at_ms, ended_at_ms)
-}
-
-/// The call this device holds when an offer arrives (`decisions::HeldCall`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CallHeldCall {
-    pub same_call: bool,
-    pub direction: CallDirection,
-    pub with_offerer: bool,
-    pub answered: bool,
-    pub awaiting_offer_after_answer: bool,
-}
-
-impl From<CallHeldCall> for decisions::HeldCall {
-    fn from(h: CallHeldCall) -> Self {
-        Self {
-            same_call: h.same_call,
-            direction: h.direction.into(),
-            with_offerer: h.with_offerer,
-            answered: h.answered,
-            awaiting_offer_after_answer: h.awaiting_offer_after_answer,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallOfferAction {
-    IgnoreEnded,
-    ResumeAnswer,
-    HoldUntilAnswered,
-    Renegotiate,
-    Ring,
-    KeepOurs,
-    ReplaceOutgoing,
-    Busy,
-}
-
-impl From<decisions::OfferAction> for CallOfferAction {
-    fn from(a: decisions::OfferAction) -> Self {
-        match a {
-            decisions::OfferAction::IgnoreEnded => Self::IgnoreEnded,
-            decisions::OfferAction::ResumeAnswer => Self::ResumeAnswer,
-            decisions::OfferAction::HoldUntilAnswered => Self::HoldUntilAnswered,
-            decisions::OfferAction::Renegotiate => Self::Renegotiate,
-            decisions::OfferAction::Ring => Self::Ring,
-            decisions::OfferAction::KeepOurs => Self::KeepOurs,
-            decisions::OfferAction::ReplaceOutgoing => Self::ReplaceOutgoing,
-            decisions::OfferAction::Busy => Self::Busy,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallStreamClosedAction {
-    Reconnect,
-    KeepOnMessagePath,
-    EndCall,
-}
-
-impl From<decisions::StreamClosedAction> for CallStreamClosedAction {
-    fn from(a: decisions::StreamClosedAction) -> Self {
-        match a {
-            decisions::StreamClosedAction::Reconnect => Self::Reconnect,
-            decisions::StreamClosedAction::KeepOnMessagePath => Self::KeepOnMessagePath,
-            decisions::StreamClosedAction::EndCall => Self::EndCall,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -363,29 +229,6 @@ impl From<CallHangupSide> for decisions::HangupSide {
 pub struct CallHangupRoute {
     pub e2ee: bool,
     pub stream: bool,
-}
-
-pub fn call_on_offer(
-    recently_ended: bool,
-    held: Option<CallHeldCall>,
-    my_user_id: String,
-    offerer_user_id: String,
-) -> CallOfferAction {
-    decisions::on_offer(
-        recently_ended,
-        held.map(Into::into),
-        &my_user_id,
-        &offerer_user_id,
-    )
-    .into()
-}
-
-pub fn call_on_stream_closed(
-    can_reconnect: bool,
-    media_connected: bool,
-    awaiting_offer_after_answer: bool,
-) -> CallStreamClosedAction {
-    decisions::on_stream_closed(can_reconnect, media_connected, awaiting_offer_after_answer).into()
 }
 
 pub fn call_hangup_route(side: CallHangupSide, reason: CallHangupReason) -> CallHangupRoute {

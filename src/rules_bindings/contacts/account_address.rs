@@ -22,10 +22,6 @@ pub enum AddressPin {
     ConflictReplaced,
 }
 
-pub fn account_address_wire(key: Vec<u8>) -> Option<String> {
-    account_address::wire(&key)
-}
-
 pub fn account_address_recipient(account_id: String, address: Option<Vec<u8>>) -> String {
     account_address::recipient(&account_id, address.as_deref())
 }
