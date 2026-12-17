@@ -569,6 +569,34 @@ fn an_unanswered_handshake_past_its_age_is_not_written_on() {
     );
 }
 
+/// A receipt goes to every device of the person it answers that can read it now. The stand of
+/// 2026-12-17 (todo 422): Android wrote it to one, and the device that had sent the message never
+/// learned it arrived.
+///
+/// Mutations: `.take(1)`; drop the filter; ask `has_active_session`.
+#[test]
+fn a_receipt_goes_to_every_device_with_a_session() {
+    use crate::crypto::keys::MAX_UNANSWERED_HANDSHAKE_AGE_SECS;
+    let clock = Arc::new(crate::orchestration::clock::MockClock::new(1_000_000));
+    let (mut alice, _) = clocked_device(clock.clone());
+    let open = |alice: &mut Orchestrator| {
+        let (mut bob, bob_id) = named_device();
+        let (x3dh, kyber) = bundle_of(&mut bob, true);
+        alice
+            .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+            .unwrap();
+        bob_id
+    };
+    let stale = open(&mut alice);
+    clock.advance_ms(MAX_UNANSWERED_HANDSHAKE_AGE_SECS * 1000);
+    let phone = open(&mut alice);
+    let desktop = open(&mut alice);
+    let (_, new) = named_device();
+
+    let person = [&desktop, &stale, &new, &phone, &desktop, &String::new()].map(String::clone);
+    assert_eq!(alice.plan_control(&person), vec![desktop, phone]);
+}
+
 /// An answered session has no handshake to age: it is never retired for it.
 #[test]
 fn an_answered_session_is_never_retired_for_its_age() {

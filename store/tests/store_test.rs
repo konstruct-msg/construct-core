@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use construct_rules::chat::message_order;
 use construct_store::{
     CallRecord, Change, Chat, Contact, IdentityKeyPin, Insert, IssuedInvite, KvEntry, LostMessage,
     Message, MessagePart, OwnProfile, PartOutcome, PeerDevice, PendingResend, Reaction, Store,
@@ -1605,6 +1606,146 @@ fn a_message_never_completed_is_given_up_whole_and_named() {
     );
     assert_eq!(store.give_up_message_parts(WEEK + 10).unwrap(), vec![]);
     assert_eq!(store.give_up_message_parts(WEEK + 11).unwrap().len(), 1);
+}
+
+/// What we wrote to "peer" on another device of ours: the copy this device gets.
+fn own_copy(id: &str) -> Message {
+    Message {
+        is_sent_by_me: true,
+        from_user_id: "me".into(),
+        to_user_id: "peer".into(),
+        delivery_status: delivery::SENT,
+        ..message(id, "c1", "00000000000000001000-00000000000000000001", b"x")
+    }
+}
+
+/// `n` as a message id, with letters in it: ids come in both cases.
+fn uuid(n: u32) -> String {
+    format!("abcdef00-0000-4000-8000-{n:012x}")
+}
+
+/// The stand of 2026-12-17 (todo 422): the peer's receipt reached this device between the parts of
+/// the copy it answers, and the message stayed "sent". It survives a restart, and is used once.
+/// Mutations: do not hold; do not apply in `insert_message_in`; keep the receipt after it.
+#[test]
+fn a_receipt_that_came_before_our_own_copy_is_not_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("construct.db");
+    let store = Store::open(&path, &KEY).unwrap();
+    with_chat(&store);
+    let receipt = |store: &Store, id: String| store.record_delivery_receipt("peer", &[id], 1);
+    assert_eq!(receipt(&store, uuid(1)).unwrap(), Vec::<String>::new());
+    drop(store);
+
+    let store = Store::open(&path, &KEY).unwrap();
+    // This client keeps its ids in capitals; the frame gives them back in lowercase.
+    let copy = own_copy(&uuid(1).to_uppercase());
+    store.insert_message(&copy, None).unwrap();
+    assert_eq!(status(&store, &copy.id), delivery::DELIVERED);
+
+    store.delete_message(&copy.id).unwrap();
+    store.insert_message(&copy, None).unwrap();
+    assert_eq!(status(&store, &copy.id), delivery::SENT, "used once");
+}
+
+/// Mutations: drop `peer_id` from the key of `early_receipts`; apply any peer's in
+/// `apply_early_receipts`; drop `is_sent_by_me` there.
+#[test]
+fn a_receipt_held_counts_only_from_the_person_it_went_to() {
+    let store = Store::open_in_memory(&KEY).unwrap();
+    with_chat(&store);
+    for (peer, n) in [("eve", 1), ("eve", 2), ("peer", 2), ("peer", 3)] {
+        store.record_delivery_receipt(peer, &[uuid(n)], 1).unwrap();
+    }
+    let theirs = Message {
+        is_sent_by_me: false,
+        ..own_copy(&uuid(3))
+    };
+    for copy in [own_copy(&uuid(1)), own_copy(&uuid(2)), theirs] {
+        store.insert_message(&copy, None).unwrap();
+    }
+    assert_eq!(status(&store, &uuid(1)), delivery::SENT);
+    assert_eq!(status(&store, &uuid(2)), delivery::DELIVERED);
+    assert_eq!(status(&store, &uuid(3)), delivery::SENT);
+}
+
+/// A message here is delivered at once, found by our id or the server's, in either case. A row the
+/// server never placed takes its own time, or it would sit at the bottom for good.
+/// Mutations: drop any one lookup of `receipted_row`; leave the pending key; report every named row
+/// as changed.
+#[test]
+fn a_receipt_for_a_message_here_delivers_and_places_it() {
+    let store = Store::open_in_memory(&KEY).unwrap();
+    with_chat(&store);
+    let changes = Arc::new(Changes::default());
+    let pending = Message {
+        order_key: message_order::pending(1_000, &uuid(1)),
+        ..own_copy(&uuid(1))
+    };
+    let rows = [
+        uuid(1),
+        uuid(2).to_uppercase(),
+        uuid(3),
+        uuid(4).to_uppercase(),
+    ];
+    store.insert_message(&pending, None).unwrap();
+    for id in &rows[1..] {
+        store.insert_message(&own_copy(id), None).unwrap();
+    }
+    for (server, ours) in [(30, 3), (40, 4)] {
+        store
+            .record_server_message_id(&uuid(server), &uuid(ours), 1)
+            .unwrap();
+    }
+    store.set_observer(Some(changes.clone()));
+
+    let named = [uuid(1).to_uppercase(), uuid(2), uuid(30), uuid(40)];
+    let changed = store.record_delivery_receipt("peer", &named, 1).unwrap();
+
+    assert_eq!(changed, rows);
+    assert!(
+        rows.iter()
+            .all(|id| status(&store, id) == delivery::DELIVERED)
+    );
+    let key = |id: &str| store.message(id).unwrap().unwrap().order_key;
+    assert_eq!(key(&rows[0]), message_order::local(1_000, &uuid(1)));
+    assert_eq!(key(&rows[2]), own_copy(&rows[2]).order_key);
+    assert_eq!(changes.changes.lock().unwrap().len(), 1);
+    let again = store.record_delivery_receipt("peer", &named, 2).unwrap();
+    assert_eq!(again, Vec::<String>::new());
+    assert_eq!(changes.changes.lock().unwrap().len(), 1);
+}
+
+/// Held for seven days and no more than a thousand of one person, the newest; a deleted contact's go.
+/// Mutations: `<=`; no limit; keep the oldest; limit over everyone; keep them in `delete_contact`.
+#[test]
+fn receipts_held_are_bounded() {
+    const WEEK: i64 = 7 * 24 * 60 * 60 * 1000;
+    let store = Store::open_in_memory(&KEY).unwrap();
+    with_chat(&store);
+    let hold = |peer: &str, n: std::ops::RangeInclusive<u32>, at| {
+        let ids: Vec<_> = n.map(uuid).collect();
+        store.record_delivery_receipt(peer, &ids, at).unwrap();
+    };
+    let arrives = |n: u32| {
+        store.insert_message(&own_copy(&uuid(n)), None).unwrap();
+        status(&store, &uuid(n)) == delivery::DELIVERED
+    };
+    hold("peer", 1..=1, 9);
+    hold("peer", 2..=3, 10);
+    hold("eve", 9_000..=9_000, WEEK + 10);
+    assert!(!arrives(1), "older than a week");
+    assert!(arrives(2), "a week to the millisecond");
+
+    hold("peer", 100..=1_098, WEEK + 10);
+    assert!(arrives(3), "the thousandth");
+    hold("peer", 100..=1_100, WEEK + 10);
+    assert!(!arrives(100), "the oldest of 1001");
+    assert!(arrives(1_100));
+
+    store.delete_contact("peer").unwrap();
+    with_chat(&store);
+    assert!(!arrives(500));
 }
 
 fn resend(message: &str, device: &str, at: i64) -> PendingResend {

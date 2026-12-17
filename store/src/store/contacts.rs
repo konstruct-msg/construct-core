@@ -108,6 +108,7 @@ impl Store {
             delete_reactions_on(&tx, &messages)?;
             tx.execute("DELETE FROM calls WHERE peer_user_id = ?1", [id])?;
             tx.execute("DELETE FROM pending_resends WHERE account_id = ?1", [id])?;
+            tx.execute("DELETE FROM early_receipts WHERE peer_id = ?1", [id])?;
             // Chunks are keyed by the sending device; the account id is accepted too, for a
             // client that keys them that way.
             tx.execute("DELETE FROM pending_chunks WHERE sender_id = ?1", [id])?;

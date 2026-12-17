@@ -345,6 +345,18 @@ pub(crate) const STEPS: &[&str] = &[
         );
     END;
     "#,
+    // 10 — a receipt that came before the copy of the message it names: what we wrote on another
+    // device of ours. Keyed by who sent it too, so one person naming an id takes nothing from
+    // another. Applied and removed when the message is inserted.
+    r#"
+    CREATE TABLE early_receipts (
+        message_id  TEXT NOT NULL,               -- lowercase
+        peer_id     TEXT NOT NULL,               -- the account the receipt came from
+        received_at INTEGER NOT NULL,            -- ms since the epoch
+        PRIMARY KEY (message_id, peer_id)
+    );
+    CREATE INDEX early_receipts_by_peer ON early_receipts(peer_id, received_at);
+    "#,
 ];
 
 pub(crate) const VERSION: i64 = STEPS.len() as i64;
