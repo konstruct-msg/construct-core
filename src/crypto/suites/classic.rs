@@ -275,7 +275,7 @@ impl CryptoProvider for ClassicSuiteProvider {
     }
 
     fn suite_id() -> u16 {
-        crate::crypto::suite_id::SuiteID::CLASSIC.as_u16()
+        crate::crypto::SuiteID::CLASSIC.as_u16()
     }
 }
 

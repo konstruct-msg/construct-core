@@ -84,22 +84,18 @@ pub struct WireSummary {
 }
 
 /// One parse of a received payload into what a platform routes on. The classification is the
-/// same `receiving_init_kind` the carrier form asks; only the input is the payload itself.
+/// core's own (`orchestration::receiving_init_kind`).
 pub fn wire_summary(wire_payload: Vec<u8>) -> Result<WireSummary, CryptoError> {
     let d = crate::wire_payload::unpack(&wire_payload).map_err(|e| {
         CryptoError::SerializationFailed {
             detail: format!("wire_summary: {e}"),
         }
     })?;
-    let carrier = crate::orchestration::ReceivingInitCarrier {
-        message_number: d.message_number,
-        one_time_prekey_id: d.one_time_prekey_id,
-        kem_ciphertext_bytes: d.kem_ciphertext.as_ref().map_or(0, |k| k.len() as u32),
-        pq_message_epoch: d.pq_message_epoch,
-    };
     Ok(WireSummary {
         message_number: d.message_number,
-        init_kind: crate::orchestration::receiving_init_kind(&carrier).into(),
+        init_kind: crate::orchestration::receiving_init_kind(
+            d.kem_ciphertext.as_deref().unwrap_or_default(),
+        ),
     })
 }
 

@@ -106,54 +106,13 @@ pub struct BinaryKeyBundle {
     pub hybrid_identity_signature: Option<Vec<u8>>,
 }
 
-/// Mirror of the UDL `ReceivingInitKind` enum (must match UDL name exactly).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReceivingInitKind {
-    Handshake,
-    MidRatchet,
-}
-
-impl From<crate::orchestration::ReceivingInitKind> for ReceivingInitKind {
-    fn from(k: crate::orchestration::ReceivingInitKind) -> Self {
-        match k {
-            crate::orchestration::ReceivingInitKind::Handshake => ReceivingInitKind::Handshake,
-            crate::orchestration::ReceivingInitKind::MidRatchet => ReceivingInitKind::MidRatchet,
-        }
-    }
-}
-
-/// Classify a queued message — the one implementation every client asks.
-pub fn receiving_init_kind(carrier: ReceivingInitCarrier) -> ReceivingInitKind {
-    crate::orchestration::receiving_init_kind(&(&carrier).into()).into()
-}
-
-/// Mirror of the UDL `ReceivingInitCarrier` dictionary — the wire-visible shape of a queued
-/// message, with no ciphertext: planning must not require holding the body.
-#[derive(Debug, Clone)]
-pub struct ReceivingInitCarrier {
-    pub message_number: u32,
-    pub one_time_prekey_id: u32,
-    pub kem_ciphertext_bytes: u32,
-    pub pq_message_epoch: u32,
-}
-
-impl From<&ReceivingInitCarrier> for crate::orchestration::ReceivingInitCarrier {
-    fn from(c: &ReceivingInitCarrier) -> Self {
-        crate::orchestration::ReceivingInitCarrier {
-            message_number: c.message_number,
-            one_time_prekey_id: c.one_time_prekey_id,
-            kem_ciphertext_bytes: c.kem_ciphertext_bytes,
-            pq_message_epoch: c.pq_message_epoch,
-        }
-    }
-}
-
 /// The UDL `InitiationDecision` / `InitiationContext` types, re-exported rather than mirrored.
 ///
-/// The neighbours above define a second copy of an orchestration type and convert between them.
+/// Other types here define a second copy of an orchestration type and convert between them.
 /// That is two carriers of one meaning, and this crate's own rule against it applies to its own
 /// FFI layer: a mirror drifts by an added variant that nobody adds on the other side, and the UDL
 /// only needs the names to resolve at the crate root — which a re-export does.
+pub use crate::orchestration::ReceivingInitKind;
 pub use crate::orchestration::initiation_plan::{InitiationContext, InitiationDecision};
 pub use crate::orchestration::stale_spk_plan::StaleSpkPlan;
 

@@ -483,10 +483,7 @@ mod tests {
     /// on the day it should be gone, with `import_earlier` and the clients' calls to it.
     #[test]
     fn earlier_wallet_reading_has_an_end() {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let now = crate::utils::time::now();
         assert!(
             now < EARLIER_WALLET_READ_UNTIL,
             "remove Wallet::import_earlier and its callers on iOS, Android and construct-client"

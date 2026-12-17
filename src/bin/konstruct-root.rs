@@ -307,10 +307,7 @@ fn write_secret(path: &Path, hex: &str) -> Result<(), String> {
 }
 
 fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    construct_core::utils::time::now() as i64
 }
 
 /// `YYYY-MM-DD HH:MM UTC` without a date library (civil-from-days, H. Hinnant).

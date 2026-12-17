@@ -101,8 +101,7 @@ pub mod keys;
 pub(crate) mod log_fingerprint;
 
 /// Secret bytes: zeroed on drop, redacted in `Debug`, serde-identical to `ByteBuf`
-pub mod secret_bytes;
-pub use secret_bytes::SecretBytes;
+pub use crate::utils::secret_bytes::SecretBytes;
 
 /// Invite crypto - dynamic contact invites with ephemeral keys
 pub mod invite_crypto;
@@ -155,8 +154,8 @@ pub use crate::crypto::suites::hybrid;
 
 pub use provider::CryptoProvider;
 
-// Suite ID with validation
-pub mod suite_id;
+/// Suite ID with validation, shared with the wire format
+pub use crate::suite_id::{InvalidSuiteId, SuiteID};
 
 /// A 32-byte key out of a slice, or an `InvalidInputError` naming `what` and the length it got.
 pub(crate) fn as_key32(bytes: &[u8], what: &str) -> Result<[u8; 32], crate::error::CryptoError> {
@@ -172,4 +171,3 @@ pub(crate) fn as_key32(bytes: &[u8], what: &str) -> Result<[u8; 32], crate::erro
 pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
-pub use suite_id::{InvalidSuiteId, SuiteID};

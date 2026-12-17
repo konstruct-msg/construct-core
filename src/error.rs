@@ -8,24 +8,14 @@ pub enum CryptoError {
     SigningError(String),
     #[error("Signature verification failed: {0}")]
     SignatureVerificationError(String),
-    #[error("KEM encapsulation failed: {0}")]
-    KemEncapsulationError(String),
-    #[error("KEM decapsulation failed: {0}")]
-    KemDecapsulationError(String),
     #[error("AEAD encryption failed: {0}")]
     AeadEncryptionError(String),
     #[error("AEAD decryption failed: {0}")]
     AeadDecryptionError(String),
     #[error("Key derivation failed: {0}")]
     KeyDerivationError(String),
-    #[error("Nonce generation failed: {0}")]
-    NonceGenerationError(String),
     #[error("Invalid input: {0}")]
     InvalidInputError(String),
-    #[error("Serialization error: {0}")]
-    SerializationError(String),
-    #[error("Deserialization error: {0}")]
-    DeserializationError(String),
     #[error("Invalid key data")]
     InvalidKeyData,
     #[error("Invalid ciphertext")]

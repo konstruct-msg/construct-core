@@ -47,6 +47,7 @@
 use crate::crypto::kyber_prekey_auth::{PqAuthentication, PqHandshake};
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::{SecretBytes, SuiteID};
+use crate::utils::time;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use zeroize::Zeroize;
@@ -266,11 +267,6 @@ impl Zeroize for PendingPqCiphertext {
 /// chain — a chain would derive every later key of that epoch too. Replaces the four retained
 /// epoch *secrets* of suite 3, each of which derived every key of its epoch (PQR-2, PQR-4).
 pub(super) const PQ_CHAIN_RETENTION: usize = 2;
-
-/// Seconds since the epoch, the one clock of the crate (`utils::time::now`).
-fn unix_now() -> u64 {
-    crate::utils::time::now()
-}
 
 /// Derive a shared session identifier from the X3DH root key and the two user IDs.
 ///

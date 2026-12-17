@@ -167,10 +167,7 @@ fn trusting_server(bob: &mut Orchestrator) -> TestServer {
 }
 
 fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
+    crate::utils::time::now() as i64
 }
 
 /// `sender`'s certificate as `server` would issue it now.

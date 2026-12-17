@@ -504,7 +504,7 @@ impl CryptoProvider for HybridSuiteProvider {
     }
 
     fn suite_id() -> u16 {
-        crate::crypto::suite_id::SuiteID::PQ_HYBRID.as_u16()
+        crate::crypto::SuiteID::PQ_HYBRID.as_u16()
     }
 }
 

@@ -423,7 +423,7 @@ impl Server {
             .x3dh
             .identity_public
             .clone();
-        let now = construct_core::utils::time::current_timestamp();
+        let now = construct_core::utils::time::now() as i64;
         let (issued_at, expires_at) = (now, now + 86_400);
         let payload = build_cert_sign_payload(
             device.label,

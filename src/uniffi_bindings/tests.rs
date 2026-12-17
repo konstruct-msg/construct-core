@@ -101,11 +101,7 @@ fn test_init_session_returns_contact_id() {
 
 /// Unix seconds for a timestamp `days` in the past (used to fake a stale SPK).
 fn unix_secs_days_ago(days: u64) -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        .saturating_sub(days * 24 * 3600)
+    crate::utils::time::now().saturating_sub(days * 24 * 3600)
 }
 
 /// Build an `OrchestratorCore` (the core the iOS app actually uses) for a given user id.
@@ -135,10 +131,7 @@ fn certified(
     recipient: &OrchestratorCore,
 ) -> SenderCertificate {
     recipient.set_trusted_server_keys(vec![server.verifying_key()]);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let now = crate::utils::time::now() as i64;
     let identity = sender
         .get_registration_bundle_fields()
         .unwrap()
@@ -1153,10 +1146,7 @@ fn a_replayed_bundle_is_a_typed_refusal_with_both_epochs() {
     let alice = make_orchestrator("alice_user_id");
     alice.ensure_hybrid_signature_key().unwrap();
     let bob = make_orchestrator("bob_user_id");
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+    let now = crate::utils::time::now();
     let mut bundle = pq_bundle(&bob);
     bundle.suite_id = 1;
     bundle.spk_uploaded_at = now;
@@ -1197,10 +1187,7 @@ fn test_reopen_session_replaces_only_once_the_new_one_exists() {
     // The initiator's KEM identity key derives from its hybrid key.
     alice.ensure_hybrid_signature_key().unwrap();
     let bob = make_orchestrator("bob_user_id");
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+    let now = crate::utils::time::now();
     let mut bundle = pq_bundle(&bob);
     bundle.suite_id = 1;
     bundle.spk_uploaded_at = now;
@@ -1265,10 +1252,7 @@ fn test_pqxdh_v2_through_the_exported_api() {
         .unwrap()
         .pop()
         .unwrap();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+    let now = crate::utils::time::now();
     bob_bundle.suite_id = 1; // server bundles advertise the CLASSIC crypto suite
     bob_bundle.one_time_prekey_public = Some(bob_otpk.public_key);
     bob_bundle.one_time_prekey_id = Some(bob_otpk.key_id);
@@ -1345,10 +1329,7 @@ fn test_responder_refuses_before_the_server_keys_are_set() {
     let server = crate::crypto::sealed_sender::test_support::TestServer::new();
     alice.init_session(bob_id.clone(), pq_bundle(&bob)).unwrap();
     let wire = alice.encrypt_to_wire(bob_id, b"hi".to_vec()).unwrap();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let now = crate::utils::time::now() as i64;
     let cert = server.certify(
         &alice
             .get_registration_bundle_fields()
