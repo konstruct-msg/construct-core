@@ -1,9 +1,10 @@
-//! Delivery bookkeeping: server ids, deduplication, chunk assembly, and resends.
+//! Delivery bookkeeping: server ids, deduplication, messages that come in parts, and resends.
 
-use rusqlite::{OptionalExtension, Row, params};
+use construct_rules::receiving::message_parts::{self, Part, Step, Whole};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::Result;
-use crate::model::{PendingChunk, PendingResend};
+use crate::model::{LostMessage, MessagePart, PartOutcome, PendingResend};
 
 use super::Store;
 
@@ -96,80 +97,93 @@ impl Store {
         )? as u64)
     }
 
-    // MARK: - Pending chunks
+    // MARK: - Parts of a message
 
-    /// Keep a decrypted chunk. A redelivered chunk keeps the copy already held. Returns whether
-    /// it was new.
-    pub fn add_pending_chunk(&self, chunk: &PendingChunk) -> Result<bool> {
-        Ok(self.lock().execute(
+    /// Take one decrypted part of a message from `sender_id`, as `receiving::message_parts`
+    /// decides. What it answers is committed: a part that waits is on disk, so its envelope may be
+    /// marked processed, and a message given out complete is no longer held.
+    pub fn accept_message_part(
+        &self,
+        sender_id: &str,
+        part: MessagePart,
+        received_at: i64,
+    ) -> Result<PartOutcome> {
+        let arriving = Part {
+            of: Whole {
+                content_type: part.content_type,
+                total: part.total,
+                length: part.length,
+            },
+            index: part.index,
+        };
+        // Nothing held changes the answer for a message in one part: the store is not asked.
+        match message_parts::accept(arriving, &[]) {
+            Step::TakeWhole => return Ok(PartOutcome::Complete(part.body)),
+            Step::Refuse => return Ok(PartOutcome::Refused),
+            Step::Keep | Step::StartOver | Step::Join => {}
+        }
+
+        let key = [sender_id, part.message_id.as_str()];
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let step = message_parts::accept(arriving, &held_parts(&tx, key)?);
+        if step == Step::StartOver {
+            delete_parts(&tx, key)?;
+        }
+        tx.execute(
             "INSERT OR IGNORE INTO pending_chunks (sender_id, message_id, chunk_index,
-                total_chunks, plaintext_length, content_type, payload, envelope_id, received_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                total_chunks, plaintext_length, content_type, payload, received_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
-                chunk.sender_id,
-                chunk.message_id,
-                chunk.chunk_index,
-                chunk.total_chunks,
-                chunk.plaintext_length,
-                chunk.content_type,
-                chunk.payload,
-                chunk.envelope_id,
-                chunk.received_at
+                sender_id,
+                part.message_id,
+                part.index,
+                part.total,
+                part.length,
+                part.content_type,
+                part.body,
+                received_at
             ],
-        )? == 1)
-    }
-
-    /// The chunks held of one sender's message, by index.
-    pub fn pending_chunks(&self, sender_id: &str, message_id: &str) -> Result<Vec<PendingChunk>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {PENDING_CHUNK_COLUMNS} FROM pending_chunks
-             WHERE sender_id = ?1 AND message_id = ?2 ORDER BY chunk_index"
-        ))?;
-        let rows = stmt
-            .query_map([sender_id, message_id], pending_chunk_row)?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(rows)
-    }
-
-    /// How many chunks of one sender's message are held — whether it is complete, without
-    /// reading the payloads.
-    pub fn pending_chunk_count(&self, sender_id: &str, message_id: &str) -> Result<u32> {
-        Ok(self.lock().query_row(
-            "SELECT COUNT(*) FROM pending_chunks WHERE sender_id = ?1 AND message_id = ?2",
-            [sender_id, message_id],
-            |row| row.get(0),
-        )?)
-    }
-
-    /// Every message with chunks held, as (sender, message) — to resume or expire at launch.
-    pub fn pending_chunk_messages(&self) -> Result<Vec<(String, String)>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT sender_id, message_id FROM pending_chunks
-             GROUP BY sender_id, message_id ORDER BY MIN(received_at), sender_id, message_id",
         )?;
-        let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(rows)
+        let outcome = if step == Step::Join {
+            let body = joined(&tx, key, arriving.of)?;
+            delete_parts(&tx, key)?;
+            body.map_or(PartOutcome::Refused, PartOutcome::Complete)
+        } else {
+            PartOutcome::Waiting
+        };
+        tx.commit()?;
+        Ok(outcome)
     }
 
-    /// Drop one sender's message — assembled, or given up on.
-    pub fn delete_pending_chunks(&self, sender_id: &str, message_id: &str) -> Result<()> {
-        self.lock().execute(
-            "DELETE FROM pending_chunks WHERE sender_id = ?1 AND message_id = ?2",
-            [sender_id, message_id],
-        )?;
-        Ok(())
-    }
-
-    /// Forget chunks received before `cutoff` (ms); returns how many.
-    pub fn forget_pending_chunks_before(&self, cutoff: i64) -> Result<u64> {
-        Ok(self.lock().execute(
-            "DELETE FROM pending_chunks WHERE received_at < ?1",
-            [cutoff],
-        )? as u64)
+    /// Give up the messages whose other parts did not come in time
+    /// (`message_parts::RETENTION_MS`), oldest first. Each is a message the person never sees, so
+    /// the caller reports it.
+    pub fn give_up_message_parts(&self, now: i64) -> Result<Vec<LostMessage>> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let lost = {
+            let mut stmt = tx.prepare(
+                "SELECT sender_id, message_id, COUNT(*), MAX(total_chunks) FROM pending_chunks
+                 WHERE (sender_id, message_id) IN
+                    (SELECT sender_id, message_id FROM pending_chunks WHERE received_at < ?1)
+                 GROUP BY sender_id, message_id ORDER BY MIN(received_at), sender_id, message_id",
+            )?;
+            stmt.query_map([message_parts::given_up_before_ms(now)], |row| {
+                Ok(LostMessage {
+                    sender_id: row.get(0)?,
+                    message_id: row.get(1)?,
+                    held: row.get(2)?,
+                    total: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for message in &lost {
+            delete_parts(&tx, [&message.sender_id, &message.message_id])?;
+        }
+        tx.commit()?;
+        Ok(lost)
     }
 
     // MARK: - Pending resends
@@ -243,19 +257,53 @@ impl Store {
     }
 }
 
-const PENDING_CHUNK_COLUMNS: &str = "sender_id, message_id, chunk_index, total_chunks,
-    plaintext_length, content_type, payload, envelope_id, received_at";
+/// The parts held of one message, `key` being its sender and id, without their bytes.
+fn held_parts(conn: &Connection, key: [&str; 2]) -> Result<Vec<Part>> {
+    let mut stmt = conn.prepare(
+        "SELECT chunk_index, total_chunks, plaintext_length, content_type FROM pending_chunks
+         WHERE sender_id = ?1 AND message_id = ?2",
+    )?;
+    let held = stmt
+        .query_map(key, |row| {
+            Ok(Part {
+                index: row.get(0)?,
+                of: Whole {
+                    total: row.get(1)?,
+                    length: row.get(2)?,
+                    content_type: row.get(3)?,
+                },
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(held)
+}
 
-fn pending_chunk_row(row: &Row<'_>) -> rusqlite::Result<PendingChunk> {
-    Ok(PendingChunk {
-        sender_id: row.get(0)?,
-        message_id: row.get(1)?,
-        chunk_index: row.get(2)?,
-        total_chunks: row.get(3)?,
-        plaintext_length: row.get(4)?,
-        content_type: row.get(5)?,
-        payload: row.get(6)?,
-        envelope_id: row.get(7)?,
-        received_at: row.get(8)?,
-    })
+/// The held parts in order, cut to the length they declare; `None` when they fall short of it. A
+/// part kept by a build before 0.26 may end in padding, or be shorter than the core allows now.
+fn joined(conn: &Connection, key: [&str; 2], of: Whole) -> Result<Option<Vec<u8>>> {
+    let mut stmt = conn.prepare(
+        "SELECT payload FROM pending_chunks
+         WHERE sender_id = ?1 AND message_id = ?2 AND chunk_index < ?3 ORDER BY chunk_index",
+    )?;
+    let mut rows = stmt.query(params![key[0], key[1], of.total])?;
+    let mut body = Vec::new();
+    while let Some(row) = rows.next()? {
+        body.append(&mut row.get(0)?);
+    }
+    let Ok(length) = usize::try_from(of.length) else {
+        return Ok(None);
+    };
+    if body.len() < length {
+        return Ok(None);
+    }
+    body.truncate(length);
+    Ok(Some(body))
+}
+
+fn delete_parts(conn: &Connection, key: [&str; 2]) -> Result<()> {
+    conn.execute(
+        "DELETE FROM pending_chunks WHERE sender_id = ?1 AND message_id = ?2",
+        key,
+    )?;
+    Ok(())
 }

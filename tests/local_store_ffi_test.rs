@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use construct_core::{
     HistoryError, HistoryMessageExport, HistoryMessageImport, LocalArchiveOutcome, LocalCall,
     LocalChat, LocalContact, LocalInsert, LocalIssuedInvite, LocalMediaEntry, LocalMediaKind,
-    LocalMessage, LocalMessageInsert, LocalOwnProfile, LocalPeerDevice, LocalPendingChunk,
+    LocalMessage, LocalMessageInsert, LocalOwnProfile, LocalPartOutcome, LocalPeerDevice,
     LocalPendingResend, LocalStore, LocalStoreChange, LocalStoreError, LocalStoreObserver,
-    LocalStoreTable, history_export_chat, history_export_message, history_import_chat,
+    LocalStoreTable, MessagePart, history_export_chat, history_export_message, history_import_chat,
     history_import_message,
 };
 
@@ -436,41 +436,34 @@ fn the_service_tables_cross() {
     assert_eq!(store.processed_message_ids().unwrap(), ["e1"]);
     assert_eq!(store.forget_processed_before(6).unwrap(), 1);
 
-    let chunk = LocalPendingChunk {
-        sender_id: "s".into(),
-        message_id: "m".into(),
-        chunk_index: 1,
-        total_chunks: 2,
-        plaintext_length: 5_000_000_000,
+    let part = |index, body: &[u8]| MessagePart {
         content_type: 200,
-        payload: vec![1, 2],
-        envelope_id: Some("e".into()),
-        received_at: 7,
+        e2e_message_id: "m".into(),
+        index,
+        total: 2,
+        length: 4,
+        body: body.into(),
     };
-    assert!(store.add_pending_chunk(chunk).unwrap());
-    let held = store.pending_chunks("s".into(), "m".into()).unwrap();
+    let accept = |p| store.accept_message_part("s".into(), p, 7).unwrap();
+    assert_eq!(accept(part(1, b"cd")), LocalPartOutcome::Waiting);
+    assert_eq!(
+        accept(part(0, b"ab")),
+        LocalPartOutcome::Complete {
+            body: b"abcd".into()
+        }
+    );
+    assert_eq!(accept(part(2, b"")), LocalPartOutcome::Refused);
+    accept(part(1, b"cd"));
+    let lost = store.give_up_message_parts(i64::MAX).unwrap();
     assert_eq!(
         (
-            held[0].plaintext_length,
-            held[0].content_type,
-            held[0].envelope_id.as_deref()
+            lost[0].sender_id.as_str(),
+            lost[0].message_id.as_str(),
+            lost[0].held,
+            lost[0].total
         ),
-        (5_000_000_000, 200, Some("e"))
+        ("s", "m", 1, 2)
     );
-    assert_eq!(
-        store.pending_chunk_count("s".into(), "m".into()).unwrap(),
-        1
-    );
-    let messages = store.pending_chunk_messages().unwrap();
-    assert_eq!(
-        (
-            messages[0].sender_id.as_str(),
-            messages[0].message_id.as_str()
-        ),
-        ("s", "m")
-    );
-    store.delete_pending_chunks("s".into(), "m".into()).unwrap();
-    assert_eq!(store.forget_pending_chunks_before(100).unwrap(), 0);
 
     assert!(
         store

@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use construct_store as store;
 
+use crate::orchestration::MessagePart;
+
 mod photo_uploads;
 pub use photo_uploads::LocalPhotoUpload;
 
@@ -177,12 +179,6 @@ mirror!(LocalPeerDevice <=> store::PeerDevice {
     device_id: String, account_id: String, identity_key: Vec<u8>, first_seen_at: i64,
 });
 
-mirror!(LocalPendingChunk <=> store::PendingChunk {
-    sender_id: String, message_id: String, chunk_index: u32, total_chunks: u32,
-    plaintext_length: u64, content_type: u8, payload: Vec<u8>, envelope_id: Option<String>,
-    received_at: i64,
-});
-
 mirror!(LocalPendingResend <=> store::PendingResend {
     message_id: String, device_id: String, account_id: String, created_at: i64, attempts: u32,
 });
@@ -198,10 +194,27 @@ pub struct LocalMessageInsert {
     pub search_text: Option<String>,
 }
 
-pub struct LocalPendingChunkMessage {
-    pub sender_id: String,
-    pub message_id: String,
+/// What became of a message part (`LocalStore::accept_message_part`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalPartOutcome {
+    Complete { body: Vec<u8> },
+    Waiting,
+    Refused,
 }
+
+impl From<store::PartOutcome> for LocalPartOutcome {
+    fn from(o: store::PartOutcome) -> Self {
+        match o {
+            store::PartOutcome::Complete(body) => Self::Complete { body },
+            store::PartOutcome::Waiting => Self::Waiting,
+            store::PartOutcome::Refused => Self::Refused,
+        }
+    }
+}
+
+mirror!(LocalLostMessage <=> store::LostMessage {
+    sender_id: String, message_id: String, held: u32, total: u32,
+});
 
 mirror!(LocalSearchHit <=> store::SearchHit {
     message_id: String, chat_id: String, timestamp: i64,
@@ -907,36 +920,25 @@ impl LocalStore {
         self.with(|s| s.forget_processed_before(cutoff))
     }
 
-    pub fn add_pending_chunk(&self, chunk: LocalPendingChunk) -> Result<bool> {
-        self.with(|s| s.add_pending_chunk(&chunk.into()))
-    }
-    pub fn pending_chunks(
+    pub fn accept_message_part(
         &self,
         sender_id: String,
-        message_id: String,
-    ) -> Result<Vec<LocalPendingChunk>> {
-        Ok(all(
-            self.with(|s| s.pending_chunks(&sender_id, &message_id))?
-        ))
+        part: MessagePart,
+        received_at: i64,
+    ) -> Result<LocalPartOutcome> {
+        let part = store::MessagePart {
+            content_type: part.content_type,
+            message_id: part.e2e_message_id,
+            index: part.index,
+            total: part.total,
+            length: part.length,
+            body: part.body,
+        };
+        self.with(|s| s.accept_message_part(&sender_id, part, received_at))
+            .map(Into::into)
     }
-    pub fn pending_chunk_count(&self, sender_id: String, message_id: String) -> Result<u32> {
-        self.with(|s| s.pending_chunk_count(&sender_id, &message_id))
-    }
-    pub fn pending_chunk_messages(&self) -> Result<Vec<LocalPendingChunkMessage>> {
-        Ok(self
-            .with(|s| s.pending_chunk_messages())?
-            .into_iter()
-            .map(|(sender_id, message_id)| LocalPendingChunkMessage {
-                sender_id,
-                message_id,
-            })
-            .collect())
-    }
-    pub fn delete_pending_chunks(&self, sender_id: String, message_id: String) -> Result<()> {
-        self.with(|s| s.delete_pending_chunks(&sender_id, &message_id))
-    }
-    pub fn forget_pending_chunks_before(&self, cutoff: i64) -> Result<u64> {
-        self.with(|s| s.forget_pending_chunks_before(cutoff))
+    pub fn give_up_message_parts(&self, now: i64) -> Result<Vec<LocalLostMessage>> {
+        Ok(all(self.with(|s| s.give_up_message_parts(now))?))
     }
 
     pub fn queue_resend(&self, resend: LocalPendingResend) -> Result<bool> {
@@ -980,5 +982,34 @@ impl LocalStore {
     }
     pub fn entries_with_prefix(&self, prefix: String) -> Result<Vec<LocalKvEntry>> {
         Ok(all(self.with(|s| s.entries_with_prefix(&prefix))?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::knst::{CHUNK_PAYLOAD_SIZE, Frame, MAX_CHUNKS, encode_chunks};
+
+    /// What the core splits, the store puts together: the longest message there is, its parts read
+    /// from their frames and arriving from the last to the first.
+    /// Mutation: `total` and `index` swapped in `accept_message_part`.
+    #[test]
+    fn the_longest_message_split_by_the_core_is_whole_again() {
+        let body: Vec<u8> = (0..CHUNK_PAYLOAD_SIZE * MAX_CHUNKS - 1)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let frames = encode_chunks(&body, 1, &[7; 16]).unwrap();
+        assert_eq!(frames.len(), MAX_CHUNKS);
+        let store = LocalStore::in_memory(vec![3; 32]).unwrap();
+        let mut outcomes: Vec<_> = frames
+            .iter()
+            .rev()
+            .map(|frame| {
+                let part = MessagePart::from(Frame::parse(frame).unwrap());
+                store.accept_message_part("a".into(), part, 1).unwrap()
+            })
+            .collect();
+        assert!(outcomes.pop() == Some(LocalPartOutcome::Complete { body }));
+        assert!(outcomes.iter().all(|o| *o == LocalPartOutcome::Waiting));
     }
 }

@@ -3,9 +3,9 @@
 use std::sync::{Arc, Mutex};
 
 use construct_store::{
-    CallRecord, Change, Chat, Contact, IdentityKeyPin, Insert, IssuedInvite, KvEntry, Message,
-    OwnProfile, PeerDevice, PendingChunk, PendingResend, Reaction, Store, StoreError,
-    StoreObserver, Table,
+    CallRecord, Change, Chat, Contact, IdentityKeyPin, Insert, IssuedInvite, KvEntry, LostMessage,
+    Message, MessagePart, OwnProfile, PartOutcome, PeerDevice, PendingResend, Reaction, Store,
+    StoreError, StoreObserver, Table,
     delivery::{self, ArchiveOutcome, DELIVERED, FAILED, QUEUED, SENDING, SENT},
 };
 
@@ -1466,66 +1466,145 @@ fn a_processed_envelope_is_remembered_until_the_window_closes() {
     );
 }
 
-fn chunk(sender: &str, message: &str, index: u32, at: i64) -> PendingChunk {
-    PendingChunk {
-        sender_id: sender.into(),
+/// Part `index` of "one two three", sent in three.
+fn part(message: &str, index: u16) -> MessagePart {
+    MessagePart {
+        content_type: 1,
         message_id: message.into(),
-        chunk_index: index,
-        total_chunks: 3,
-        plaintext_length: 70_000,
-        content_type: 4,
-        payload: vec![index as u8; 4],
-        envelope_id: Some(format!("e{index}")),
-        received_at: at,
+        index,
+        total: 3,
+        length: 13,
+        body: [&b"one "[..], b"two ", b"three"][usize::from(index)].into(),
     }
 }
 
-/// Chunks are kept per sender and message, in order, and a redelivery keeps the first copy.
-/// Mutation: drop `sender_id` from the key or the reads — another sender's chunk joins the
-/// message; `INSERT OR REPLACE` — the redelivered payload replaces the first.
+fn complete(body: &str) -> PartOutcome {
+    PartOutcome::Complete(body.into())
+}
+
+/// Parts are joined by index whatever order they came in, kept apart by sender and by message, and
+/// the copy held is the one that stays. A message given out is no longer held.
+/// Mutations: `ORDER BY received_at` in the join; drop `sender_id` from `held_parts`;
+/// `INSERT OR REPLACE`; keep the parts after the join.
 #[test]
-fn chunks_are_kept_per_sender_and_message() {
+fn a_message_in_parts_is_put_together_once() {
     let store = Store::open_in_memory(&KEY).unwrap();
-    assert!(store.add_pending_chunk(&chunk("a", "m", 2, 30)).unwrap());
-    assert!(store.add_pending_chunk(&chunk("a", "m", 0, 10)).unwrap());
-    let mut again = chunk("a", "m", 0, 99);
-    again.payload = vec![0xFF];
-    assert!(!store.add_pending_chunk(&again).unwrap(), "a redelivery");
-    assert!(
-        store.add_pending_chunk(&chunk("b", "m", 1, 20)).unwrap(),
-        "another sender, same id"
-    );
-
-    let held = store.pending_chunks("a", "m").unwrap();
-    assert_eq!(held, vec![chunk("a", "m", 0, 10), chunk("a", "m", 2, 30)]);
-    assert_eq!(store.pending_chunk_count("a", "m").unwrap(), 2);
-    assert_eq!(store.pending_chunk_count("b", "m").unwrap(), 1);
+    let accept = |sender: &str, p: MessagePart, at| store.accept_message_part(sender, p, at);
+    assert_eq!(accept("a", part("m", 2), 10).unwrap(), PartOutcome::Waiting);
+    assert_eq!(accept("a", part("m", 0), 20).unwrap(), PartOutcome::Waiting);
+    let again = MessagePart {
+        body: b"ONE ".into(),
+        ..part("m", 0)
+    };
+    assert_eq!(accept("a", again, 30).unwrap(), PartOutcome::Waiting);
     assert_eq!(
-        store.pending_chunk_messages().unwrap(),
-        vec![("a".to_string(), "m".to_string()), ("b".into(), "m".into())],
-        "by the first chunk's arrival"
+        accept("b", part("m", 1), 40).unwrap(),
+        PartOutcome::Waiting,
+        "another sender's part does not complete it"
     );
-
-    store.delete_pending_chunks("a", "m").unwrap();
-    assert!(store.pending_chunks("a", "m").unwrap().is_empty());
     assert_eq!(
-        store.pending_chunk_count("b", "m").unwrap(),
-        1,
-        "the other sender's stays"
+        accept("a", part("n", 1), 40).unwrap(),
+        PartOutcome::Waiting,
+        "nor does another message's"
+    );
+    assert_eq!(
+        accept("a", part("m", 1), 50).unwrap(),
+        complete("one two three")
+    );
+    assert_eq!(
+        accept("a", part("m", 1), 60).unwrap(),
+        PartOutcome::Waiting,
+        "nothing of the first is left"
     );
 }
 
-/// Old chunks expire by when they arrived. Mutation: `<=` — the chunk at the cutoff goes.
+/// A resend encoded anew has another length under the same id. Its parts replace the ones held.
+/// Mutation: keep them — the two sendings never complete.
 #[test]
-fn old_chunks_expire() {
+fn another_sending_of_the_message_replaces_the_parts_held() {
     let store = Store::open_in_memory(&KEY).unwrap();
-    store.add_pending_chunk(&chunk("a", "m", 0, 10)).unwrap();
-    store.add_pending_chunk(&chunk("a", "m", 1, 20)).unwrap();
-    assert_eq!(store.forget_pending_chunks_before(20).unwrap(), 1);
+    let anew = |index: u16, body: &[u8]| MessagePart {
+        total: 2,
+        length: 6,
+        body: body.into(),
+        ..part("m", index)
+    };
+    let accept = |p| store.accept_message_part("a", p, 1).unwrap();
+    assert_eq!(accept(part("m", 0)), PartOutcome::Waiting);
+    assert_eq!(accept(part("m", 1)), PartOutcome::Waiting);
+    assert_eq!(accept(anew(0, b"new")), PartOutcome::Waiting);
+    assert_eq!(accept(anew(1, b"er!")), complete("newer!"));
+}
+
+/// A whole message passes through and is not written; damaged ones leave nothing behind.
+/// Mutations: drop the length check in `joined`, or its `truncate`.
+#[test]
+fn a_whole_message_passes_and_a_damaged_one_leaves_nothing() {
+    let store = Store::open_in_memory(&KEY).unwrap();
+    let accept = |p| store.accept_message_part("a", p, 1).unwrap();
+    let whole = MessagePart {
+        total: 1,
+        length: 4,
+        ..part("w", 0)
+    };
+    assert_eq!(accept(whole.clone()), complete("one "));
     assert_eq!(
-        store.pending_chunks("a", "m").unwrap(),
-        vec![chunk("a", "m", 1, 20)]
+        accept(MessagePart { index: 1, ..whole }),
+        PartOutcome::Refused
     );
+
+    let sized = |length: u32, index: u16| MessagePart {
+        total: 2,
+        length,
+        ..part("d", index)
+    };
+    assert_eq!(accept(sized(9, 0)), PartOutcome::Waiting);
+    assert_eq!(accept(sized(9, 1)), PartOutcome::Refused, "8 bytes for 9");
+    assert_eq!(accept(sized(6, 0)), PartOutcome::Waiting);
+    assert_eq!(accept(sized(6, 1)), complete("one tw"), "padding is cut");
+    assert_eq!(store.give_up_message_parts(i64::MAX).unwrap(), vec![]);
+}
+
+/// A half-arrived message outlives the process: its parts cannot be decrypted again.
+#[test]
+fn parts_outlive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("construct.db");
+    let store = Store::open(&path, &KEY).unwrap();
+    for index in [0, 2] {
+        store.accept_message_part("a", part("m", index), 1).unwrap();
+    }
+    drop(store);
+    let store = Store::open(&path, &KEY).unwrap();
+    assert_eq!(
+        store.accept_message_part("a", part("m", 1), 2).unwrap(),
+        complete("one two three")
+    );
+}
+
+/// A message is given up whole, seven days after its first part, and named.
+/// Mutations: `<=` — the one exactly seven days old goes; give up single parts — the fresh part of
+/// "old" stays.
+#[test]
+fn a_message_never_completed_is_given_up_whole_and_named() {
+    const WEEK: i64 = 7 * 24 * 60 * 60 * 1000;
+    let store = Store::open_in_memory(&KEY).unwrap();
+    for (message, index, at) in [("old", 0, 9), ("old", 1, WEEK), ("edge", 0, 10)] {
+        store
+            .accept_message_part("a", part(message, index), at)
+            .unwrap();
+    }
+    assert_eq!(
+        store.give_up_message_parts(WEEK + 10).unwrap(),
+        vec![LostMessage {
+            sender_id: "a".into(),
+            message_id: "old".into(),
+            held: 2,
+            total: 3,
+        }]
+    );
+    assert_eq!(store.give_up_message_parts(WEEK + 10).unwrap(), vec![]);
+    assert_eq!(store.give_up_message_parts(WEEK + 11).unwrap().len(), 1);
 }
 
 fn resend(message: &str, device: &str, at: i64) -> PendingResend {
@@ -1959,19 +2038,14 @@ fn deleting_a_contact_keeps_its_device_routing_cache() {
     store
         .record_peer_device(&device("dev-other", "other"))
         .unwrap();
-    let chunk = |sender: &str| PendingChunk {
-        sender_id: sender.into(),
-        message_id: "m".into(),
-        chunk_index: 0,
-        total_chunks: 2,
-        plaintext_length: 10,
-        content_type: 0,
-        payload: vec![9],
-        envelope_id: None,
-        received_at: 1,
+    let part = |index: u16| MessagePart {
+        total: 2,
+        length: 8,
+        ..part("m", index)
     };
-    store.add_pending_chunk(&chunk("dev-peer")).unwrap();
-    store.add_pending_chunk(&chunk("dev-other")).unwrap();
+    for sender in ["peer", "dev-peer", "dev-other"] {
+        store.accept_message_part(sender, part(0), 1).unwrap();
+    }
     let resend = |device: &str, account: &str| PendingResend {
         message_id: "r".into(),
         device_id: device.into(),
@@ -2000,8 +2074,17 @@ fn deleting_a_contact_keeps_its_device_routing_cache() {
         vec![device("dev-peer", "peer")]
     );
     assert_eq!(store.peer_devices("other").unwrap().len(), 1);
-    assert_eq!(store.pending_chunk_count("dev-peer", "m").unwrap(), 0);
-    assert_eq!(store.pending_chunk_count("dev-other", "m").unwrap(), 1);
+    for (sender, outcome) in [
+        ("peer", PartOutcome::Waiting),
+        ("dev-peer", PartOutcome::Waiting),
+        ("dev-other", complete("one two ")),
+    ] {
+        assert_eq!(
+            store.accept_message_part(sender, part(1), 2).unwrap(),
+            outcome,
+            "{sender}"
+        );
+    }
     assert_eq!(
         store
             .pending_resends()
