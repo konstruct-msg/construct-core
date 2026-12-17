@@ -233,9 +233,8 @@ namespace construct_core {
     bytes avatar_ref_encode(AvatarRef avatar);
 
     /// Account addresses (construct-rules `account_address`;
-    /// decisions/invite-carries-the-account-address.md). `ed25519:<hex>`; null unless 32 bytes.
-    string? account_address_wire(bytes key);
-    /// What names `account_id` as a recipient: its address when known, the id otherwise.
+    /// decisions/invite-carries-the-account-address.md). What names `account_id` as a recipient:
+    /// its address as `ed25519:<hex>` when known, the id otherwise.
     string account_address_recipient(string account_id, bytes? address);
     /// The address held as our own, judged by the fingerprint `GetRecoveryStatus` reports.
     OwnAddressVerdict account_address_own_verdict(bytes? stored, string? server_fingerprint);
@@ -256,26 +255,9 @@ namespace construct_core {
     sequence<string> call_offer_devices(sequence<string> planned, sequence<string> with_session, string? pinned);
     /// Whether a signal from `device` belongs to the call: any device before one is chosen.
     boolean call_admits(string device, string? chosen);
-    /// An answer to our outgoing call: the first wins and releases the rest; a later one is released.
-    CallAnswerDisposition call_on_answer(string device, string? chosen, sequence<string> offered);
-    /// A hangup or busy from one of the peer's devices.
-    CallHangupDisposition call_on_hangup(string device, CallHangupReason reason, string? chosen, sequence<string> offered);
-    /// Our own hangup's reason: declined for an incoming call still ringing, normal otherwise.
-    CallHangupReason call_local_hangup_reason(CallDirection direction, boolean still_ringing);
-    /// Both dialled each other: the greater account id by its bytes keeps its call.
-    CallGlare call_glare(string my_user_id, string peer_user_id);
     /// How an ended call reads on its screen.
     CallEndOutcome call_end_outcome(CallEndCause cause, u32? connected_seconds);
     boolean call_outcome_wants_attention(CallEndOutcome outcome);
-    /// The history row's status; none for a call taken on another of our devices.
-    CallHistoryStatus? call_history_status(CallDirection direction, CallEndCause cause, boolean answered);
-    /// Whole seconds from the answer to the end; 0 if nobody answered.
-    u32 call_duration_seconds(i64? answered_at_ms, i64 ended_at_ms);
-    /// What an arriving offer means: ring, wait for consent, resume an answer, renegotiate, glare
-    /// or busy (construct-rules `calls::on_offer`; `held` none for no call or one that is over).
-    CallOfferAction call_on_offer(boolean recently_ended, CallHeldCall? held, string my_user_id, string offerer_user_id);
-    /// What the signalling stream closing means for the call.
-    CallStreamClosedAction call_on_stream_closed(boolean can_reconnect, boolean media_connected, boolean awaiting_offer_after_answer);
     /// Which channels a hangup is written to (end to end, the signalling stream).
     CallHangupRoute call_hangup_route(CallHangupSide side, CallHangupReason reason);
     /// The call timings the call machine keeps (construct-rules `calls::machine::timing`).
@@ -469,44 +451,6 @@ interface CallAnswerDisposition {
     ReleaseLate(string device);
 };
 
-[Enum]
-interface CallHangupDisposition {
-    /// End the call; tell `release` it was taken elsewhere.
-    End(sequence<string> release);
-    /// Another of our devices took it: stop ringing, tell nobody, write no history.
-    EndTakenElsewhere();
-    /// Only this device is busy; the call keeps ringing on `remaining`.
-    DropDevice(sequence<string> remaining);
-    /// Not from this call's device.
-    Ignore();
-};
-
-/// The call this device holds when an offer arrives.
-dictionary CallHeldCall {
-    boolean same_call;
-    CallDirection direction;
-    boolean with_offerer;
-    boolean answered;
-    boolean awaiting_offer_after_answer;
-};
-
-enum CallOfferAction {
-    "IgnoreEnded",
-    "ResumeAnswer",
-    "HoldUntilAnswered",
-    "Renegotiate",
-    "Ring",
-    "KeepOurs",
-    "ReplaceOutgoing",
-    "Busy",
-};
-
-enum CallStreamClosedAction {
-    "Reconnect",
-    "KeepOnMessagePath",
-    "EndCall",
-};
-
 enum CallHangupSide {
     "Local",
     "Remote",
@@ -689,11 +633,6 @@ interface CallMachine {
     CallStreamStep? stream_closed(i64 now_ms);
     i64? next_deadline();
     CallDue? tick(i64 now_ms);
-};
-
-enum CallGlare {
-    "KeepOurs",
-    "Yield",
 };
 
 /// The reaction a reactor holds on a message.
@@ -2847,8 +2786,6 @@ namespace construct_core {
     u32 privacy_pass_batch_size(u32 balance);
     /// How long a send with an empty wallet waits for a batch on its way.
     i64 privacy_pass_token_wait_ms();
-    /// The depth the wallet is filled toward.
-    u32 privacy_pass_bank();
 
     // ── ConstructSEALED (sealed sender, stealth-sealed-sender-v2 Phase 5) ────
 

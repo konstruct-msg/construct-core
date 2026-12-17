@@ -98,10 +98,6 @@ pub fn privacy_pass_token_wait_ms() -> i64 {
     rule::TOKEN_WAIT_MS
 }
 
-pub fn privacy_pass_bank() -> u32 {
-    rule::BANK
-}
-
 /// The issuer as this device last heard from it. In memory only.
 pub struct TokenIssuance {
     issuance: Mutex<rule::Issuance>,
