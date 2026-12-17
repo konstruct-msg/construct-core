@@ -9,7 +9,7 @@
 //! blinded points to send and, when it spends, the nonce and the token sealed to the server's key.
 //! A token leaves the wallet only once its seal has succeeded.
 //!
-//! When to ask for a batch and what an envelope pays with is `construct_rules::privacy_pass`.
+//! When to ask for a batch and what an envelope pays with is `construct_rules::sending::privacy_pass`.
 
 use std::collections::VecDeque;
 
@@ -19,7 +19,7 @@ use super::{blind, finalize, pp_seal_token_bytes, pp_verify_dleq};
 use crate::cfe::{self, CfeError, CfeMessageType};
 use crate::error::CryptoError;
 use crate::utils::secret_bytes::SecretBytes;
-use construct_rules::privacy_pass::{BATCH, MAX};
+use construct_rules::sending::privacy_pass::{BATCH, MAX};
 
 /// Issuer public keys `K = k·G` by `issuer_key_version`, from identity-service's boot log
 /// (`issuer_public=…`). A batch of a pinned version must carry a DLEQ proof against the pin — never

@@ -66,7 +66,10 @@ Canonical source: `~/Code/construct-docs/decisions/rules-from-the-first-year.md`
    a retry queue, delivery-status transitions) lives once, in `rules/` (`construct-rules`: sans-IO,
    no cryptography), exported through `rules_bindings`. A third copy in Swift or Kotlin is not
    written; a rule found in two copies moves here on the first occasion
-   (`decisions/client-rules-shared-in-rust.md`).
+   (`decisions/client-rules-shared-in-rust.md`). It goes into the folder of what the client is
+   doing (`sending`, `receiving`, `chat`, …; the same folders in `rules_bindings`), exports the
+   whole operation rather than its steps, and its PR names who calls it and when the copies in
+   Swift and Kotlin go (`decisions/client-rules-by-area.md`).
 3. **A control message names the state it refers to** (epoch, ratchet key, number). A fix that
    adds a timer, cooldown, window, tie-break or retry budget means the message has no address —
    stop and give it one. Two clients retrying on different clocks do not error, they storm.

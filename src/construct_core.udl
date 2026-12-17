@@ -278,7 +278,7 @@ namespace construct_core {
     CallStreamClosedAction call_on_stream_closed(boolean can_reconnect, boolean media_connected, boolean awaiting_offer_after_answer);
     /// Which channels a hangup is written to (end to end, the signalling stream).
     CallHangupRoute call_hangup_route(CallHangupSide side, CallHangupReason reason);
-    /// The call timings the call machine keeps (construct-rules `call_machine::timing`).
+    /// The call timings the call machine keeps (construct-rules `calls::machine::timing`).
     CallTimings call_timings();
     /// The TURN urls a call relays through; null: the call is not placed. Every call is
     /// relay-only — the platform sets the ICE transport policy to relay (construct-rules
@@ -648,7 +648,7 @@ interface CallDue {
     RestartIce();
 };
 
-/// The call this device is in (construct-rules `call_machine`): its phase, devices, held or
+/// The call this device is in (construct-rules `calls::machine`): its phase, devices, held or
 /// awaited offer, media, stream and ICE-restart budgets, ended ids and deadlines. Each method
 /// takes an event and the time (Unix ms) and returns what it decided; the app sends, runs WebRTC
 /// and CallKit, and keeps one timer at `next_deadline`, calling `tick` when it fires.

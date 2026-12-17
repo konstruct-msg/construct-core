@@ -105,13 +105,13 @@ mod rules_bindings;
 #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
 pub use rules_bindings::*;
 
-// Invites, contact cards, shared profiles and account addresses in the same component (0.88).
+// Invites, contact cards and shared profiles in the same component (0.88).
 #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
 mod contact_bindings;
 #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
 pub use contact_bindings::*;
 
-// Privacy Pass: the wallet and its issuance rule (todo 378 B2).
+// Privacy Pass: the wallet (todo 378 B2).
 #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
 mod privacy_pass_bindings;
 #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]

@@ -162,7 +162,7 @@ impl SharedProfile {
     /// username.
     pub fn chosen_name(&self, sender_id: &str) -> Option<String> {
         let name = self.display_name.trim();
-        (!name.is_empty() && !construct_rules::names::is_generated(name, sender_id))
+        (!name.is_empty() && !construct_rules::contacts::names::is_generated(name, sender_id))
             .then(|| name.to_string())
     }
 }
@@ -321,7 +321,7 @@ mod tests {
         assert_eq!(share.chosen_name(id).as_deref(), Some("Alice"));
         share.display_name = "   ".into();
         assert_eq!(share.chosen_name(id), None);
-        share.display_name = construct_rules::names::generated(id);
+        share.display_name = construct_rules::contacts::names::generated(id);
         assert_eq!(share.chosen_name(id), None);
     }
 
