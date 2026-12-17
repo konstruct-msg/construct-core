@@ -8,7 +8,7 @@
 //! `tests/conformance/`). Until 0.88 iOS and Android each read and wrote it
 //! (`decisions/contact-card-carries-the-address-back.md`).
 
-use crate::protobuf_wire::{Value, fields, tag, write_varint};
+use crate::protobuf_wire::{FieldWriter, Value, fields};
 
 /// An intake key, and an account address: both 32 bytes.
 const KEY_LEN: usize = 32;
@@ -45,19 +45,11 @@ impl ContactCard {
 
     /// Always a card, never the bare key: a card with a key is longer than 32 bytes.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(72);
-        for (number, value) in [(1, &self.intake_key), (2, &self.account_address)] {
-            if let Some(b) = value.as_deref().filter(|b| !b.is_empty()) {
-                out.push(tag(number, 2));
-                write_varint(b.len() as u64, &mut out);
-                out.extend_from_slice(b);
-            }
-        }
-        if self.intake_generation != 0 {
-            out.push(tag(3, 0));
-            write_varint(u64::from(self.intake_generation), &mut out);
-        }
-        out
+        let mut w = FieldWriter::default();
+        w.bytes(1, self.intake_key.as_deref().unwrap_or_default());
+        w.bytes(2, self.account_address.as_deref().unwrap_or_default());
+        w.varint(3, u64::from(self.intake_generation));
+        w.out
     }
 }
 

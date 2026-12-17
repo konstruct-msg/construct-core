@@ -245,6 +245,59 @@ fn after_a_restart_the_platforms_ack_store_decides() {
     );
 }
 
+/// A message that opens nothing yet and one nobody here can read change nothing of the
+/// coordination state, so neither asks for a save of it: a save costs a keychain write per
+/// message. Mutation: `decision_mutates_coordination_state` answers always; the open in flight
+/// goes back into the state.
+#[test]
+fn a_message_not_read_here_does_not_save_the_coordination_state() {
+    let ((mut alice, alice_id), (mut bob, bob_id)) = named_pair();
+    let server = trusting_server(&mut bob);
+    let saves_state = |actions: &[Action]| {
+        actions.iter().any(|a| {
+            matches!(
+                a,
+                Action::SaveToSecureStore {
+                    slot: SecureStoreSlot::OrchestratorState,
+                    ..
+                }
+            )
+        })
+    };
+
+    let (x3dh, kyber) = bundle_of(&mut bob, true);
+    alice
+        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .unwrap();
+    let opener = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
+    let before = bob.export_orchestrator_state_cfe().unwrap();
+    let asked = deliver_sealed(
+        &mut bob,
+        &alice_id,
+        certificate(&server, &alice),
+        "m0",
+        opener,
+    );
+    assert!(
+        matches!(&asked[..], [Action::OpenReceiving { .. }]),
+        "{asked:?}"
+    );
+    assert!(bob.export_orchestrator_state_cfe().unwrap() == before);
+
+    let read = bob.open_receiving(&alice_id);
+    assert!(read.opened_device.is_some());
+    let reply = bob.encrypt_text_for(&alice_id, b"hi").unwrap();
+    alice.decrypt_text_for(&bob_id, &reply).unwrap();
+    bob.forget_contact_state(&alice_id);
+
+    let lost = alice.encrypt_text_for(&bob_id, b"lost").unwrap();
+    let before = bob.export_orchestrator_state_cfe().unwrap();
+    let answer = receive(&mut bob, &alice, &alice_id, &server, "m1", lost);
+    assert!(reports_unreadable(&answer), "{answer:?}");
+    assert!(!saves_state(&answer), "{answer:?}");
+    assert!(bob.export_orchestrator_state_cfe().unwrap() == before);
+}
+
 /// Retiring saves the record, which now holds the retired state; with no current state there
 /// is nothing to save. Mutation: `retire_session` answers with nothing.
 #[test]

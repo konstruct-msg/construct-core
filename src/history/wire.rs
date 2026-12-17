@@ -8,7 +8,7 @@
 
 use super::HistoryFailure;
 use crate::protobuf_wire::Malformed;
-pub(crate) use crate::protobuf_wire::{Value, fields, read_varint, tag, write_varint};
+pub(crate) use crate::protobuf_wire::{Value, fields, read_varint, tag};
 
 impl From<Malformed> for HistoryFailure {
     fn from(_: Malformed) -> Self {
@@ -92,6 +92,7 @@ pub(crate) fn message_body(buf: &[u8]) -> Result<Body, HistoryFailure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protobuf_wire::write_varint;
 
     #[test]
     fn a_varint_round_trips() {

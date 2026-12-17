@@ -34,74 +34,63 @@ pub enum SealedRoute<'a> {
     SenderCertificate(&'a [u8]),
 }
 
-/// The route of `sealed_inner`, or `None` when it is not well-formed or names no writer.
-///
-/// The order is the one senders follow: a session envelope when one is set, then a first
-/// flight, then a certificate. A field repeated on the wire counts by its last occurrence, as
-/// protobuf decoders read it.
-pub fn sealed_route(sealed_inner: &[u8]) -> Option<SealedRoute<'_>> {
-    let mut envelope: &[u8] = &[];
-    let mut first_flight: &[u8] = &[];
-    let mut certificate: &[u8] = &[];
-    for field in wire::fields(sealed_inner) {
-        match field.ok()? {
-            (SESSION_ENVELOPE, Value::Bytes(b)) => envelope = b,
-            (FIRST_FLIGHT, Value::Bytes(b)) => first_flight = b,
-            (SENDER_CERT_CIPHERTEXT, Value::Bytes(b)) => certificate = b,
-            _ => {}
-        }
-    }
-    if !envelope.is_empty() {
-        Some(SealedRoute::SessionEnvelope(envelope))
-    } else if !first_flight.is_empty() {
-        Some(SealedRoute::FirstFlight(first_flight))
-    } else if !certificate.is_empty() {
-        Some(SealedRoute::SenderCertificate(certificate))
-    } else {
-        None
-    }
+/// A `SealedInner`, read once: the route it names and the two fields that travel beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SealedInner<'a> {
+    pub route: SealedRoute<'a>,
+    /// `SealedInner.content_type`; 0 (UNSPECIFIED) when absent or not a type there can be.
+    pub content_type: u8,
+    /// `SealedInner.encrypted_payload`: the E2EE body a sender certificate travels with. Empty
+    /// for the other routes, which carry the body inside their own field.
+    pub encrypted_payload: &'a [u8],
 }
 
-/// `SealedInner.content_type` (field 5), or 0 (UNSPECIFIED) when absent or not a varint. A
-/// malformed buffer is answered the same way — the caller that routed it has already refused it.
-pub fn content_type(sealed_inner: &[u8]) -> u8 {
-    for field in wire::fields(sealed_inner) {
-        if let Ok((CONTENT_TYPE, Value::Varint(v))) = field {
-            return v as u8;
+impl<'a> SealedInner<'a> {
+    /// `None` when the bytes are not well-formed or name no writer.
+    ///
+    /// The route is the one senders follow: a session envelope when one is set, then a first
+    /// flight, then a certificate. A field repeated on the wire counts by its last occurrence, as
+    /// protobuf decoders read it.
+    pub fn read(sealed_inner: &'a [u8]) -> Option<Self> {
+        let mut envelope: &[u8] = &[];
+        let mut first_flight: &[u8] = &[];
+        let mut certificate: &[u8] = &[];
+        let mut encrypted_payload: &[u8] = &[];
+        let mut content_type = 0;
+        for field in wire::fields(sealed_inner) {
+            match field.ok()? {
+                (SESSION_ENVELOPE, Value::Bytes(b)) => envelope = b,
+                (FIRST_FLIGHT, Value::Bytes(b)) => first_flight = b,
+                (SENDER_CERT_CIPHERTEXT, Value::Bytes(b)) => certificate = b,
+                (ENCRYPTED_PAYLOAD, Value::Bytes(b)) => encrypted_payload = b,
+                (CONTENT_TYPE, Value::Varint(v)) => content_type = u8::try_from(v).unwrap_or(0),
+                _ => {}
+            }
         }
+        let route = if !envelope.is_empty() {
+            SealedRoute::SessionEnvelope(envelope)
+        } else if !first_flight.is_empty() {
+            SealedRoute::FirstFlight(first_flight)
+        } else if !certificate.is_empty() {
+            SealedRoute::SenderCertificate(certificate)
+        } else {
+            return None;
+        };
+        Some(Self {
+            route,
+            content_type,
+            encrypted_payload,
+        })
     }
-    0
-}
-
-/// `SealedInner.encrypted_payload` (field 4) — the E2EE body a sender certificate travels with,
-/// or empty when absent. A first flight and a session envelope carry their body inside their own
-/// field instead.
-pub fn encrypted_payload(sealed_inner: &[u8]) -> Vec<u8> {
-    for field in wire::fields(sealed_inner) {
-        if let Ok((ENCRYPTED_PAYLOAD, Value::Bytes(b))) = field {
-            return b.to_vec();
-        }
-    }
-    Vec::new()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protobuf_wire::{bytes_field as field, varint_field};
 
-    fn field(number: u32, bytes: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_varint(u64::from(number) << 3 | 2, &mut out);
-        wire::write_varint(bytes.len() as u64, &mut out);
-        out.extend_from_slice(bytes);
-        out
-    }
-
-    fn varint_field(number: u32, value: u64) -> Vec<u8> {
-        let mut out = Vec::new();
-        wire::write_varint(u64::from(number) << 3, &mut out);
-        wire::write_varint(value, &mut out);
-        out
+    fn route(sealed_inner: &[u8]) -> Option<SealedRoute<'_>> {
+        SealedInner::read(sealed_inner).map(|inner| inner.route)
     }
 
     #[test]
@@ -113,62 +102,68 @@ mod tests {
             field(SESSION_ENVELOPE, b"env"),
         ]
         .concat();
-        assert_eq!(
-            sealed_route(&inner),
-            Some(SealedRoute::SessionEnvelope(b"env"))
-        );
+        assert_eq!(route(&inner), Some(SealedRoute::SessionEnvelope(b"env")));
     }
 
     #[test]
     fn a_first_flight_is_its_own_route() {
         let inner = [field(FIRST_FLIGHT, b"ff"), field(SESSION_ENVELOPE, b"")].concat();
-        assert_eq!(sealed_route(&inner), Some(SealedRoute::FirstFlight(b"ff")));
+        assert_eq!(route(&inner), Some(SealedRoute::FirstFlight(b"ff")));
     }
 
     #[test]
     fn a_certificate_alone_is_the_certificate_route() {
         let inner = [field(SENDER_CERT_CIPHERTEXT, b"cert"), field(4, b"payload")].concat();
+        assert_eq!(route(&inner), Some(SealedRoute::SenderCertificate(b"cert")));
+    }
+
+    /// Fields 4 and 5 are pinned by `core/envelope.proto`; the literals keep a wrong const red.
+    ///
+    /// Mutation: `content_type = v as u8` — 256 + 14 reads as 14.
+    #[test]
+    fn the_type_and_the_body_beside_a_certificate_are_read() {
+        let cert = field(SENDER_CERT_CIPHERTEXT, b"cert");
+        let full = [cert.clone(), field(4, b"body"), varint_field(5, 14)].concat();
+        let read = SealedInner::read(&full).unwrap();
         assert_eq!(
-            sealed_route(&inner),
-            Some(SealedRoute::SenderCertificate(b"cert"))
+            (read.content_type, read.encrypted_payload),
+            (14, &b"body"[..])
         );
+
+        let bare = SealedInner::read(&cert).unwrap();
+        assert_eq!((bare.content_type, bare.encrypted_payload), (0, &[][..]));
+
+        let no_such_type = [cert, varint_field(5, 256 + 14)].concat();
+        assert_eq!(SealedInner::read(&no_such_type).unwrap().content_type, 0);
     }
 
-    #[test]
-    fn content_type_reads_field_five_and_defaults_to_zero() {
-        // Field 5 is pinned by `core/envelope.proto`; the literal keeps a wrong const red.
-        let inner = [field(SENDER_CERT_CIPHERTEXT, b"cert"), varint_field(5, 14)].concat();
-        assert_eq!(content_type(&inner), 14);
-        assert_eq!(content_type(&field(SENDER_CERT_CIPHERTEXT, b"cert")), 0);
-        assert_eq!(content_type(&[]), 0);
-    }
-
-    #[test]
-    fn encrypted_payload_reads_field_four_and_defaults_to_empty() {
-        // Field 4 is pinned by `core/envelope.proto`; the literal keeps a wrong const red.
-        let inner = [field(SENDER_CERT_CIPHERTEXT, b"cert"), field(4, b"body")].concat();
-        assert_eq!(encrypted_payload(&inner), b"body");
-        assert!(encrypted_payload(&field(SENDER_CERT_CIPHERTEXT, b"cert")).is_empty());
-        assert!(encrypted_payload(&[]).is_empty());
-    }
-
+    /// Every field by one rule. Until 0.101.3 the route took the last occurrence and the type and
+    /// the body took the first.
     #[test]
     fn the_last_occurrence_of_a_field_counts() {
         let inner = [
-            field(SESSION_ENVELOPE, b"first"),
-            field(SESSION_ENVELOPE, b"last"),
+            field(SENDER_CERT_CIPHERTEXT, b"first"),
+            field(ENCRYPTED_PAYLOAD, b"first"),
+            varint_field(CONTENT_TYPE, 1),
+            field(SENDER_CERT_CIPHERTEXT, b"last"),
+            field(ENCRYPTED_PAYLOAD, b"last"),
+            varint_field(CONTENT_TYPE, 2),
         ]
         .concat();
         assert_eq!(
-            sealed_route(&inner),
-            Some(SealedRoute::SessionEnvelope(b"last"))
+            SealedInner::read(&inner),
+            Some(SealedInner {
+                route: SealedRoute::SenderCertificate(b"last"),
+                content_type: 2,
+                encrypted_payload: b"last",
+            })
         );
     }
 
     #[test]
     fn nothing_naming_a_writer_or_garbage_is_no_route() {
-        assert_eq!(sealed_route(&field(1, b"recipient")), None);
-        assert_eq!(sealed_route(&[]), None);
-        assert_eq!(sealed_route(&[0xff, 0xff]), None);
+        assert_eq!(route(&field(1, b"recipient")), None);
+        assert_eq!(route(&[]), None);
+        assert_eq!(route(&[0xff, 0xff]), None);
     }
 }

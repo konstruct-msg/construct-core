@@ -1205,7 +1205,7 @@ enum CertificateVerdict {
     "Expired",
 };
 
-// A sealed delivery opened by `OrchestratorCore.open_sealed`: the route `sealed_route` chose and
+// A sealed delivery opened by `OrchestratorCore.open_sealed`: the route `SealedInner` names and
 // its answer, so no platform reads `SealedInner` fields or branches on them again
 // (construct-docs TODO 140). `trust` is the core's `certificate_verdict`; a platform that keeps a
 // KT-verified key per contact composes its own trust label on top of it.
@@ -2515,7 +2515,7 @@ interface OrchestratorCore {
     [Throws=CryptoError]
     RotatedSpkBundle rotate_signed_prekey();
 
-    /// Export the full orchestrator coordination state (init locks, pins) as a
+    /// Export the full orchestrator coordination state (identity pins, envelope book) as a
     /// CFE binary blob.
     /// Persist under CfeSecureStoreSlot::OrchestratorState.
     [Throws=CryptoError]

@@ -533,14 +533,7 @@ pub struct CfeAckRecordV1 {
 ///
 /// msg_type = `OrchestratorState` (0x05).
 ///
-/// Includes:
-/// - ACK dedup cache (in-memory processed message IDs)
-/// - Session init locks (contacts currently in session-setup)
-/// - Pins and envelope book (from `SessionLifecycleManager`)
-///
-/// Persisted on every state change that modifies ack_store, healing_queue,
-/// or init_locks.  On startup, importing this blob restores the in-memory
-/// queues without re-processing messages or losing pending heals.
+/// Holds the identity pins, the prekey epochs and the envelope book (`SessionLifecycleManager`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CfeOrchestratorStateV1 {
     /// Schema version — always 1 for this format.
@@ -561,7 +554,11 @@ pub struct CfeOrchestratorStateV1 {
     pub processed_ids: Vec<CfeAckRecordV1>,
     // `heals` (the session-healing queue) was here until 2026-09-27; heals are gone and the
     // named-map codec ignores the key in older blobs. Do not reuse the name.
-    /// Contact IDs for which a session-init RPC is currently in flight.
+    /// Devices a session open was in flight for.
+    ///
+    /// **Written empty and not read since 0.101.2**: an open does not outlive the process that
+    /// runs it, and a restored lock held messages behind one nobody ran. The key is still written
+    /// because older cores require it.
     #[serde(rename = "locks")]
     pub init_locks: Vec<String>,
     // `arcs` and `arc_ts` (the core's archive of a session an END_SESSION tore down) were here

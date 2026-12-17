@@ -521,14 +521,25 @@ fn read_queue(dir: &Path, clock: &Arc<FixtureClock>) {
     );
     assert_eq!(pair.bob.kyber_one_time_prekey_count(), 1);
     assert_eq!(pair.bob.otpk_count(), 1);
-    for (name, _) in MAILBOX {
+    for (index, (name, _)) in MAILBOX.into_iter().enumerate() {
         let actions = pair.enqueue(name, read(dir, name), clock);
-        assert!(actions.iter().any(|a| matches!(
-            a, Action::MessageQueuedPendingInit { contact_id, .. } if contact_id == pair.alice.my_user_id()
-        )), "the restored opening holds this replayed message");
+        let sender = pair.alice.my_user_id();
+        if index == 0 {
+            assert!(
+                actions.iter().any(|a| matches!(
+                    a, Action::OpenReceiving { contact_id } if contact_id == sender
+                )),
+                "the open the writer left is dead: the first replayed message asks for a new one"
+            );
+        } else {
+            assert!(
+                actions.iter().any(|a| matches!(
+                    a, Action::MessageQueuedPendingInit { contact_id, .. } if contact_id == sender
+                )),
+                "the next replayed message waits for the open this run asked for"
+            );
+        }
     }
-    // The inherited opening does not emit a second OpenReceiving. Exercise the receiving entry
-    // the platform runs, not a claim that a platform automatically reschedules it after a crash.
     pair.open_queued(&MAILBOX);
     assert_eq!(
         pair.bob.kyber_one_time_prekey_count(),

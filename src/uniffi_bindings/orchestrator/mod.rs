@@ -35,7 +35,7 @@ pub fn create_orchestrator_core_from_keys(
 }
 
 impl OrchestratorCore {
-    /// Export the full orchestrator coordination state (init locks, pins)
+    /// Export the full orchestrator coordination state (identity pins, envelope book)
     /// as a CFE binary blob.
     ///
     /// Persist under `SecureStoreSlot::OrchestratorState` via

@@ -11,6 +11,7 @@
 
 use super::HistoryFailure;
 use super::wire::{self, Value};
+use crate::protobuf_wire::FieldWriter;
 
 type Result<T> = std::result::Result<T, HistoryFailure>;
 
@@ -146,7 +147,7 @@ impl ContactRecord {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut w = Writer::default();
+        let mut w = FieldWriter::default();
         w.bytes(1, &self.user_id);
         w.bytes(2, self.username.as_bytes());
         w.bytes(3, self.display_name.as_bytes());
@@ -178,7 +179,7 @@ impl ChatRecord {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut w = Writer::default();
+        let mut w = FieldWriter::default();
         w.bytes(1, &self.other_user_id);
         w.bool(2, self.is_pinned);
         w.bool(3, self.is_muted);
@@ -215,7 +216,7 @@ impl MessageRecord {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut w = Writer::default();
+        let mut w = FieldWriter::default();
         w.bytes(1, self.id.as_bytes());
         w.bytes(2, &self.from_user_id);
         w.bytes(3, &self.to_user_id);
@@ -259,7 +260,7 @@ impl ReactionRecord {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut w = Writer::default();
+        let mut w = FieldWriter::default();
         w.bytes(1, self.target_message_id.as_bytes());
         w.bytes(2, &self.reactor_user_id);
         w.bytes(3, self.emoji.as_bytes());
@@ -285,7 +286,7 @@ impl PeerDeviceRecord {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut w = Writer::default();
+        let mut w = FieldWriter::default();
         w.bytes(1, &self.account_id);
         w.bytes(2, self.device_id.as_bytes());
         w.bytes(3, &self.identity_key);
@@ -313,7 +314,7 @@ impl CallRecord {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut w = Writer::default();
+        let mut w = FieldWriter::default();
         w.bytes(1, self.id.as_bytes());
         w.bytes(2, &self.peer_user_id);
         w.bool(3, self.is_outgoing);
@@ -328,9 +329,9 @@ impl CallRecord {
 
 /// A wire `MessageContent` holding only `text` — what a stored text body travels as.
 pub fn text_content(s: &str) -> Vec<u8> {
-    let mut text_message = Writer::default();
+    let mut text_message = FieldWriter::default();
     text_message.bytes(1, s.as_bytes());
-    let mut content = Writer::default();
+    let mut content = FieldWriter::default();
     content.always_bytes(1, &text_message.out);
     content.out
 }
@@ -467,42 +468,6 @@ pub fn raw(dashed: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-// MARK: - Writing
-
-#[derive(Default)]
-pub(crate) struct Writer {
-    pub(crate) out: Vec<u8>,
-}
-
-impl Writer {
-    fn key(&mut self, number: u32, wire_type: u8) {
-        wire::write_varint(u64::from(number) << 3 | u64::from(wire_type), &mut self.out);
-    }
-
-    pub(crate) fn always_bytes(&mut self, number: u32, b: &[u8]) {
-        self.key(number, 2);
-        wire::write_varint(b.len() as u64, &mut self.out);
-        self.out.extend_from_slice(b);
-    }
-
-    pub(crate) fn bytes(&mut self, number: u32, b: &[u8]) {
-        if !b.is_empty() {
-            self.always_bytes(number, b);
-        }
-    }
-
-    fn int(&mut self, number: u32, v: i64) {
-        if v != 0 {
-            self.key(number, 0);
-            wire::write_varint(v as u64, &mut self.out);
-        }
-    }
-
-    fn bool(&mut self, number: u32, v: bool) {
-        self.int(number, i64::from(v));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,14 +492,14 @@ mod tests {
     }
 
     fn media(id: &str, mime: &str, media_type: i64) -> Vec<u8> {
-        let mut w = Writer::default();
+        let mut w = FieldWriter::default();
         w.int(1, media_type);
         w.bytes(6, mime.as_bytes());
         w.bytes(13, id.as_bytes());
         w.out
     }
 
-    fn refs(content: Writer) -> Vec<(String, String)> {
+    fn refs(content: FieldWriter) -> Vec<(String, String)> {
         media_refs(&MessageBody::Content(content.out))
             .into_iter()
             .map(|r| (r.id, r.mime))
@@ -547,7 +512,7 @@ mod tests {
     #[test]
     fn a_contents_media_are_named_with_their_type() {
         let pair = |id: &str, mime: &str| (id.to_owned(), mime.to_owned());
-        let mut single = Writer::default();
+        let mut single = FieldWriter::default();
         single.always_bytes(2, &media("one", "image/png", 2));
         assert_eq!(refs(single), [pair("one", "image/png")]);
 
@@ -558,22 +523,22 @@ mod tests {
             (3, "audio/m4a"),
             (9, "application/octet-stream"),
         ] {
-            let mut typed = Writer::default();
+            let mut typed = FieldWriter::default();
             typed.always_bytes(2, &media("m", "", media_type));
             assert_eq!(refs(typed), [pair("m", mime)], "media type {media_type}");
         }
 
-        let mut album = Writer::default();
+        let mut album = FieldWriter::default();
         album.always_bytes(1, &media("a", "image/png", 0));
         album.always_bytes(1, &media("b", "video/mp4", 0));
-        let mut in_content = Writer::default();
+        let mut in_content = FieldWriter::default();
         in_content.always_bytes(10, &album.out);
         assert_eq!(
             refs(in_content),
             [pair("a", "image/png"), pair("b", "video/mp4")]
         );
 
-        let mut replaced = Writer::default();
+        let mut replaced = FieldWriter::default();
         replaced.always_bytes(2, &media("one", "image/png", 0));
         replaced.always_bytes(1, b"text");
         assert!(refs(replaced).is_empty(), "the last case of the oneof wins");

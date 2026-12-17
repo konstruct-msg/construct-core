@@ -674,9 +674,9 @@ mod tests {
         let refs = records::media_refs(r.body.as_ref().unwrap());
         assert!(!refs.is_empty(), "the album vector names its media");
 
-        let mut voice = records::Writer::default();
+        let mut voice = crate::protobuf_wire::FieldWriter::default();
         voice.bytes(6, b"audio/ogg|media-7");
-        let mut content = records::Writer::default();
+        let mut content = crate::protobuf_wire::FieldWriter::default();
         content.always_bytes(6, &voice.out);
         assert_eq!(
             records::media_refs(&MessageBody::Content(content.out)),

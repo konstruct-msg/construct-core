@@ -126,19 +126,19 @@ impl MediaGate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::records::Writer;
+    use crate::protobuf_wire::FieldWriter;
 
     const ID: &str = "0b5c2f1e-8d3a-4c6b-9e7f-1a2b3c4d5e6f";
     const OTHER: &str = "9f8e7d6c-5b4a-4321-8fed-cba987654321";
 
     /// A Message record whose `MessageContent` carries one `MediaMessage` with `id`.
     fn message_with_media(id: &str) -> Vec<u8> {
-        let mut media = Writer::default();
+        let mut media = FieldWriter::default();
         media.bytes(13, id.as_bytes());
         media.bytes(6, b"image/jpeg");
-        let mut content = Writer::default();
+        let mut content = FieldWriter::default();
         content.always_bytes(2, &media.out);
-        let mut record = Writer::default();
+        let mut record = FieldWriter::default();
         record.bytes(1, b"6f1c0a4e-2b3d-4e5f-8a9b-0c1d2e3f4a5b");
         record.always_bytes(6, &content.out);
         record.out
@@ -318,17 +318,17 @@ mod tests {
     #[test]
     fn a_reference_from_an_album_or_a_voice_note_counts() {
         // The same extraction the encoder lists media with (`records::media_refs`).
-        let mut album_item = Writer::default();
+        let mut album_item = FieldWriter::default();
         album_item.bytes(13, ID.as_bytes());
-        let mut album = Writer::default();
+        let mut album = FieldWriter::default();
         album.always_bytes(1, &album_item.out);
-        let mut rec = Writer::default();
+        let mut rec = FieldWriter::default();
         rec.always_bytes(15, &album.out);
-        let mut voice = Writer::default();
+        let mut voice = FieldWriter::default();
         voice.bytes(6, format!("audio/m4a|{OTHER}").as_bytes());
-        let mut content = Writer::default();
+        let mut content = FieldWriter::default();
         content.always_bytes(6, &voice.out);
-        let mut rec2 = Writer::default();
+        let mut rec2 = FieldWriter::default();
         rec2.always_bytes(6, &content.out);
 
         let mut gate = MediaGate::default();

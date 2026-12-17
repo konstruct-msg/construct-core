@@ -10,7 +10,7 @@
 /// The `Orchestrator` holds the full orchestration state:
 /// - `SessionLifecycleManager` (sessions current and previous, ACK, PQ)
 /// - `MessageRouter` (routing decisions)
-/// - Coordinator state: init locks, cooldowns
+/// - Coordinator state: which opens are in flight
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -24,10 +24,8 @@ use crate::orchestration::clock::{Clock, system_clock};
 use crate::orchestration::decryption_error::DecryptionError;
 use crate::orchestration::decryption_error::DecryptionErrorHint;
 use crate::orchestration::message_router::{IncomingMessage, MessageRouter, RoutingDecision};
+use crate::orchestration::opens_in_flight::OpensInFlight;
 use crate::orchestration::session_lifecycle::SessionLifecycleManager;
-#[cfg(test)]
-use crate::orchestration::session_machine::Effect as SessionEffect;
-use crate::orchestration::session_machine::{Event as SessionEvent, SessionMachine};
 use crate::wire_payload::WireMessage;
 
 mod session_opening;
@@ -75,13 +73,7 @@ pub enum PeekVerdict {
 pub struct Orchestrator {
     lifecycle: SessionLifecycleManager,
     router: MessageRouter,
-    /// What phase each ratchet is in, and the only thing that decides whether a session may be
-    /// opened or torn down right now.
-    ///
-    /// Replaces three maps — `init_locks`, `cooldowns` and `pending_end_sessions` — which were
-    /// three views of one lifecycle, each with its own window and no owner of the sequence. See
-    /// `session_machine` and `decisions/session-is-one-state-machine.md`.
-    sessions: SessionMachine,
+    opens: OpensInFlight,
     /// A responder init burned a Kyber one-time prekey since `take_kyber_prekeys_to_persist`.
     kyber_prekeys_dirty: bool,
     /// Devices the PQXDH v2 upgrade sweep has already asked to reopen since launch.
@@ -105,7 +97,7 @@ pub struct Orchestrator {
     /// The server keys a sender certificate is checked against before it opens a session
     /// (`set_trusted_server_keys`). In memory: the platform sets them at every launch.
     server_trust: crate::crypto::sealed_sender::ServerTrust,
-    /// Read for a certificate's age; the same clock as the router's and the machine's.
+    /// Read for a certificate's age; the same clock as the router's.
     clock: Arc<dyn Clock>,
 }
 
@@ -149,7 +141,7 @@ impl From<String> for OpenRefusal {
     }
 }
 
-/// A sealed delivery opened by `Orchestrator::open_sealed`: the route `sealed_route` chose and its
+/// A sealed delivery opened by `Orchestrator::open_sealed`: the route it names and its
 /// answer. This is what the platform's sender resolution used to compute across three separate
 /// calls and a hand-parsed `SealedInner`; the route is decided here, so no client reads
 /// `SealedInner` fields or branches on them again (construct-docs TODO 140).
@@ -218,7 +210,7 @@ impl Orchestrator {
         Self {
             lifecycle: SessionLifecycleManager::new_with_clock(client, my_user_id, clock.clone()),
             router: MessageRouter::with_clock(clock.clone()),
-            sessions: SessionMachine::new(clock.clone()),
+            opens: OpensInFlight::new(clock.clone()),
             kyber_prekeys_dirty: false,
             pq_upgrade_asked: HashSet::new(),
             resent_after_error: HashSet::new(),
@@ -303,7 +295,7 @@ impl Orchestrator {
     pub fn forget_contact_state(&mut self, contact_id: &str) {
         self.router.forget_contact(contact_id);
         self.lifecycle.forget_contact_state(contact_id);
-        self.sessions.handle(contact_id, SessionEvent::Forget);
+        self.opens.end(contact_id);
     }
 
     pub fn ack_is_processed(&self, message_id: &str) -> crate::orchestration::AckCheckResult {
@@ -316,22 +308,15 @@ impl Orchestrator {
 
     /// Export the full orchestrator coordination state as a CFE binary blob.
     ///
-    /// Captures init locks, the identity pins and the envelope book.  Persist under `SecureStoreSlot::OrchestratorState`.
+    /// Captures the identity pins, the prekey epochs and the envelope book. Persist under
+    /// `SecureStoreSlot::OrchestratorState`.
     pub fn export_orchestrator_state_cfe(&self) -> Result<Vec<u8>, String> {
-        // Serialise only the device ids — timestamps are ephemeral, and the machine re-dates
-        // what it restores (`SessionMachine::restore_opening`).
-        let lock_ids: std::collections::HashSet<String> =
-            self.sessions.opening_device_ids().into_iter().collect();
-        self.lifecycle.export_orchestrator_state_cfe(&lock_ids)
+        self.lifecycle.export_orchestrator_state_cfe()
     }
 
     /// Restore the full orchestrator coordination state from a CFE binary blob.
-    ///
-    /// All in-memory queues and the init_locks set are replaced.
     pub fn import_orchestrator_state_cfe(&mut self, data: &[u8]) -> Result<(), String> {
-        let restored_ids = self.lifecycle.import_orchestrator_state_cfe(data)?;
-        self.sessions.restore_opening(restored_ids);
-        Ok(())
+        self.lifecycle.import_orchestrator_state_cfe(data)
     }
 
     // ── Session-crypto delegates ──────────────────────────────────────────────
@@ -489,7 +474,7 @@ impl Orchestrator {
         }
 
         // The opening the queue asked for ends either way; what differs is the queue.
-        self.sessions.handle(device, SessionEvent::OpenFailed);
+        self.opens.end(device);
         if awaiting_server_key {
             return ReceivingOpen {
                 opened_device: None,
@@ -569,7 +554,7 @@ impl Orchestrator {
             device,
         ));
 
-        self.sessions.handle(device, SessionEvent::OpenFinished);
+        self.opens.end(device);
         actions.extend(self.after_session_opened(device));
 
         ReceivingOpen {
@@ -655,7 +640,7 @@ impl Orchestrator {
 
     /// Open a sealed delivery (`SealedInner`) and return who wrote it and what it carries.
     ///
-    /// The route is read here (`sealed_route`), not by the platform: a session envelope, a first
+    /// The route is read here (`SealedInner::read`), not by the platform: a session envelope, a first
     /// flight, or a sender certificate sealed to this device. Changes nothing — the platform then
     /// opens the session (`open_receiving` / `MessageReceived`) or hands the body over as before.
     ///
@@ -663,10 +648,12 @@ impl Orchestrator {
     /// platform that keeps a KT-verified key per contact composes its own label on top of it.
     pub fn open_sealed(&self, sealed_inner: &[u8]) -> Result<SealedOpen, String> {
         use crate::crypto::sealed_sender::decode_sender_certificate;
-        use crate::crypto::sealed_sender::sealed_inner::{self, SealedRoute, sealed_route};
+        use crate::crypto::sealed_sender::sealed_inner::{SealedInner, SealedRoute};
 
-        match sealed_route(sealed_inner) {
-            Some(SealedRoute::SessionEnvelope(envelope)) => {
+        let inner = SealedInner::read(sealed_inner)
+            .ok_or_else(|| "SEALED_OPEN: no writer named".to_string())?;
+        match inner.route {
+            SealedRoute::SessionEnvelope(envelope) => {
                 let opened = self
                     .open_envelope(envelope)
                     .ok_or_else(|| "SEALED_OPEN: no session envelope pair matched".to_string())?;
@@ -678,7 +665,7 @@ impl Orchestrator {
                     retired: opened.retired,
                 })
             }
-            Some(SealedRoute::FirstFlight(sealed)) => {
+            SealedRoute::FirstFlight(sealed) => {
                 let opened = self.open_first_flight(sealed)?;
                 let certificate = decode_sender_certificate(&opened.certificate)?;
                 let trust = certificate.verdict(&self.server_trust, self.clock.now_secs() as i64);
@@ -688,10 +675,10 @@ impl Orchestrator {
                     certificate,
                     trust,
                     first_flight_payload: opened.wire_payload,
-                    content_type: sealed_inner::content_type(sealed_inner),
+                    content_type: inner.content_type,
                 })
             }
-            Some(SealedRoute::SenderCertificate(ciphertext)) => {
+            SealedRoute::SenderCertificate(ciphertext) => {
                 let cert_bytes = self.open_sealed_to_device(ciphertext)?;
                 let certificate = decode_sender_certificate(&cert_bytes)?;
                 let trust = certificate.verdict(&self.server_trust, self.clock.now_secs() as i64);
@@ -700,11 +687,10 @@ impl Orchestrator {
                     writer_device: certificate.device_id.clone(),
                     certificate,
                     trust,
-                    content_type: sealed_inner::content_type(sealed_inner),
-                    encrypted_payload: sealed_inner::encrypted_payload(sealed_inner),
+                    content_type: inner.content_type,
+                    encrypted_payload: inner.encrypted_payload.to_vec(),
                 })
             }
-            None => Err("SEALED_OPEN: no writer named".to_string()),
         }
     }
 
@@ -735,7 +721,7 @@ impl Orchestrator {
     /// one question (construct-docs `decisions/notification-extension-reads-only.md`).
     ///
     /// `sealed_inner` is the delivery's `SealedInner` as the server returned it; the route is read
-    /// here (`sealed_route`), not by the platform. For a session envelope this runs what
+    /// here (`SealedInner::read`), not by the platform. For a session envelope this runs what
     /// `MessageReceived` runs after its ACK check: the router and the classification of
     /// `decrypted_actions`. It returns only the verdict, and no action leaves, so nothing is
     /// saved, sent or marked outside this instance. Meant for a throwaway instance built from a
@@ -755,12 +741,12 @@ impl Orchestrator {
         sealed_inner: &[u8],
         load_session: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     ) -> PeekVerdict {
-        use crate::crypto::sealed_sender::sealed_inner::{SealedRoute, sealed_route};
+        use crate::crypto::sealed_sender::sealed_inner::{SealedInner, SealedRoute};
 
         // No ACK cache check: the exported state carries none (`processed_ids` is written
         // empty), and the app's processed ids live in its own store. What the app read is known
         // here only by its key being spent.
-        match sealed_route(sealed_inner) {
+        match SealedInner::read(sealed_inner).map(|inner| inner.route) {
             Some(SealedRoute::SessionEnvelope(envelope)) => {
                 self.peek_envelope(message_id, envelope, load_session)
             }

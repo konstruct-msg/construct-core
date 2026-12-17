@@ -107,3 +107,81 @@ pub(crate) fn write_varint(mut value: u64, out: &mut Vec<u8>) {
     }
     out.push(value as u8);
 }
+
+/// Writes a proto3 message field by field: an empty or zero field is left out, as proto3 does.
+#[derive(Default)]
+pub(crate) struct FieldWriter {
+    pub(crate) out: Vec<u8>,
+}
+
+impl FieldWriter {
+    fn key(&mut self, number: u32, wire_type: u8) {
+        write_varint(u64::from(number) << 3 | u64::from(wire_type), &mut self.out);
+    }
+
+    /// The key and the length of a bytes field whose content the caller writes itself.
+    pub(crate) fn bytes_head(&mut self, number: u32, len: u64) {
+        self.key(number, 2);
+        write_varint(len, &mut self.out);
+    }
+
+    /// A bytes field written even when empty: a set oneof case, a nested message.
+    pub(crate) fn always_bytes(&mut self, number: u32, b: &[u8]) {
+        self.bytes_head(number, b.len() as u64);
+        self.out.extend_from_slice(b);
+    }
+
+    pub(crate) fn bytes(&mut self, number: u32, b: &[u8]) {
+        if !b.is_empty() {
+            self.always_bytes(number, b);
+        }
+    }
+
+    pub(crate) fn varint(&mut self, number: u32, v: u64) {
+        if v != 0 {
+            self.key(number, 0);
+            write_varint(v, &mut self.out);
+        }
+    }
+
+    pub(crate) fn int(&mut self, number: u32, v: i64) {
+        self.varint(number, v as u64);
+    }
+
+    pub(crate) fn bool(&mut self, number: u32, v: bool) {
+        self.varint(number, u64::from(v));
+    }
+}
+
+/// One field, for tests that build a message by hand.
+#[cfg(test)]
+pub(crate) fn bytes_field(number: u32, b: &[u8]) -> Vec<u8> {
+    let mut w = FieldWriter::default();
+    w.always_bytes(number, b);
+    w.out
+}
+
+#[cfg(test)]
+pub(crate) fn varint_field(number: u32, v: u64) -> Vec<u8> {
+    let mut w = FieldWriter::default();
+    w.varint(number, v);
+    w.out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A negative int64 is its two's complement in ten bytes, as protobuf writes it.
+    ///
+    /// Mutation: `v.unsigned_abs()` in `int`.
+    #[test]
+    fn a_negative_int_is_twos_complement() {
+        let mut w = FieldWriter::default();
+        w.int(1, -1);
+        let mut expected = vec![0x08];
+        expected.extend_from_slice(&[0xff; 9]);
+        expected.push(0x01);
+        assert_eq!(w.out, expected);
+    }
+}
