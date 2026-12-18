@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::super::orchestrator::DISK_IS_FULL;
 use super::*;
 use crate::crypto::sealed_sender::test_support::TestServer;
-use crate::local_store_bindings::LocalStore;
+use crate::local_store_bindings::{LocalPartOutcome, LocalStore};
 
 /// A peer with a session, and our app: its store, and the keys and blobs it starts from.
 struct App {
@@ -413,4 +413,123 @@ fn the_first_message_is_written_before_its_prekeys_go() {
     let actions = core.handle_event(CfeIncomingEvent::AppLaunched).unwrap();
     assert_eq!(texts(&actions), [hi("m1"), hi("m2")].concat(), "each once");
     assert!(gives_out_the_session(&actions));
+}
+
+/// A message in two parts, and the app dies after the last one completed it and before the row. The
+/// first part was handled long ago, so the last alone must bring the whole message back; once the
+/// message is handled, no part of it stays.
+///
+/// Mutations: drop the parts as they are joined; keep them once the message is handled.
+#[test]
+fn a_split_message_survives_until_it_is_handled() {
+    let mut app = App::with_session();
+    let body = vec![b'a'; 6_000];
+    let frames = crate::knst::encode_chunks(&body, 1, &[9; 16]).expect("frames of the fixture");
+    let last = frames.len() - 1;
+    assert!(last > 0, "the fixture is split");
+    let accept = |app: &App, actions: &[CfeAction]| {
+        let part = actions
+            .iter()
+            .find_map(|a| match a {
+                CfeAction::MessageDecrypted { part, .. } => Some(part.clone()),
+                _ => None,
+            })
+            .expect("a part");
+        app.store
+            .accept_message_part("account".to_string(), part, 1)
+            .unwrap()
+    };
+    for (i, frame) in frames.into_iter().enumerate() {
+        let event = CfeIncomingEvent::MessageReceived {
+            message_id: format!("envelope-{i}"),
+            from: app.peer_id.clone(),
+            data: app.peer.encrypt_to_wire(app.me.clone(), frame).unwrap(),
+            sender_certificate: None,
+            envelope_session: None,
+            envelope: facts("account"),
+        };
+        let actions = app.deliver(&event).unwrap();
+        app.save(&actions);
+        let outcome = accept(&app, &actions);
+        if i < last {
+            assert_eq!(outcome, LocalPartOutcome::Waiting);
+            app.core.opened_handled(format!("envelope-{i}")).unwrap();
+        } else {
+            assert!(outcome == LocalPartOutcome::Complete { body: body.clone() });
+        }
+    }
+
+    app.restart();
+    let outcome = accept(&app, &app.launch());
+    assert!(
+        outcome == LocalPartOutcome::Complete { body },
+        "whole again"
+    );
+    app.core.opened_handled(format!("envelope-{last}")).unwrap();
+    assert_eq!(
+        app.store.give_up_message_parts(i64::MAX).unwrap().len(),
+        0,
+        "nothing of a handled message waits"
+    );
+}
+
+/// An answer that waited for the disk comes after the session moved on: the app sent in between
+/// and saved what it sent. The late answer must not put the older session over it — after a restart
+/// the next message would go under a number already used, and the peer would drop it.
+///
+/// Mutation: hand the save out as it was made.
+#[test]
+fn a_late_answer_does_not_bring_back_an_older_session() {
+    let mut app = App::with_session();
+    let message = app.text("m", "hi");
+    DISK_IS_FULL.set(true);
+    assert!(unavailable(app.deliver(&message)));
+    DISK_IS_FULL.set(false);
+    let send = |app: &App| {
+        app.core
+            .encrypt_to_wire(app.peer_id.clone(), b"out".to_vec())
+            .unwrap()
+    };
+    let read = |app: &App, wire| app.peer.decrypt_wire_payload(app.me.clone(), wire).is_ok();
+    assert!(read(&app, send(&app)));
+    app.session = app.core.export_session(app.peer_id.clone()).unwrap();
+
+    let late = app.launch();
+    assert_eq!(texts(&late), hi("m"));
+    assert!(gives_out_the_session(&late));
+    app.save(&late);
+    app.restart();
+    assert!(read(&app, send(&app)), "a number not used before");
+}
+
+/// A send reads its own answer and nothing else: what waited comes with the next event that is not
+/// a send.
+///
+/// Mutation: hand it out with the send.
+#[test]
+fn a_send_is_not_answered_with_an_earlier_message() {
+    let app = App::with_session();
+    let message = app.text("m", "hi");
+    DISK_IS_FULL.set(true);
+    assert!(unavailable(app.deliver(&message)));
+    DISK_IS_FULL.set(false);
+    let sent = app
+        .core
+        .handle_event(CfeIncomingEvent::OutgoingMessage {
+            contact_id: app.peer_id.clone(),
+            message_id: "out".to_string(),
+            plaintext: crate::knst::frame_whole(b"out", 1, &[8; 16]).unwrap(),
+            content_type: 1,
+        })
+        .unwrap();
+    assert!(
+        sent.iter()
+            .any(|a| matches!(a, CfeAction::SendEncryptedMessage { .. }))
+    );
+    assert_eq!(texts(&sent), []);
+    let next = app
+        .core
+        .handle_event(CfeIncomingEvent::NetworkReconnected)
+        .unwrap();
+    assert_eq!(texts(&next), hi("m"));
 }

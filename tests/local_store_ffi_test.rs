@@ -455,16 +455,19 @@ fn the_service_tables_cross() {
         }
     );
     assert_eq!(accept(part(2, b"")), LocalPartOutcome::Refused);
-    accept(part(1, b"cd"));
+    accept(MessagePart {
+        e2e_message_id: "n".into(),
+        ..part(1, b"cd")
+    });
     let lost = store.give_up_message_parts(i64::MAX).unwrap();
     assert_eq!(
         (
-            lost[0].sender_id.as_str(),
-            lost[0].message_id.as_str(),
-            lost[0].held,
-            lost[0].total
+            lost[1].sender_id.as_str(),
+            lost[1].message_id.as_str(),
+            lost[1].held,
+            lost[1].total
         ),
-        ("s", "m", 1, 2)
+        ("s", "n", 1, 2)
     );
 
     assert!(

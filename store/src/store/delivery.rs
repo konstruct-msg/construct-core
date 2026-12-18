@@ -104,8 +104,10 @@ impl Store {
     // MARK: - Parts of a message
 
     /// Take one decrypted part of a message from `sender_id`, as `receiving::message_parts`
-    /// decides. What it answers is committed: a part that waits is on disk, so its envelope may be
-    /// marked processed, and a message given out complete is no longer held.
+    /// decides. What it answers is committed: a part that waits is on disk, so its envelope is
+    /// handled. A message given out complete keeps its parts until it is handled too
+    /// (`Store::opened_handled`): taken any earlier, a crash before its row would lose them all
+    /// (todo 428). Any of its parts again gives it out again.
     pub fn accept_message_part(
         &self,
         sender_id: &str,
@@ -150,9 +152,13 @@ impl Store {
             ],
         )?;
         let outcome = if step == Step::Join {
-            let body = joined(&tx, key, arriving.of)?;
-            delete_parts(&tx, key)?;
-            body.map_or(PartOutcome::Refused, PartOutcome::Complete)
+            match joined(&tx, key, arriving.of)? {
+                Some(body) => PartOutcome::Complete(body),
+                None => {
+                    delete_parts(&tx, key)?;
+                    PartOutcome::Refused
+                }
+            }
         } else {
             PartOutcome::Waiting
         };

@@ -1484,9 +1484,9 @@ fn complete(body: &str) -> PartOutcome {
 }
 
 /// Parts are joined by index whatever order they came in, kept apart by sender and by message, and
-/// the copy held is the one that stays. A message given out is no longer held.
+/// the copy held is the one that stays. A message given out is held until it is handled.
 /// Mutations: `ORDER BY received_at` in the join; drop `sender_id` from `held_parts`;
-/// `INSERT OR REPLACE`; keep the parts after the join.
+/// `INSERT OR REPLACE`; delete the parts at the join; delete an unfinished set when one is handled.
 #[test]
 fn a_message_in_parts_is_put_together_once() {
     let store = Store::open_in_memory(&KEY).unwrap();
@@ -1514,8 +1514,21 @@ fn a_message_in_parts_is_put_together_once() {
     );
     assert_eq!(
         accept("a", part("m", 1), 60).unwrap(),
+        complete("one two three"),
+        "given out again until it is handled"
+    );
+
+    store.opened_handled("envelope", Some("m")).unwrap();
+    assert_eq!(
+        accept("a", part("m", 1), 70).unwrap(),
         PartOutcome::Waiting,
         "nothing of the first is left"
+    );
+    assert_eq!(accept("b", part("m", 0), 80).unwrap(), PartOutcome::Waiting);
+    assert_eq!(
+        accept("b", part("m", 2), 90).unwrap(),
+        complete("one two three"),
+        "an unfinished one of the same id stayed"
     );
 }
 
@@ -1563,6 +1576,7 @@ fn a_whole_message_passes_and_a_damaged_one_leaves_nothing() {
     assert_eq!(accept(sized(9, 1)), PartOutcome::Refused, "8 bytes for 9");
     assert_eq!(accept(sized(6, 0)), PartOutcome::Waiting);
     assert_eq!(accept(sized(6, 1)), complete("one tw"), "padding is cut");
+    store.opened_handled("envelope", Some("d")).unwrap();
     assert_eq!(store.give_up_message_parts(i64::MAX).unwrap(), vec![]);
 }
 
