@@ -4,6 +4,7 @@ use super::super::sealed::SenderCertificate;
 
 use super::OrchestratorCore;
 
+pub use crate::knst::ControlType;
 pub use crate::orchestration::MessagePart;
 
 // These are the UDL-exposed counterparts of the Rust-internal
@@ -239,7 +240,7 @@ pub enum CfeAction {
     ControlFrameDecrypted {
         contact_id: String,
         message_id: String,
-        content_type: u8,
+        control: ControlType,
         body: Vec<u8>,
     },
     UnsupportedMessage {
@@ -377,12 +378,12 @@ impl CfeAction {
             ControlFrameDecrypted {
                 contact_id,
                 message_id,
-                content_type,
+                control,
                 body,
             } => Self::ControlFrameDecrypted {
                 contact_id,
                 message_id,
-                content_type,
+                control,
                 body,
             },
             UnsupportedMessage {

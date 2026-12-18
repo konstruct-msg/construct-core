@@ -51,7 +51,9 @@ fn peek_verdict(plaintext: &mut Vec<u8>) -> PeekVerdict {
     use crate::knst::Reading;
     use zeroize::Zeroize;
     let verdict = match crate::knst::Frame::parse(plaintext).map(|frame| frame.reading()) {
-        Ok(Reading::CallSignal | Reading::Control) => PeekVerdict::Control,
+        Ok(Reading::CallSignal | Reading::Control(_) | Reading::ControlInParts) => {
+            PeekVerdict::Control
+        }
         // A message this version cannot show is announced all the same: the app shows its placeholder.
         Ok(Reading::Message | Reading::Unsupported) => PeekVerdict::Visible,
         Err(_) => PeekVerdict::Unreadable,

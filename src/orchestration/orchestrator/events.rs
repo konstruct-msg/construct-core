@@ -940,12 +940,21 @@ pub(super) fn decrypted_actions(
                 message_id,
                 proto_bytes: frame.body.to_vec(),
             }],
-            Reading::Control => vec![Action::ControlFrameDecrypted {
+            Reading::Control(control) => vec![Action::ControlFrameDecrypted {
                 contact_id,
                 message_id,
-                content_type: frame.content_type,
+                control,
                 body: frame.body.to_vec(),
             }],
+            // Its other parts are never put together, and a part of it is not a message.
+            Reading::ControlInParts => malformed(
+                &message_id,
+                &contact_id,
+                format!(
+                    "a silent frame of type {} in {} parts",
+                    frame.content_type, frame.total_chunks
+                ),
+            ),
             // Its body is not handed over: nothing here can read it, and shown as text it was noise.
             Reading::Unsupported => vec![Action::UnsupportedMessage {
                 contact_id,

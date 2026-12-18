@@ -32,6 +32,8 @@ pub enum SecureStoreSlot {
 /// index is inside its count, and `total` distinct parts in order are exactly `length` bytes.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MessagePart {
+    /// A chat message (1) or an own device's copy (23), never a silent type: a part of a silent
+    /// frame is dropped by the core (`knst::Reading::ControlInParts`).
     pub content_type: u8,
     /// The id the sender gave the message, the same in each of its parts; a dashed lowercase UUID.
     pub e2e_message_id: String,
@@ -77,15 +79,16 @@ pub enum Action {
         proto_bytes: Vec<u8>,
     },
 
-    /// A silent control frame other than a call signal — delivery receipt (14), heartbeat (13),
-    /// contact card (27), profile (29), and the retired ping/ready (25/26) — named by byte 5 of
-    /// its KNST frame. `body` is the frame's body, without the header. Never a chat message:
-    /// nothing to notify and nothing for the transcript; the platform handles the body by
-    /// `content_type` and records the message processed.
+    /// A silent control frame other than a call signal, sent whole — delivery receipt, heartbeat,
+    /// contact card, profile, read sync, the retired ping/ready, or one from the silent range this
+    /// build does not know — named by `control`. `body` is the frame's body, without the header.
+    /// Never a chat message: nothing to notify and nothing for the transcript; the platform handles
+    /// the body by `control` and records the message processed. Before 0.107 it carried byte 5 as
+    /// a number, and each client kept its own list of which numbers these were.
     ControlFrameDecrypted {
         contact_id: String,
         message_id: String,
-        content_type: u8,
+        control: crate::knst::ControlType,
         body: Vec<u8>,
     },
 

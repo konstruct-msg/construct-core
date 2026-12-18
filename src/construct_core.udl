@@ -1700,11 +1700,28 @@ interface RustAckStore {
 
 // ── Typed event bus ──────────────────────────────────────────────────────────
 
+/// A silent frame other than a call signal (`ControlFrameDecrypted`), by KNST byte 5. Switch over
+/// it; a client keeps no list of numbers of its own (todo 427).
+[Enum]
+interface ControlType {
+    Heartbeat();
+    DeliveryReceipt();
+    /// Retired; still read from older builds.
+    SessionPing();
+    /// Retired; still read from older builds.
+    SessionReady();
+    ContactCard();
+    Profile();
+    ReadSync();
+    /// A number from the silent range (128 up) this build does not know: from a newer version. Drop it.
+    Unknown(u8 number);
+};
+
 /// A decrypted message body, or the share of it one frame carries. An index is inside its count,
 /// and `total` distinct parts of one message, in order, are exactly `length` bytes; parts of one
 /// message agree on every field but `index` and `body`.
 dictionary MessagePart {
-    u8 content_type;
+    u8 content_type;         // 1 a message, 23 an own device's copy; never a silent type
     string e2e_message_id;   // the sender's id of the message, a dashed lowercase UUID
     u16 index;
     u16 total;               // 1 for a message sent whole, at most 256
@@ -1823,11 +1840,11 @@ interface CfeAction {
     NotifyError(string code, string message);
     ScheduleTimer(string timer_id, u64 delay_ms);
     CallSignalDecrypted(string contact_id, string message_id, bytes proto_bytes);
-    /// A silent control frame other than a call signal (13, 14, 25, 26, 27, 29, 30, or one from 128
-    /// up this build does not know), named by byte 5 of its KNST frame; `body` is without the
-    /// header. Never a chat message: handle by `content_type`, drop a type you have no handler for,
-    /// and record the message processed.
-    ControlFrameDecrypted(string contact_id, string message_id, u8 content_type, bytes body);
+    /// A silent control frame other than a call signal, sent whole, named by `control`; `body` is
+    /// without the header. Never a chat message: handle by `control`, drop one you have no handler
+    /// for (`Unknown` always), and record the message processed. A part of a silent frame never
+    /// comes: the core drops it (`MalformedDropped`). Since 0.107 a `ControlType`, not a number.
+    ControlFrameDecrypted(string contact_id, string message_id, ControlType control, bytes body);
     /// A message of a type this build does not know (below 128; one from 128 up is silent and comes
     /// as `ControlFrameDecrypted`): from a newer version, or a peer that is wrong. Show a placeholder
     /// saying a message came that this version cannot show — one per `e2e_message_id`, which every

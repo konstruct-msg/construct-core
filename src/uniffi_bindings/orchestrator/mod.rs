@@ -12,7 +12,7 @@ mod peek;
 mod sessions;
 
 pub use delivery::*;
-pub use events::{CfeAction, CfeIncomingEvent, CfeSecureStoreSlot, MessagePart};
+pub use events::{CfeAction, CfeIncomingEvent, CfeSecureStoreSlot, ControlType, MessagePart};
 pub use peek::*;
 
 pub use sessions::ReceivingOpenResult;

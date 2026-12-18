@@ -832,7 +832,11 @@ fn a_peek_tells_a_message_from_a_receipt_and_leaves_both_to_the_app() {
     assert!(
         actions.iter().any(|a| matches!(
             a,
-            Action::ControlFrameDecrypted { message_id, content_type: 14, .. } if message_id == "r"
+            Action::ControlFrameDecrypted {
+                message_id,
+                control: crate::knst::ControlType::DeliveryReceipt,
+                ..
+            } if message_id == "r"
         )),
         "the app still reads the receipt after the peek: {actions:?}"
     );

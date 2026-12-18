@@ -30,7 +30,7 @@ pub const MAX_CHUNKS: usize = 256;
 /// The content types a KNST frame may carry in byte 5: the rows of `knst_content_types.json` with
 /// `knst_byte5: true`, pinned against that file by a test. The number is
 /// `construct-protos/core/envelope.proto`'s; a type added there is added here in the same change,
-/// and the `match` in `is_silent` will not build until it is given its class.
+/// and the `match` in `Frame::reading` will not build until it is given its reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ContentType {
@@ -64,22 +64,25 @@ impl ContentType {
     pub fn from_byte(byte: u8) -> Option<Self> {
         Self::ALL.into_iter().find(|t| *t as u8 == byte)
     }
+}
 
-    /// Never a chat message, so never a notification or a transcript row: `silent_control` in the
-    /// table.
-    pub fn is_silent(self) -> bool {
-        match self {
-            Self::E2eeSignal | Self::SenderSync => false,
-            Self::CallSignal
-            | Self::Heartbeat
-            | Self::DeliveryReceipt
-            | Self::SessionPing
-            | Self::SessionReady
-            | Self::ContactCard
-            | Self::Profile
-            | Self::ReadSync => true,
-        }
-    }
+/// A silent frame other than a call signal, as the platform gets it (`ControlFrameDecrypted`): the
+/// client switches over this instead of keeping its own list of numbers (todo 427).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ControlType {
+    Heartbeat,
+    DeliveryReceipt,
+    /// Retired; still read from older builds.
+    SessionPing,
+    /// Retired; still read from older builds.
+    SessionReady,
+    ContactCard,
+    Profile,
+    ReadSync,
+    /// A number from the silent range this build does not know: from a newer version. Dropped.
+    Unknown {
+        number: u8,
+    },
 }
 
 /// The first number of the silent range: a type from here up is never shown, so a reader that does
@@ -94,8 +97,12 @@ pub enum Reading {
     Message,
     /// A call signal, sent whole.
     CallSignal,
-    /// Another silent frame: a known one, or one from the silent range this build does not know.
-    Control,
+    /// Another silent frame, sent whole: a known one, or one from the silent range this build does
+    /// not know.
+    Control(ControlType),
+    /// A part of a silent frame. No sender splits one, so its other parts are never put together:
+    /// dropped, never handed over as a message part (todo 427).
+    ControlInParts,
     /// A type below the silent range this build does not know: a message from a newer version, or a
     /// peer that is wrong. Never read as text.
     Unsupported,
@@ -178,16 +185,33 @@ impl<'a> Frame<'a> {
         })
     }
 
-    /// What to do with this frame. A control message is never split, so a part of one is read as a
-    /// message part whatever its type says (todo 427, step 4).
+    /// What to do with this frame. The `match` names every type, so a type added to `ContentType`
+    /// does not build until it is given its reading: a chat message, or a silent frame and which.
     pub fn reading(&self) -> Reading {
-        match ContentType::from_byte(self.content_type) {
-            Some(ContentType::CallSignal) if self.total_chunks == 1 => Reading::CallSignal,
-            Some(t) if t.is_silent() && self.total_chunks == 1 => Reading::Control,
-            Some(_) => Reading::Message,
-            None if self.content_type >= FIRST_SILENT_NUMBER => Reading::Control,
-            None => Reading::Unsupported,
-        }
+        let Some(known) = ContentType::from_byte(self.content_type) else {
+            return if self.content_type < FIRST_SILENT_NUMBER {
+                Reading::Unsupported
+            } else if self.total_chunks > 1 {
+                Reading::ControlInParts
+            } else {
+                Reading::Control(ControlType::Unknown {
+                    number: self.content_type,
+                })
+            };
+        };
+        let control = match known {
+            ContentType::E2eeSignal | ContentType::SenderSync => return Reading::Message,
+            _ if self.total_chunks > 1 => return Reading::ControlInParts,
+            ContentType::CallSignal => return Reading::CallSignal,
+            ContentType::Heartbeat => ControlType::Heartbeat,
+            ContentType::DeliveryReceipt => ControlType::DeliveryReceipt,
+            ContentType::SessionPing => ControlType::SessionPing,
+            ContentType::SessionReady => ControlType::SessionReady,
+            ContentType::ContactCard => ControlType::ContactCard,
+            ContentType::Profile => ControlType::Profile,
+            ContentType::ReadSync => ControlType::ReadSync,
+        };
+        Reading::Control(control)
     }
 }
 
@@ -336,9 +360,10 @@ mod tests {
     }
 
     /// Each frame is read by its type and count: a control message is one whole frame of a silent
-    /// type; a number this build does not know is silent from 128 up and never text below it.
-    /// Mutation: drop the count from either control arm, read an unknown low number as a message,
-    /// or move the boundary by one — a row reddens.
+    /// type, named; a part of one is dropped, never a message part; a number this build does not
+    /// know is silent from 128 up and never text below it. Mutation: drop the count check, swap two
+    /// control types, read an unknown low number as a message, or move the boundary by one — a row
+    /// reddens.
     #[test]
     fn a_frame_is_read_by_its_type() {
         let id = [7u8; 16];
@@ -355,10 +380,31 @@ mod tests {
                 frame_whole(&split, 12, &id).unwrap(),
                 CallSignal,
             ),
-            ("a part naming call signal", parts(12)[0].clone(), Message),
-            ("receipt", whole(14), Control),
-            ("a part naming a receipt", parts(14)[1].clone(), Message),
-            ("read sync", whole(30), Control),
+            (
+                "a part naming call signal",
+                parts(12)[0].clone(),
+                ControlInParts,
+            ),
+            ("receipt", whole(14), Control(ControlType::DeliveryReceipt)),
+            (
+                "a part naming a receipt",
+                parts(14)[1].clone(),
+                ControlInParts,
+            ),
+            ("heartbeat", whole(13), Control(ControlType::Heartbeat)),
+            ("ping", whole(25), Control(ControlType::SessionPing)),
+            ("ready", whole(26), Control(ControlType::SessionReady)),
+            ("contact card", whole(27), Control(ControlType::ContactCard)),
+            ("profile", whole(29), Control(ControlType::Profile)),
+            ("read sync", whole(30), Control(ControlType::ReadSync)),
+            (
+                "read sync, sent whole whatever its size",
+                frame_whole(&split, 30, &id).unwrap(),
+                Control(ControlType::ReadSync),
+            ),
+            ("a part of read sync", parts(30)[0].clone(), ControlInParts),
+            ("a part of a text", parts(1)[1].clone(), Message),
+            ("a part of an own copy", parts(23)[0].clone(), Message),
             ("a newer message type", whole(31), Unsupported),
             ("a part of one", parts(31)[1].clone(), Unsupported),
             ("unspecified", whole(0), Unsupported),
@@ -369,8 +415,21 @@ mod tests {
                 whole(127),
                 Unsupported,
             ),
-            ("the first silent number", whole(128), Control),
-            ("the last", whole(255), Control),
+            (
+                "the first silent number",
+                whole(128),
+                Control(ControlType::Unknown { number: 128 }),
+            ),
+            (
+                "the last",
+                whole(255),
+                Control(ControlType::Unknown { number: 255 }),
+            ),
+            (
+                "a part of an unknown silent type",
+                parts(200)[1].clone(),
+                ControlInParts,
+            ),
         ];
         for (name, bytes, reading) in rows {
             assert_eq!(Frame::parse(&bytes).unwrap().reading(), reading, "{name}");
@@ -456,8 +515,10 @@ mod tests {
         for byte in 0..=u8::MAX {
             let framed = row(byte).filter(|r| r["knst_byte5"] == true);
             let silent = framed.map(|r| r["disposition"] == "silent_control");
+            let whole = frame_whole(b"x", byte, &[0; 16]).unwrap();
+            let read_silent = Frame::parse(&whole).unwrap().reading() != Reading::Message;
             assert_eq!(
-                ContentType::from_byte(byte).map(ContentType::is_silent),
+                ContentType::from_byte(byte).map(|_| read_silent),
                 silent,
                 "type {byte}"
             );
