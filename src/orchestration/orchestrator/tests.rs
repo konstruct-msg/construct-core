@@ -10,6 +10,12 @@ fn control_frame(content_type: u8, body: &[u8]) -> Vec<u8> {
     crate::knst::frame_whole(body, content_type, &[0x5a; 16]).unwrap()
 }
 
+/// The second of two frames a body of `content_type` is split into.
+fn part_of(content_type: u8) -> Vec<u8> {
+    let body = vec![7u8; crate::knst::CHUNK_PAYLOAD_SIZE + 1];
+    crate::knst::encode_chunks(&body, content_type, &[0x5a; 16]).unwrap()[1].clone()
+}
+
 const SIGNAL: &[u8] = b"\x0a\x06call-1";
 
 /// The extension's peek classifies, then wipes: the text has no reader there. `zeroize` on a `Vec`
@@ -48,6 +54,8 @@ fn the_peek_and_the_receive_path_agree() {
         control_frame(12, SIGNAL),
         control_frame(31, b"newer"),
         control_frame(200, b"newer"),
+        part_of(30),
+        part_of(1),
     ] {
         let announced = decrypted_actions("d".into(), "m".into(), plaintext.clone())
             .iter()
@@ -137,8 +145,19 @@ fn a_framed_message_is_handed_over_read() {
 /// sealed as MessageDecrypted with a NotifyNewMessage. Mutation: drop the branch — this reddens.
 #[test]
 fn a_sealed_control_frame_is_named_by_its_frame() {
+    use crate::knst::ControlType;
     // 200: a silent type this build does not know — handed over for the platform to drop.
-    for content_type in [13u8, 14, 25, 26, 27, 29, 30, 128, 200] {
+    for (content_type, control) in [
+        (13u8, ControlType::Heartbeat),
+        (14, ControlType::DeliveryReceipt),
+        (25, ControlType::SessionPing),
+        (26, ControlType::SessionReady),
+        (27, ControlType::ContactCard),
+        (29, ControlType::Profile),
+        (30, ControlType::ReadSync),
+        (128, ControlType::Unknown { number: 128 }),
+        (200, ControlType::Unknown { number: 200 }),
+    ] {
         let actions = decrypted_actions(
             "dev".into(),
             "m".into(),
@@ -149,7 +168,7 @@ fn a_sealed_control_frame_is_named_by_its_frame() {
             vec![Action::ControlFrameDecrypted {
                 contact_id: "dev".into(),
                 message_id: "m".into(),
-                content_type,
+                control,
                 body: b"body".to_vec(),
             }],
             "type {content_type}"
@@ -184,13 +203,21 @@ fn a_message_this_version_cannot_show_is_not_text() {
     }
 }
 
-/// A part of a split message is not a control frame, whatever its type says: it is handed over
-/// as a part, with its place in the whole.
+/// A part of a silent frame — a call signal, read markers, a type from the silent range — is
+/// dropped and recorded, never handed over as a message part: its other parts are never put
+/// together, and a client that took it for a message would show it. Before 0.107 it came as a
+/// part and each client kept a list of numbers to drop it by. A part of a message is still a part.
+/// Mutation: read a silent part as a message, or drop a message part — a case reddens.
 #[test]
-fn a_part_naming_call_signal_is_not_taken_for_one() {
-    let body = vec![7u8; crate::knst::CHUNK_PAYLOAD_SIZE + 1];
-    let frames = crate::knst::encode_chunks(&body, 12, &[0x5a; 16]).unwrap();
-    let actions = decrypted_actions("dev".into(), "m".into(), frames[1].clone());
+fn a_part_of_a_silent_frame_is_dropped_not_handed_over() {
+    for content_type in [12u8, 14, 30, 200] {
+        let actions = decrypted_actions("dev".into(), "m".into(), part_of(content_type));
+        assert!(
+            matches!(&actions[..], [Action::MalformedDropped { message_id }, Action::NotifyError { .. }] if message_id == "m"),
+            "type {content_type}: {actions:?}"
+        );
+    }
+    let actions = decrypted_actions("dev".into(), "m".into(), part_of(1));
     let Some(Action::MessageDecrypted { part, .. }) = actions.last() else {
         panic!("{actions:?}");
     };
