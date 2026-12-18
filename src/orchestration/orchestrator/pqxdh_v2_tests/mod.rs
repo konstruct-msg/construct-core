@@ -278,6 +278,7 @@ fn deliver_envelope(
 }
 
 mod delivery;
+mod loss_window;
 mod opening;
 mod platform_api;
 mod renewal_and_errors;
