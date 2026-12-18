@@ -35,17 +35,17 @@ jobs:
         working-directory: construct-core
         run: rustup show
 
+      # Swatinem/rust-cache, as construct-server's CI (2026-12-07). actions/cache keyed on
+      # Cargo.lock missed on every version bump — nearly every PR — and saved the whole target/
+      # again: 3.5 GB, 88 s to restore and 84 s to save in a 7-minute job (run 50349886483).
+      # rust-cache keeps dependencies only (not this crate's own artifacts, not incremental
+      # state), and only `main` writes it: a PR reads the cache its base left.
       - name: Cache Cargo
-        uses: actions/cache@v4
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            construct-core/target/
-          key: linux-cargo-${{ hashFiles('construct-core/Cargo.lock') }}
-          restore-keys: linux-cargo-
+          workspaces: construct-core -> target
+          shared-key: linux-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # construct-veil is a git dependency pinned by `rev`; its checkout comes from
       # Cargo.lock like any other crate. `--locked` fails when the lock does not match the
@@ -151,17 +151,17 @@ jobs:
         working-directory: construct-client
         run: rustup show
 
+      # Swatinem/rust-cache, as construct-server's CI (2026-12-07). actions/cache keyed on
+      # Cargo.lock missed on every version bump — nearly every PR — and saved the whole target/
+      # again: 3.5 GB, 88 s to restore and 84 s to save in a 7-minute job (run 50349886483).
+      # rust-cache keeps dependencies only (not this crate's own artifacts, not incremental
+      # state), and only `main` writes it: a PR reads the cache its base left.
       - name: Cache Cargo
-        uses: actions/cache@v4
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            construct-client/target/
-          key: linux-cargo-client-${{ hashFiles('construct-client/Cargo.lock', 'construct-core/Cargo.lock') }}
-          restore-keys: linux-cargo-client-
+          workspaces: construct-client -> target
+          shared-key: linux-client
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Without `--locked`: the client's lock names this core's version, which moves with it.
       # construct-webrtc is left out: a spike with a libwebrtc prebuilt, it does not touch the core.
@@ -192,17 +192,17 @@ jobs:
         working-directory: construct-core
         run: rustup show
 
+      # Swatinem/rust-cache, as construct-server's CI (2026-12-07). actions/cache keyed on
+      # Cargo.lock missed on every version bump — nearly every PR — and saved the whole target/
+      # again: 3.5 GB, 88 s to restore and 84 s to save in a 7-minute job (run 50349886483).
+      # rust-cache keeps dependencies only (not this crate's own artifacts, not incremental
+      # state), and only `main` writes it: a PR reads the cache its base left.
       - name: Cache Cargo
-        uses: actions/cache@v4
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            construct-core/target/
-          key: macos-cargo-ios-${{ hashFiles('construct-core/Cargo.lock') }}
-          restore-keys: macos-cargo-ios-
+          workspaces: construct-core -> target
+          shared-key: macos-ios
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Ensure uniffi-bindgen v${{ env.UNIFFI_VERSION }}
         working-directory: construct-core
@@ -343,17 +343,17 @@ jobs:
         working-directory: construct-core
         run: rustup show
 
+      # Swatinem/rust-cache, as construct-server's CI (2026-12-07). actions/cache keyed on
+      # Cargo.lock missed on every version bump — nearly every PR — and saved the whole target/
+      # again: 3.5 GB, 88 s to restore and 84 s to save in a 7-minute job (run 50349886483).
+      # rust-cache keeps dependencies only (not this crate's own artifacts, not incremental
+      # state), and only `main` writes it: a PR reads the cache its base left.
       - name: Cache Cargo
-        uses: actions/cache@v4
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            construct-core/target/
-          key: linux-cargo-android-${{ hashFiles('construct-core/Cargo.lock') }}
-          restore-keys: linux-cargo-android-
+          workspaces: construct-core -> target
+          shared-key: linux-android
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Ubuntu GitHub runners ship the Android NDK pre-installed; cargo-ndk
       # autodetects it via $ANDROID_NDK_LATEST_HOME.
@@ -361,7 +361,8 @@ jobs:
       # previous run already contains cargo-ndk binaries — without it cargo
       # install errors out with "binary already exists in destination".
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --force --locked --quiet
+        # Without --force: a cached cargo-ndk of the newest version is kept, a newer one replaces it.
+        run: cargo install cargo-ndk --locked --quiet
 
       - name: Ensure uniffi-bindgen v${{ env.UNIFFI_VERSION }}
         working-directory: construct-core
@@ -536,17 +537,17 @@ jobs:
         working-directory: construct-core
         run: rustup show
 
+      # Swatinem/rust-cache, as construct-server's CI (2026-12-07). actions/cache keyed on
+      # Cargo.lock missed on every version bump — nearly every PR — and saved the whole target/
+      # again: 3.5 GB, 88 s to restore and 84 s to save in a 7-minute job (run 50349886483).
+      # rust-cache keeps dependencies only (not this crate's own artifacts, not incremental
+      # state), and only `main` writes it: a PR reads the cache its base left.
       - name: Cache Cargo
-        uses: actions/cache@v4
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            construct-core/target/
-          key: macos-cargo-host-${{ hashFiles('construct-core/Cargo.lock') }}
-          restore-keys: macos-cargo-host-
+          workspaces: construct-core -> target
+          shared-key: macos-host
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build host library
         working-directory: construct-core
