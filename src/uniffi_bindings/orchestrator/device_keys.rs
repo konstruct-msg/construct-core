@@ -232,7 +232,7 @@ impl OrchestratorCore {
     }
 
     pub fn export_one_time_prekeys(&self) -> Result<Vec<u8>, CryptoError> {
-        let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let orch = self.settled()?;
         orch.export_otpks_cfe()
             .map_err(|e| serialization_failed("orchestrator export_one_time_prekeys", e))
     }
@@ -318,7 +318,7 @@ impl OrchestratorCore {
     }
 
     pub fn export_kyber_prekeys(&self) -> Result<Vec<u8>, CryptoError> {
-        let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let orch = self.settled()?;
         orch.export_kyber_prekeys_cfe()
             .map_err(|e| serialization_failed("orchestrator export_kyber_prekeys", e))
     }

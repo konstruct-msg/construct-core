@@ -164,6 +164,10 @@ remaining entries stay is in `~/Code/construct-docs/decisions/architecture-lint-
   message once. Reset, chat/contact deletion and logout are **local** — nothing is sent.
 - **Never rebuild:** END_SESSION, SESSION_RESET_INIT, `session_ready`, ping, confirm windows,
   tie-breaks, heal, cooldowns, stale-by-timestamp checks.
+- **An opened message is stored before its key is spent.** The orchestrator puts `KeepOpened` ahead
+  of the session's save; the bindings (`uniffi_bindings/orchestrator/opened.rs`) write it to
+  `construct-store` and only then hand the rest out. A new way for session or prekey bytes to
+  leave the core takes the orchestrator from `settled()`, never from `inner`.
 - **Receiving fetches nothing:** a first message opens with the key its sender certificate names,
   once the core has checked the server's signature.
 - **The core owns the queue of messages waiting for a session**; clients keep envelopes only.

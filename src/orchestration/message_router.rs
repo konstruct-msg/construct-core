@@ -28,7 +28,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use crate::crypto::messaging::double_ratchet::MESSAGE_KEY_CONSUMED;
-use crate::orchestration::actions::Action;
+use crate::orchestration::actions::{Action, EnvelopeFacts};
 use crate::orchestration::session_lifecycle::SessionLifecycleManager;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -46,6 +46,7 @@ pub enum RoutingDecision {
         contact_id: String,
         message_id: String,
         plaintext: Vec<u8>,
+        envelope: EnvelopeFacts,
         actions: Vec<Action>,
     },
     /// No active session; message queued — caller must fetch bundle and init session.
@@ -70,8 +71,10 @@ pub enum RoutingDecision {
     },
     /// Message already processed — discard. `actions` is what recording it as processed asked
     /// for, when this copy was the first the ACK store saw (a consumed key, not a cache hit).
+    /// `recorded`: see `Action::DuplicateDropped`.
     Duplicate {
         message_id: String,
+        recorded: bool,
         actions: Vec<Action>,
     },
     /// ACK status unknown — buffered pending a DB check (platform feeds back `AckDbResult`).
@@ -109,6 +112,8 @@ pub struct IncomingMessage {
     /// The session whose envelope this arrived in, when it came in one (see
     /// `IncomingEvent::MessageReceived::envelope_session`).
     pub envelope_session: Option<String>,
+    /// Kept with the message while it waits, and handed back with what it became.
+    pub envelope: EnvelopeFacts,
 }
 
 /// One message waiting for a session and the instant it got here. The time is a property of the
@@ -186,6 +191,7 @@ impl MessageRouter {
             AckCheckResult::InCache => {
                 return RoutingDecision::Duplicate {
                     message_id: msg.message_id.clone(),
+                    recorded: true,
                     actions: Vec::new(),
                 };
             }
@@ -329,6 +335,7 @@ impl MessageRouter {
         if is_processed {
             return RoutingDecision::Duplicate {
                 message_id: message_id.to_string(),
+                recorded: true,
                 actions: Vec::new(),
             };
         }
@@ -358,6 +365,7 @@ impl MessageRouter {
                     contact_id: msg.contact_id.clone(),
                     message_id: msg.message_id.clone(),
                     plaintext: result.plaintext,
+                    envelope: msg.envelope.clone(),
                     actions,
                 }
             }
@@ -377,6 +385,7 @@ impl MessageRouter {
                 let actions = lifecycle.ack_mark_processed(&msg.message_id);
                 RoutingDecision::Duplicate {
                     message_id: msg.message_id.clone(),
+                    recorded: false,
                     actions,
                 }
             }
@@ -483,6 +492,7 @@ mod tests {
             message_id: msg_id.to_string(),
             msg_number: msg_num,
             envelope_session: None,
+            envelope: EnvelopeFacts::default(),
         }
     }
 
@@ -565,6 +575,7 @@ mod tests {
             message_id: "dup-msg".to_string(),
             msg_number: 1,
             envelope_session: None,
+            envelope: EnvelopeFacts::default(),
         };
         let decision = router.route_message(&mut lifecycle, &m);
         assert!(matches!(decision, RoutingDecision::Duplicate { .. }));
@@ -590,6 +601,7 @@ mod tests {
             message_id: "dup-across-restart".to_string(),
             msg_number: 1,
             envelope_session: None,
+            envelope: EnvelopeFacts::default(),
         };
 
         // L1 misses → the platform is asked instead of assuming "new".
@@ -619,6 +631,7 @@ mod tests {
             message_id: "fresh-after-restart".to_string(),
             msg_number: 1,
             envelope_session: None,
+            envelope: EnvelopeFacts::default(),
         };
         router.route_message(&mut lifecycle, &m);
 
@@ -661,6 +674,7 @@ mod tests {
             message_id: "bad-msg".to_string(),
             msg_number: 5,
             envelope_session: None,
+            envelope: EnvelopeFacts::default(),
         };
         let decision = router.route_message(&mut lifecycle, &m);
         assert!(matches!(
@@ -704,6 +718,7 @@ mod tests {
             message_id: "unread".to_string(),
             msg_number: 5,
             envelope_session: None,
+            envelope: EnvelopeFacts::default(),
         };
         match router.route_message(&mut lifecycle, &m) {
             RoutingDecision::DecryptionErrorNeeded {
@@ -814,6 +829,7 @@ mod tests {
             message_id: msg_id.to_string(),
             msg_number: 5,
             envelope_session: None,
+            envelope: EnvelopeFacts::default(),
         }
     }
 

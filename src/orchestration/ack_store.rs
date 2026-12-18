@@ -136,6 +136,12 @@ impl AckStore {
         self.cache.len()
     }
 
+    /// Answer every miss with `NeedDbCheck` from now on, as after `restore_cache`: the first launch
+    /// of an install asks too, so a store that cannot answer is found before a key is spent.
+    pub fn ask_on_every_miss(&mut self) {
+        self.post_restart_mode = true;
+    }
+
     /// Restore the in-memory cache from a CFE snapshot.
     /// Existing entries are replaced (idempotent for identical snapshots).
     /// Enables `post_restart_mode` so cache misses trigger a DB check until

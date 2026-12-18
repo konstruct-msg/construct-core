@@ -4,7 +4,7 @@ use super::{
     DECRYPT_FAILED, OpenRefusal, Orchestrator, PQ_UPGRADE_BATCH, PQ_UPGRADE_BATCH_INTERVAL_MS,
     PQ_UPGRADE_SWEEP_DELAY_MS, SessionBundle,
 };
-use crate::orchestration::actions::{Action, IncomingEvent, SecureStoreSlot};
+use crate::orchestration::actions::{Action, EnvelopeFacts, IncomingEvent, SecureStoreSlot};
 use crate::orchestration::decryption_error::{DecryptionError, DecryptionErrorHint};
 use crate::orchestration::message_router::{IncomingMessage, RoutingDecision};
 use crate::orchestration::session_lifecycle::RatchetKeyOwner;
@@ -43,12 +43,14 @@ impl Orchestrator {
                 data,
                 sender_certificate,
                 envelope_session,
+                envelope,
             } => self.handle_message_received(
                 message_id,
                 from,
                 data,
                 sender_certificate.map(|c| *c),
                 envelope_session,
+                envelope,
             ),
             IncomingEvent::OutgoingMessage {
                 contact_id,
@@ -313,6 +315,7 @@ impl Orchestrator {
         data: Vec<u8>,
         sender_certificate: Option<crate::crypto::sealed_sender::SenderCertificate>,
         envelope_session: Option<String>,
+        envelope: EnvelopeFacts,
     ) -> Vec<Action> {
         // A KEM ciphertext on the wire is the initiator's handshake header (PQXDH v2); the core
         // decapsulates it itself, when this message opens a session.
@@ -326,6 +329,7 @@ impl Orchestrator {
         let incoming = IncomingMessage {
             sender_certificate,
             envelope_session,
+            envelope,
             contact_id: from.clone(),
             wire_payload: data,
             message_id,
@@ -721,6 +725,7 @@ impl Orchestrator {
             sender_certificate: None,
             // A heartbeat's envelope is not carried here: an unreadable one is not answered.
             envelope_session: None,
+            envelope: EnvelopeFacts::default(),
             message_id,
             contact_id: contact_id.clone(),
             wire_payload: data,
@@ -777,12 +782,23 @@ impl Orchestrator {
         match decision {
             RoutingDecision::Decrypted {
                 plaintext,
+                envelope,
                 actions,
                 contact_id: cid,
                 message_id: mid,
             } => {
-                let mut all = actions;
-                all.extend(decrypted_actions(cid, mid, plaintext));
+                // Ahead of `actions`, which give the session out: see `Action::KeepOpened`.
+                let mut all = Vec::with_capacity(actions.len() + 3);
+                if is_kept(&plaintext) {
+                    all.push(Action::KeepOpened {
+                        contact_id: cid.clone(),
+                        message_id: mid.clone(),
+                        frame: crate::crypto::SecretBytes::from_slice(&plaintext),
+                        envelope: envelope.clone(),
+                    });
+                }
+                all.extend(actions);
+                all.extend(decrypted_actions(cid, mid, plaintext, envelope));
                 all
             }
             RoutingDecision::NeedSessionInit {
@@ -839,10 +855,14 @@ impl Orchestrator {
             }
             RoutingDecision::Duplicate {
                 message_id,
+                recorded,
                 actions,
             } => {
                 let mut all = actions;
-                all.push(Action::DuplicateDropped { message_id });
+                all.push(Action::DuplicateDropped {
+                    message_id,
+                    recorded,
+                });
                 all
             }
             RoutingDecision::PendingAckCheck { message_id } => {
@@ -903,6 +923,30 @@ fn decrypt_failed(reason: String) -> Action {
     }
 }
 
+/// Whether a decrypted message is kept until the platform has handled it (`Action::KeepOpened`):
+/// whatever loses something for good when the app dies first.
+///
+/// The rest is only remembered as processed. A frame nothing reads and a silent type with no effect
+/// lose nothing. A call signal is about a call this app was holding: handed out by a later launch,
+/// it would ring for a call that is over.
+fn is_kept(plaintext: &[u8]) -> bool {
+    use crate::knst::{ControlType, Reading};
+    crate::knst::Frame::parse(plaintext).is_ok_and(|frame| match frame.reading() {
+        Reading::Message | Reading::Unsupported => true,
+        Reading::Control(control) => match control {
+            ControlType::DeliveryReceipt
+            | ControlType::ContactCard
+            | ControlType::Profile
+            | ControlType::ReadSync => true,
+            ControlType::Heartbeat
+            | ControlType::SessionPing
+            | ControlType::SessionReady
+            | ControlType::Unknown { .. } => false,
+        },
+        Reading::CallSignal | Reading::ControlInParts => false,
+    })
+}
+
 /// What a decrypted message becomes. Its type is read from the frame alone: a sealed envelope says
 /// GENERIC, and what an unsealed one says is the server's to write.
 ///
@@ -914,10 +958,11 @@ fn decrypt_failed(reason: String) -> Action {
 /// (receiving_chain_length, possibly last_ratchet_at on a DH step): heartbeats must exercise the
 /// real path so session health is accurate, and last_ratchet_at is local-only, never sent to the
 /// server.
-pub(super) fn decrypted_actions(
+pub(crate) fn decrypted_actions(
     contact_id: String,
     message_id: String,
     mut plaintext: Vec<u8>,
+    envelope: EnvelopeFacts,
 ) -> Vec<Action> {
     use crate::knst::Reading;
     use zeroize::Zeroize;
@@ -933,18 +978,21 @@ pub(super) fn decrypted_actions(
                     contact_id,
                     message_id,
                     part: frame.into(),
+                    envelope,
                 },
             ],
             Reading::CallSignal => vec![Action::CallSignalDecrypted {
                 contact_id,
                 message_id,
                 proto_bytes: frame.body.to_vec(),
+                envelope,
             }],
             Reading::Control(control) => vec![Action::ControlFrameDecrypted {
                 contact_id,
                 message_id,
                 control,
                 body: frame.body.to_vec(),
+                envelope,
             }],
             // Its other parts are never put together, and a part of it is not a message.
             Reading::ControlInParts => malformed(
@@ -961,6 +1009,7 @@ pub(super) fn decrypted_actions(
                 message_id,
                 e2e_message_id: crate::knst::message_id_string(&frame.message_id),
                 content_type: frame.content_type,
+                envelope,
             }],
         },
     };

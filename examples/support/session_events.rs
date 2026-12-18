@@ -17,6 +17,7 @@ pub fn message_received(
         data,
         sender_certificate: Some(Box::new(certificate)),
         envelope_session: None,
+        envelope: Default::default(),
     }
 }
 

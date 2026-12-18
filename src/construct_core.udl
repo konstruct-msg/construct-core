@@ -1366,6 +1366,10 @@ interface CryptoError {
     // session is still there. The same refusal on the `OpenSession` answer path is an
     // `OPEN_SESSION_REFUSED` whose message contains `PQ_REQUIRED:`.
     PqRequired(PqxdhRefusal reason);
+    // The store opened messages are kept in (`OrchestratorCore.keep_opened_in`) does not answer, or
+    // does not take a write. Nothing was given out: leave the message to its redelivery, do not
+    // send. What was already opened comes with the next event that can be written.
+    StoreUnavailable(string detail);
 };
 
 dictionary OtpkPair {
@@ -1736,7 +1740,7 @@ interface CfeIncomingEvent {
     /// The message's type is read from its frame after decryption, never from the envelope.
     /// `envelope_session`: the session whose envelope the message came in (`open_envelope`),
     /// set instead of `sender_certificate`.
-    MessageReceived(string message_id, string from, bytes data, SenderCertificate? sender_certificate, string? envelope_session);
+    MessageReceived(string message_id, string from, bytes data, SenderCertificate? sender_certificate, string? envelope_session, EnvelopeFacts envelope);
     /// `plaintext` and `proto_bytes` are whole KNST frames (`knst_encode_chunks`, `knst_frame_whole`):
     /// a receiver drops anything else.
     OutgoingMessage(string contact_id, string message_id, bytes plaintext, u8 content_type);
@@ -1769,6 +1773,19 @@ interface CfeIncomingEvent {
     DecryptionErrorReceived(string contact_id, bytes payload, boolean opened);
 };
 
+/// What the envelope of an incoming message said and its plaintext does not. Given with the message,
+/// handed back with what it became — at once, after it waited for a session, or on a later launch.
+dictionary EnvelopeFacts {
+    /// The account the message is filed under.
+    string account_id;
+    /// When it was sent, as the envelope has it: seconds.
+    i64 sent_at;
+    /// Its place in the server's order, as the platform writes it; empty when it has none.
+    string order_key;
+    /// A copy of what another device of ours sent (SENDER_SYNC).
+    boolean own_copy;
+};
+
 /// Which durable slot a `SaveToSecureStore` payload belongs in.
 ///
 /// The core names what the bytes are; the platform names where they go. This replaced a formatted
@@ -1789,7 +1806,7 @@ interface CfeAction {
     /// A message, or one part of a split one; `message_id` is the envelope's. The core has read and
     /// checked the KNST frame, so there is no header to parse; a plaintext that is no frame is
     /// `MalformedDropped`.
-    MessageDecrypted(string contact_id, string message_id, MessagePart part);
+    MessageDecrypted(string contact_id, string message_id, MessagePart part, EnvelopeFacts envelope);
     /// Open a new session with `contact_id` — a device — as INITIATOR over the one held: fetch
     /// that device's bundle and answer with `SessionBundleFetched` (or `SessionBundleUnavailable`).
     /// Do not call `reopen_session` for it: the event's answer carries the save and the drained
@@ -1813,8 +1830,10 @@ interface CfeAction {
     PruneAckStore(u64 cutoff_ts);
     MarkMessageDelivered(string message_id);
     /// A message already handled (ACK cache, platform DB, or its ratchet key already used).
-    /// Terminal: record it as processed and advance the stream cursor past it.
-    DuplicateDropped(string message_id);
+    /// Terminal: advance the stream cursor past it. `recorded` false: its key was used and nothing
+    /// says what for — the sign of a message lost, or the same payload under another envelope id.
+    /// Log it, and do not tell the sender it arrived.
+    DuplicateDropped(string message_id, boolean recorded);
     /// A message whose payload does not parse (garbage, or a retired suite): it can never open.
     /// Terminal: record it as processed and advance the stream cursor past it. Nothing is sent.
     MalformedDropped(string message_id);
@@ -1839,18 +1858,18 @@ interface CfeAction {
     NotifySessionCreated(string contact_id);
     NotifyError(string code, string message);
     ScheduleTimer(string timer_id, u64 delay_ms);
-    CallSignalDecrypted(string contact_id, string message_id, bytes proto_bytes);
+    CallSignalDecrypted(string contact_id, string message_id, bytes proto_bytes, EnvelopeFacts envelope);
     /// A silent control frame other than a call signal, sent whole, named by `control`; `body` is
     /// without the header. Never a chat message: handle by `control`, drop one you have no handler
     /// for (`Unknown` always), and record the message processed. A part of a silent frame never
     /// comes: the core drops it (`MalformedDropped`). Since 0.107 a `ControlType`, not a number.
-    ControlFrameDecrypted(string contact_id, string message_id, ControlType control, bytes body);
+    ControlFrameDecrypted(string contact_id, string message_id, ControlType control, bytes body, EnvelopeFacts envelope);
     /// A message of a type this build does not know (below 128; one from 128 up is silent and comes
     /// as `ControlFrameDecrypted`): from a newer version, or a peer that is wrong. Show a placeholder
     /// saying a message came that this version cannot show — one per `e2e_message_id`, which every
     /// part of a split message repeats — and record the message processed. No body: nothing reads
     /// it. `content_type` is for the log. Since 0.106.
-    UnsupportedMessage(string contact_id, string message_id, string e2e_message_id, u8 content_type);
+    UnsupportedMessage(string contact_id, string message_id, string e2e_message_id, u8 content_type, EnvelopeFacts envelope);
     /// Platform must query its persistent ACK store for `message_id` and reply with `AckDbResult`.
     CheckAckInDb(string message_id);
 };
@@ -2196,6 +2215,24 @@ interface OrchestratorCore {
     [Throws=CryptoError]
     sequence<CfeAction> handle_event(CfeIncomingEvent event);
 
+    /// Keep every opened message in `store` until the platform says it handled it, and remember
+    /// there what was processed. Called once, before the first event. From then on:
+    ///
+    /// - a message is written before the session with its key spent is given out, so `handle_event`
+    ///   answers `CheckAckInDb`, `PersistAck` and `PruneAckStore` itself and never returns them;
+    /// - the platform calls `opened_handled` once it has written what the message asks for;
+    /// - one it did not confirm comes again: with the answer to `AppLaunched`, or in place of
+    ///   `DuplicateDropped` when the server sends it again. So handling it twice must do what once
+    ///   does. A call signal does not come again: its call is over;
+    /// - an answer may carry actions about earlier messages. Read each by its `message_id`.
+    ///
+    /// See decisions/opened-message-is-stored-before-its-key-is-spent.md.
+    void keep_opened_in(LocalStore store);
+
+    /// `message_id` (the envelope's) is handled. Harmless for one that is not kept.
+    [Throws=CryptoError]
+    void opened_handled(string message_id);
+
     /// Suite ID for the active session with `contact_id`.
     /// Returns 0 if no session exists.
     u16 get_session_suite_id(string contact_id);
@@ -2432,6 +2469,8 @@ interface OrchestratorCore {
     // Open a receiving session from the messages the core holds under `device`. Each opens with
     // the key its own sender certificate names, once the core has checked that certificate; one
     // attempt per carrier, no bundle. See decisions/first-message-opens-without-the-server.
+    // `StoreUnavailable` is not a failed open: give up nothing, the redelivery asks again.
+    [Throws=CryptoError]
     ReceivingOpenResult open_receiving(string device);
 
     // Whether any of `devices` has a session-opening message queued within the last 20 s — the
@@ -2467,6 +2506,7 @@ interface OrchestratorCore {
 
     /// The person reset the session with `contact_id`: the current state is retired locally and
     /// the next send opens a new one. Nothing is sent. Execute the returned save.
+    [Throws=CryptoError]
     sequence<CfeAction> retire_session(string contact_id);
 
     u32 prekeys_available_count();

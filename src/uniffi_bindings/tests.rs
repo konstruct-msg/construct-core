@@ -14,6 +14,7 @@ use super::*;
 
 mod history_file_import;
 mod local_media;
+mod opened;
 mod session_restore;
 
 fn bundle_fields_to_binary(fields: RegistrationBundleFields) -> BinaryKeyBundle {
@@ -782,6 +783,7 @@ fn queued_first_message(id: &str, from: &str) -> CfeIncomingEvent {
         .unwrap(),
         sender_certificate: None,
         envelope_session: None,
+        envelope: Default::default(),
     }
 }
 

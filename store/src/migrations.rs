@@ -357,6 +357,21 @@ pub(crate) const STEPS: &[&str] = &[
     );
     CREATE INDEX early_receipts_by_peer ON early_receipts(peer_id, received_at);
     "#,
+    // 11 — what the core opened and the client has not yet handled: written, with the mark in
+    // `processed_messages`, before the session with the spent key may leave the core.
+    r#"
+    CREATE TABLE opened_messages (
+        message_id TEXT PRIMARY KEY NOT NULL,    -- the envelope's, as in processed_messages
+        contact_id TEXT NOT NULL,                -- the device that wrote it
+        frame      BLOB NOT NULL,                -- the plaintext as the sender framed it (KNST)
+        account_id TEXT NOT NULL,                -- what the envelope said, from here on
+        sent_at    INTEGER NOT NULL,             -- as the envelope has it: seconds
+        order_key  TEXT NOT NULL,
+        own_copy   INTEGER NOT NULL,
+        opened_at  INTEGER NOT NULL,             -- ms since the epoch
+        launches   INTEGER NOT NULL DEFAULT 0    -- launches it was handed out again on
+    );
+    "#,
 ];
 
 pub(crate) const VERSION: i64 = STEPS.len() as i64;

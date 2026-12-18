@@ -402,7 +402,7 @@ impl LocalStore {
         })
     }
 
-    fn with<T>(
+    pub(crate) fn with<T>(
         &self,
         f: impl FnOnce(&store::Store) -> std::result::Result<T, store::StoreError>,
     ) -> Result<T> {

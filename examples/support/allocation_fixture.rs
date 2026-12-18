@@ -117,6 +117,7 @@ impl Pair {
             data: first,
             sender_certificate: Some(Box::new(certificate)),
             envelope_session: None,
+            envelope: Default::default(),
         });
         let opened = self.bob.open_receiving(&self.alice_id);
         assert_eq!(
@@ -198,6 +199,7 @@ impl Pair {
                 .unwrap(),
             sender_certificate: None,
             envelope_session: None,
+            envelope: Default::default(),
         }
     }
 }

@@ -51,6 +51,11 @@ pub enum CryptoError {
     /// was created, and a held session is still there.
     #[error("PQ_REQUIRED: {reason:?}")]
     PqRequired { reason: PqxdhRefusal },
+
+    /// The store opened messages are kept in does not answer or does not take a write
+    /// (`keep_opened_in`). Nothing was given out: the message stays with the server.
+    #[error("The store of opened messages is unavailable: {detail}")]
+    StoreUnavailable { detail: String },
 }
 
 impl From<crate::pow::PowError> for CryptoError {
