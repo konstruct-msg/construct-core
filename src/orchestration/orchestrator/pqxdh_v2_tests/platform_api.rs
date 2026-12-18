@@ -169,7 +169,7 @@ fn an_outgoing_call_signal_is_saved_then_sent_as_a_call_signal() {
     assert!(saves_the_record(&actions[..1], "bob"));
     let sent = sends(&actions);
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].3, crate::knst::CONTENT_TYPE_CALL_SIGNAL);
+    assert_eq!(sent[0].3, crate::knst::ContentType::CallSignal as u8);
     assert_eq!(
         respond(&mut bob, &alice, "alice", sent[0].2).unwrap(),
         vec![1, 2, 3]

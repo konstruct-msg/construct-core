@@ -27,14 +27,79 @@ pub const CHUNK_PAYLOAD_SIZE: usize = 3770;
 /// The most frames one body is split into; a body that needs more is refused, not truncated.
 pub const MAX_CHUNKS: usize = 256;
 
-/// `ContentType::CALL_SIGNAL` in `construct-protos/core/envelope.proto`.
-pub const CONTENT_TYPE_CALL_SIGNAL: u8 = 12;
+/// The content types a KNST frame may carry in byte 5: the rows of `knst_content_types.json` with
+/// `knst_byte5: true`, pinned against that file by a test. The number is
+/// `construct-protos/core/envelope.proto`'s; a type added there is added here in the same change,
+/// and the `match` in `is_silent` will not build until it is given its class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ContentType {
+    E2eeSignal = 1,
+    CallSignal = 12,
+    Heartbeat = 13,
+    DeliveryReceipt = 14,
+    SenderSync = 23,
+    SessionPing = 25,
+    SessionReady = 26,
+    ContactCard = 27,
+    Profile = 29,
+    ReadSync = 30,
+}
 
-/// The content types a KNST control frame carries silently: never a chat message, so never a
-/// notification or a transcript row — the rows of `knst_content_types.json` with
-/// `knst_byte5: true` and `disposition: silent_control` (12 is among them, and has its own
-/// action). Pinned against that file by a test, so a type added there and not here reddens.
-pub const SILENT_CONTROL_TYPES: [u8; 8] = [12, 13, 14, 25, 26, 27, 29, 30];
+impl ContentType {
+    const ALL: [Self; 10] = [
+        Self::E2eeSignal,
+        Self::CallSignal,
+        Self::Heartbeat,
+        Self::DeliveryReceipt,
+        Self::SenderSync,
+        Self::SessionPing,
+        Self::SessionReady,
+        Self::ContactCard,
+        Self::Profile,
+        Self::ReadSync,
+    ];
+
+    /// The type byte 5 names, or `None` for a number this build does not know there.
+    pub fn from_byte(byte: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| *t as u8 == byte)
+    }
+
+    /// Never a chat message, so never a notification or a transcript row: `silent_control` in the
+    /// table.
+    pub fn is_silent(self) -> bool {
+        match self {
+            Self::E2eeSignal | Self::SenderSync => false,
+            Self::CallSignal
+            | Self::Heartbeat
+            | Self::DeliveryReceipt
+            | Self::SessionPing
+            | Self::SessionReady
+            | Self::ContactCard
+            | Self::Profile
+            | Self::ReadSync => true,
+        }
+    }
+}
+
+/// The first number of the silent range: a type from here up is never shown, so a reader that does
+/// not know one drops it, and one below that it does not know is a message it cannot show
+/// (`decisions/unknown-content-type-is-not-text.md`). A new silent type takes its number here.
+pub const FIRST_SILENT_NUMBER: u8 = 128;
+
+/// What a reader does with a frame, by its type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    /// A chat message, or one part of a split one.
+    Message,
+    /// A call signal, sent whole.
+    CallSignal,
+    /// Another silent frame: a known one, or one from the silent range this build does not know.
+    Control,
+    /// A type below the silent range this build does not know: a message from a newer version, or a
+    /// peer that is wrong. Never read as text.
+    Unsupported,
+}
 
 /// A frame whose header agrees with itself and with its payload: the one answer to what a decrypted
 /// plaintext is.
@@ -113,10 +178,16 @@ impl<'a> Frame<'a> {
         })
     }
 
-    /// Whether this is a control message: one whole frame of a silent type. A control message is
-    /// never split, so a part is not one whatever its type says.
-    pub fn is_silent_control(&self) -> bool {
-        self.total_chunks == 1 && SILENT_CONTROL_TYPES.contains(&self.content_type)
+    /// What to do with this frame. A control message is never split, so a part of one is read as a
+    /// message part whatever its type says (todo 427, step 4).
+    pub fn reading(&self) -> Reading {
+        match ContentType::from_byte(self.content_type) {
+            Some(ContentType::CallSignal) if self.total_chunks == 1 => Reading::CallSignal,
+            Some(t) if t.is_silent() && self.total_chunks == 1 => Reading::Control,
+            Some(_) => Reading::Message,
+            None if self.content_type >= FIRST_SILENT_NUMBER => Reading::Control,
+            None => Reading::Unsupported,
+        }
     }
 }
 
@@ -264,16 +335,46 @@ mod tests {
         }
     }
 
-    /// Mutation: drop the count from `is_silent_control` — the part reddens.
+    /// Each frame is read by its type and count: a control message is one whole frame of a silent
+    /// type; a number this build does not know is silent from 128 up and never text below it.
+    /// Mutation: drop the count from either control arm, read an unknown low number as a message,
+    /// or move the boundary by one — a row reddens.
     #[test]
-    fn a_control_message_is_one_whole_frame_of_a_silent_type() {
-        let control = |bytes: &[u8]| Frame::parse(bytes).unwrap().is_silent_control();
-        assert!(control(&frame_whole(b"offer", 12, &[7; 16]).unwrap()));
-        assert!(!control(&frame_whole(b"hello", 1, &[7; 16]).unwrap()));
+    fn a_frame_is_read_by_its_type() {
+        let id = [7u8; 16];
+        let whole = |content_type| frame_whole(b"body", content_type, &id).unwrap();
         let split = vec![1u8; CHUNK_PAYLOAD_SIZE + 1];
-        assert!(!control(&encode_chunks(&split, 12, &[7; 16]).unwrap()[0]));
-        // An offer is sent whole whatever its size.
-        assert!(control(&frame_whole(&split, 12, &[7; 16]).unwrap()));
+        let parts = |content_type| encode_chunks(&split, content_type, &id).unwrap();
+        use Reading::*;
+        let rows = [
+            ("text", whole(1), Message),
+            ("own copy", whole(23), Message),
+            ("call signal", whole(12), CallSignal),
+            (
+                "call signal, sent whole whatever its size",
+                frame_whole(&split, 12, &id).unwrap(),
+                CallSignal,
+            ),
+            ("a part naming call signal", parts(12)[0].clone(), Message),
+            ("receipt", whole(14), Control),
+            ("a part naming a receipt", parts(14)[1].clone(), Message),
+            ("read sync", whole(30), Control),
+            ("a newer message type", whole(31), Unsupported),
+            ("a part of one", parts(31)[1].clone(), Unsupported),
+            ("unspecified", whole(0), Unsupported),
+            ("session reset, never framed", whole(21), Unsupported),
+            ("decryption error, never framed", whole(28), Unsupported),
+            (
+                "the last number below the silent range",
+                whole(127),
+                Unsupported,
+            ),
+            ("the first silent number", whole(128), Control),
+            ("the last", whole(255), Control),
+        ];
+        for (name, bytes, reading) in rows {
+            assert_eq!(Frame::parse(&bytes).unwrap().reading(), reading, "{name}");
+        }
     }
 
     fn cases() -> Vec<serde_json::Value> {
@@ -330,25 +431,45 @@ mod tests {
         }
     }
 
-    /// The silent set is exactly what the cross-client table says: framed in byte 5 and
-    /// `silent_control`. Mutation: drop 29 from the set, or add 1 — this reddens.
+    /// `ContentType` is exactly what the cross-client table says, number by number: a type is known
+    /// in byte 5 when its row says `knst_byte5`, and silent when it says `silent_control`. A row
+    /// from the silent range is silent, and the range starts where the table says. Mutation: drop a
+    /// type from `ALL`, add one, move one to the other class in `is_silent`, or move the boundary
+    /// in either place — this reddens.
     #[test]
-    fn the_silent_set_is_the_tables() {
+    fn the_types_are_the_tables() {
         let text = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/conformance/knst_content_types.json"
         ));
         let root: serde_json::Value = serde_json::from_str(text).expect("table parses");
-        let mut table: Vec<u8> = root["types"]
-            .as_array()
-            .expect("types")
-            .iter()
-            .filter(|row| row["knst_byte5"] == true && row["disposition"] == "silent_control")
-            .map(|row| row["value"].as_u64().unwrap() as u8)
-            .collect();
-        table.sort_unstable();
-        assert!(table.len() >= 5, "table looks truncated");
-        assert_eq!(table, SILENT_CONTROL_TYPES.to_vec());
+        let rows = root["types"].as_array().expect("types");
+        assert!(rows.len() >= 15, "table looks truncated");
+        assert_eq!(
+            root["first_silent_number"].as_u64(),
+            Some(u64::from(FIRST_SILENT_NUMBER))
+        );
+        let row = |byte: u8| {
+            rows.iter()
+                .find(|r| r["value"].as_u64() == Some(u64::from(byte)))
+        };
+        for byte in 0..=u8::MAX {
+            let framed = row(byte).filter(|r| r["knst_byte5"] == true);
+            let silent = framed.map(|r| r["disposition"] == "silent_control");
+            assert_eq!(
+                ContentType::from_byte(byte).map(ContentType::is_silent),
+                silent,
+                "type {byte}"
+            );
+            if byte >= FIRST_SILENT_NUMBER
+                && let Some(r) = row(byte)
+            {
+                assert_eq!(
+                    r["disposition"], "silent_control",
+                    "type {byte} is in the silent range"
+                );
+            }
+        }
     }
 
     /// Every encode case splits as `knst_frame.json` says, byte for byte — the frames iOS,

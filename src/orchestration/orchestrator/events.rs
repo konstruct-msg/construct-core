@@ -419,7 +419,7 @@ impl Orchestrator {
                 contact_id,
                 message_id,
                 payload,
-                crate::knst::CONTENT_TYPE_CALL_SIGNAL,
+                crate::knst::ContentType::CallSignal as u8,
             ),
             Err(e) => vec![Action::NotifyError {
                 code: "CALL_SIGNAL_ENCRYPT_FAILED".to_string(),
@@ -919,33 +919,41 @@ pub(super) fn decrypted_actions(
     message_id: String,
     mut plaintext: Vec<u8>,
 ) -> Vec<Action> {
+    use crate::knst::Reading;
     use zeroize::Zeroize;
     let actions = match crate::knst::Frame::parse(&plaintext) {
         Err(refusal) => malformed(&message_id, &contact_id, refusal.to_string()),
-        Ok(frame) if !frame.is_silent_control() => vec![
-            Action::NotifyNewMessage {
-                chat_id: contact_id.clone(),
-                preview: preview(frame.body),
-            },
-            Action::MessageDecrypted {
-                contact_id,
-                message_id,
-                part: frame.into(),
-            },
-        ],
-        Ok(frame) if frame.content_type == crate::knst::CONTENT_TYPE_CALL_SIGNAL => {
-            vec![Action::CallSignalDecrypted {
+        Ok(frame) => match frame.reading() {
+            Reading::Message => vec![
+                Action::NotifyNewMessage {
+                    chat_id: contact_id.clone(),
+                    preview: preview(frame.body),
+                },
+                Action::MessageDecrypted {
+                    contact_id,
+                    message_id,
+                    part: frame.into(),
+                },
+            ],
+            Reading::CallSignal => vec![Action::CallSignalDecrypted {
                 contact_id,
                 message_id,
                 proto_bytes: frame.body.to_vec(),
-            }]
-        }
-        Ok(frame) => vec![Action::ControlFrameDecrypted {
-            contact_id,
-            message_id,
-            content_type: frame.content_type,
-            body: frame.body.to_vec(),
-        }],
+            }],
+            Reading::Control => vec![Action::ControlFrameDecrypted {
+                contact_id,
+                message_id,
+                content_type: frame.content_type,
+                body: frame.body.to_vec(),
+            }],
+            // Its body is not handed over: nothing here can read it, and shown as text it was noise.
+            Reading::Unsupported => vec![Action::UnsupportedMessage {
+                contact_id,
+                message_id,
+                e2e_message_id: crate::knst::message_id_string(&frame.message_id),
+                content_type: frame.content_type,
+            }],
+        },
     };
     // Only the body leaves, copied out; the frame it came from is zeroed, not merely freed.
     plaintext.zeroize();
