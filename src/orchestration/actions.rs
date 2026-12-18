@@ -89,6 +89,19 @@ pub enum Action {
         body: Vec<u8>,
     },
 
+    /// A message of a type this build does not know, below the silent range (`knst::Reading::Unsupported`):
+    /// from a newer version, or from a peer that is wrong. Show the person that a message came which
+    /// this version cannot show — one placeholder per `e2e_message_id`, which every part of a split
+    /// message repeats — and record the message processed. The body is not handed over: nothing here
+    /// can read it. Before 0.106 it was a `MessageDecrypted` and became a bubble of its bytes.
+    UnsupportedMessage {
+        contact_id: String,
+        message_id: String,
+        e2e_message_id: String,
+        /// For the log.
+        content_type: u8,
+    },
+
     /// Open a new session with `contact_id` — a device — as INITIATOR, over the one held: fetch
     /// that device's bundle and answer with `IncomingEvent::SessionBundleFetched` (or
     /// `SessionBundleUnavailable`). The core reopens inside the event, keeps the held state as a

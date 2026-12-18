@@ -3,6 +3,7 @@
   "$authority": "core/envelope.proto :: shared.proto.core.v1.ContentType",
   "$spec": "construct-docs/architecture/WIRE_FORMAT.md",
   "$decision": "construct-docs/decisions/wire-format-one-authority.md",
+  "first_silent_number": 128,
   "$purpose": [
     "Every client that speaks this protocol classifies a content type before it does anything",
     "with the payload: transcript or control, which handler, whether a sealed envelope may name",
@@ -27,6 +28,13 @@
     "own_devices_only": "may this type be sent ONLY to the sender's own other devices — a client must never address it to a contact, and a receiver must drop one that did not come from its own account"
   },
   "$notes": {
+    "first_silent_number": [
+      "How a reader treats a byte-5 type it does not know, decided by the number alone: from",
+      "first_silent_number up it is silent_control and is dropped without a trace; below it, it is",
+      "a message this reader cannot show, and the person sees a placeholder, never its bytes as text.",
+      "A new silent type takes a number from first_silent_number up; a new visible one, below it.",
+      "Numbers already given keep their meaning. construct-docs decisions/unknown-content-type-is-not-text.md"
+    ],
     "disposition": [
       "silent_control — must NEVER reach the transcript. A bubble here is a user-visible defect;",
       "  __session_reset_notify__ spent four months writing itself into transcripts this way.",

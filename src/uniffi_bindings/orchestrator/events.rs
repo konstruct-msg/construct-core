@@ -242,6 +242,12 @@ pub enum CfeAction {
         content_type: u8,
         body: Vec<u8>,
     },
+    UnsupportedMessage {
+        contact_id: String,
+        message_id: String,
+        e2e_message_id: String,
+        content_type: u8,
+    },
     /// Platform must query its persistent ACK store for `message_id`.
     CheckAckInDb {
         message_id: String,
@@ -378,6 +384,17 @@ impl CfeAction {
                 message_id,
                 content_type,
                 body,
+            },
+            UnsupportedMessage {
+                contact_id,
+                message_id,
+                e2e_message_id,
+                content_type,
+            } => Self::UnsupportedMessage {
+                contact_id,
+                message_id,
+                e2e_message_id,
+                content_type,
             },
             CheckAckInDb { message_id } => Self::CheckAckInDb { message_id },
             OpenSession { contact_id } => Self::OpenSession { contact_id },

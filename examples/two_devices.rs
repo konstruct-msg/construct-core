@@ -694,6 +694,7 @@ fn execute(device: &mut Device, server: &mut Server, actions: Vec<Action>) {
             // Остальные действия в этих сценариях не возникают; печатаем, если вдруг.
             other @ (Action::CallSignalDecrypted { .. }
             | Action::ControlFrameDecrypted { .. }
+            | Action::UnsupportedMessage { .. }
             | Action::PruneAckStore { .. }
             | Action::MalformedDropped { .. }
             | Action::SendDecryptionError { .. }

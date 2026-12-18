@@ -23,6 +23,8 @@ fn a_peek_wipes_what_it_decrypted() {
         (control_frame(1, b"hello"), PeekVerdict::Visible),
         (control_frame(14, b"receipt"), PeekVerdict::Control),
         (control_frame(12, SIGNAL), PeekVerdict::Control),
+        (control_frame(31, b"newer"), PeekVerdict::Visible),
+        (control_frame(200, b"newer"), PeekVerdict::Control),
         (b"hello".to_vec(), PeekVerdict::Unreadable),
     ] {
         assert_eq!(peek_verdict(&mut plaintext), expected);
@@ -33,8 +35,9 @@ fn a_peek_wipes_what_it_decrypted() {
     }
 }
 
-/// One classification for both paths: what `decrypted_actions` announces is exactly what the
-/// peek calls visible.
+/// One classification for both paths: what `decrypted_actions` puts before the person — a message,
+/// or the placeholder for one this version cannot show — is exactly what the peek calls visible.
+/// Mutation: call an unsupported message `Control` in the peek — this reddens.
 #[test]
 fn the_peek_and_the_receive_path_agree() {
     for plaintext in [
@@ -43,10 +46,17 @@ fn the_peek_and_the_receive_path_agree() {
         control_frame(23, b"copy"),
         control_frame(14, b"receipt"),
         control_frame(12, SIGNAL),
+        control_frame(31, b"newer"),
+        control_frame(200, b"newer"),
     ] {
         let announced = decrypted_actions("d".into(), "m".into(), plaintext.clone())
             .iter()
-            .any(|a| matches!(a, Action::NotifyNewMessage { .. }));
+            .any(|a| {
+                matches!(
+                    a,
+                    Action::NotifyNewMessage { .. } | Action::UnsupportedMessage { .. }
+                )
+            });
         let visible = peek_verdict(&mut plaintext.clone()) == PeekVerdict::Visible;
         assert_eq!(visible, announced, "{plaintext:?}");
     }
@@ -127,7 +137,8 @@ fn a_framed_message_is_handed_over_read() {
 /// sealed as MessageDecrypted with a NotifyNewMessage. Mutation: drop the branch — this reddens.
 #[test]
 fn a_sealed_control_frame_is_named_by_its_frame() {
-    for content_type in [13u8, 14, 25, 26, 27, 29] {
+    // 200: a silent type this build does not know — handed over for the platform to drop.
+    for content_type in [13u8, 14, 25, 26, 27, 29, 30, 128, 200] {
         let actions = decrypted_actions(
             "dev".into(),
             "m".into(),
@@ -142,6 +153,33 @@ fn a_sealed_control_frame_is_named_by_its_frame() {
                 body: b"body".to_vec(),
             }],
             "type {content_type}"
+        );
+    }
+}
+
+/// A type this build does not know below the silent range is never text: no notification, no
+/// body, only the placeholder's verdict with the message's own id — the same from every part of
+/// it. Until 0.106 it was a `MessageDecrypted`, a bubble of its bytes. Mutation: hand it over as
+/// a message, or name the envelope's id instead of the frame's — this reddens.
+#[test]
+fn a_message_this_version_cannot_show_is_not_text() {
+    let id = [0x5a; 16];
+    let split = vec![b'x'; crate::knst::CHUNK_PAYLOAD_SIZE + 1];
+    let mut frames = vec![
+        control_frame(31, b"from a newer version"),
+        control_frame(0, b"zero"),
+    ];
+    frames.extend(crate::knst::encode_chunks(&split, 31, &id).unwrap());
+    for frame in frames {
+        let content_type = frame[5];
+        assert_eq!(
+            decrypted_actions("dev".into(), "m".into(), frame),
+            vec![Action::UnsupportedMessage {
+                contact_id: "dev".into(),
+                message_id: "m".into(),
+                e2e_message_id: "5a5a5a5a-5a5a-5a5a-5a5a-5a5a5a5a5a5a".into(),
+                content_type,
+            }],
         );
     }
 }

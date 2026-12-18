@@ -48,10 +48,12 @@ pub use super::session_bundle::{KyberBundleKeys, SessionBundle};
 /// What is no frame is dropped by the app (`decrypted_actions`), but a frame of a version this
 /// build does not read is a message all the same: the alert shows.
 fn peek_verdict(plaintext: &mut Vec<u8>) -> PeekVerdict {
+    use crate::knst::Reading;
     use zeroize::Zeroize;
-    let verdict = match crate::knst::Frame::parse(plaintext) {
-        Ok(frame) if frame.is_silent_control() => PeekVerdict::Control,
-        Ok(_) => PeekVerdict::Visible,
+    let verdict = match crate::knst::Frame::parse(plaintext).map(|frame| frame.reading()) {
+        Ok(Reading::CallSignal | Reading::Control) => PeekVerdict::Control,
+        // A message this version cannot show is announced all the same: the app shows its placeholder.
+        Ok(Reading::Message | Reading::Unsupported) => PeekVerdict::Visible,
         Err(_) => PeekVerdict::Unreadable,
     };
     plaintext.zeroize();
@@ -65,7 +67,8 @@ pub enum PeekVerdict {
     AlreadyHandled,
     /// A message the app would announce.
     Visible,
-    /// A silent control frame, a call signal or a DECRYPTION_ERROR: nothing to announce.
+    /// A silent control frame, a call signal or a DECRYPTION_ERROR: nothing to announce. A frame
+    /// from the silent range this build does not know is one too.
     Control,
     /// Not read here, for any reason. The alert shows.
     Unreadable,
