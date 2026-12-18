@@ -8,17 +8,24 @@ mod device_keys;
 mod events;
 mod group;
 mod history;
+mod opened;
 mod peek;
 mod sessions;
 
 pub use delivery::*;
-pub use events::{CfeAction, CfeIncomingEvent, CfeSecureStoreSlot, ControlType, MessagePart};
+pub use events::{
+    CfeAction, CfeIncomingEvent, CfeSecureStoreSlot, ControlType, EnvelopeFacts, MessagePart,
+};
+#[cfg(test)]
+pub(super) use opened::DISK_IS_FULL;
 pub use peek::*;
 
 pub use sessions::ReceivingOpenResult;
 
 pub struct OrchestratorCore {
     inner: std::sync::Mutex<crate::orchestration::Orchestrator>,
+    /// Locked after `inner`, never before it.
+    opened: std::sync::Mutex<opened::Opened>,
 }
 
 /// Create an OrchestratorCore from CFE binary key bytes.
@@ -31,6 +38,7 @@ pub fn create_orchestrator_core_from_keys(
     let orchestrator = crate::orchestration::Orchestrator::new(client, my_user_id);
     Ok(Arc::new(OrchestratorCore {
         inner: std::sync::Mutex::new(orchestrator),
+        opened: std::sync::Mutex::default(),
     }))
 }
 

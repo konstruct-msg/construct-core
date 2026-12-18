@@ -59,14 +59,44 @@ impl From<crate::knst::Frame<'_>> for MessagePart {
     }
 }
 
+/// What the envelope of an incoming message said and its plaintext does not. The platform gives it
+/// with the message and gets it back with what the message became, whether that is at once, after a
+/// wait for a session, or on a later launch: until 0.108 each client kept it beside the core's queue
+/// by message id, and a message handed out after a restart had lost it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EnvelopeFacts {
+    /// The account the message is filed under. The core does not read it.
+    pub account_id: String,
+    /// When it was sent, as the envelope has it: seconds.
+    pub sent_at: i64,
+    /// Its place in the server's order, as the platform writes it; empty when it has none.
+    pub order_key: String,
+    /// A copy of what another device of ours sent (SENDER_SYNC).
+    pub own_copy: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
+    /// Write this and remember `message_id` as processed, in one transaction, before any action
+    /// after it: the next one gives out the session with this message's key spent, and from then on
+    /// nothing can open the message again. `frame` is the plaintext as it came; `decrypted_actions`
+    /// reads it once more when the platform did not get to it (todo 428).
+    ///
+    /// Never reaches the platform: the bindings carry it out (`uniffi_bindings::orchestrator::opened`).
+    KeepOpened {
+        contact_id: String,
+        message_id: String,
+        frame: crate::crypto::SecretBytes,
+        envelope: EnvelopeFacts,
+    },
+
     /// A message, or one part of a split one, decrypted and its KNST frame read: the platform
     /// reads no header. `message_id` is the envelope's.
     MessageDecrypted {
         contact_id: String,
         message_id: String,
         part: MessagePart,
+        envelope: EnvelopeFacts,
     },
 
     /// A CALL_SIGNAL (12) control frame's body.
@@ -77,6 +107,7 @@ pub enum Action {
         message_id: String,
         /// Serialised `WebRTCSignal` protobuf bytes.
         proto_bytes: Vec<u8>,
+        envelope: EnvelopeFacts,
     },
 
     /// A silent control frame other than a call signal, sent whole — delivery receipt, heartbeat,
@@ -90,6 +121,7 @@ pub enum Action {
         message_id: String,
         control: crate::knst::ControlType,
         body: Vec<u8>,
+        envelope: EnvelopeFacts,
     },
 
     /// A message of a type this build does not know, below the silent range (`knst::Reading::Unsupported`):
@@ -103,6 +135,7 @@ pub enum Action {
         e2e_message_id: String,
         /// For the log.
         content_type: u8,
+        envelope: EnvelopeFacts,
     },
 
     /// Open a new session with `contact_id` — a device — as INITIATOR, over the one held: fetch
@@ -184,8 +217,13 @@ pub enum Action {
     /// for (a control message after a restart has no transcript row) read as a message held
     /// for redelivery, and held the stream cursor on a message that would come back as the
     /// same duplicate every time.
+    ///
+    /// `recorded`: somebody remembered handling it. `false` is a key already used with no record of
+    /// what it opened — the sign of a message lost between the two (todo 428), or the same payload
+    /// under another envelope id. The writer must not be told it arrived.
     DuplicateDropped {
         message_id: String,
+        recorded: bool,
     },
     /// The routing verdict for a message whose payload does not parse — garbage, or a suite this
     /// build no longer reads (suite 3 since 0.24). Decrypt uses the same parser, so it can never
@@ -306,6 +344,8 @@ pub enum IncomingEvent {
         /// writer — and what a DECRYPTION_ERROR is sealed back along.
         #[serde(default)]
         envelope_session: Option<String>,
+        #[serde(default)]
+        envelope: EnvelopeFacts,
     },
     /// Platform-side outgoing regular message.
     /// Rust orchestrator encrypts `plaintext` bytes with the Double Ratchet session,

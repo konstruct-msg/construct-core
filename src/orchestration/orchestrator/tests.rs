@@ -57,14 +57,19 @@ fn the_peek_and_the_receive_path_agree() {
         part_of(30),
         part_of(1),
     ] {
-        let announced = decrypted_actions("d".into(), "m".into(), plaintext.clone())
-            .iter()
-            .any(|a| {
-                matches!(
-                    a,
-                    Action::NotifyNewMessage { .. } | Action::UnsupportedMessage { .. }
-                )
-            });
+        let announced = decrypted_actions(
+            "d".into(),
+            "m".into(),
+            plaintext.clone(),
+            Default::default(),
+        )
+        .iter()
+        .any(|a| {
+            matches!(
+                a,
+                Action::NotifyNewMessage { .. } | Action::UnsupportedMessage { .. }
+            )
+        });
         let visible = peek_verdict(&mut plaintext.clone()) == PeekVerdict::Visible;
         assert_eq!(visible, announced, "{plaintext:?}");
     }
@@ -79,7 +84,7 @@ fn a_plaintext_that_is_no_frame_is_dropped_by_name() {
     let mut damaged = control_frame(1, b"hello");
     damaged[29] = 200;
     for plaintext in [b"hello".to_vec(), SIGNAL.to_vec(), damaged] {
-        let actions = decrypted_actions("dev".into(), "m".into(), plaintext);
+        let actions = decrypted_actions("dev".into(), "m".into(), plaintext, Default::default());
         assert!(
             matches!(
                 actions.as_slice(),
@@ -91,18 +96,29 @@ fn a_plaintext_that_is_no_frame_is_dropped_by_name() {
     }
 }
 
+/// What an envelope said, none of it the default: each reading hands it back as it came.
+fn facts() -> crate::orchestration::EnvelopeFacts {
+    crate::orchestration::EnvelopeFacts {
+        account_id: "account".into(),
+        sent_at: 1_700_000_000,
+        order_key: "k".into(),
+        own_copy: true,
+    }
+}
+
 /// The defect: a sealed call signal (every one iOS sends) said GENERIC on the envelope and
 /// left as `MessageDecrypted`, with a notification. Mutation: drop the call-signal arm — this
 /// reddens.
 #[test]
 fn a_sealed_call_signal_is_named_by_its_frame() {
-    let actions = decrypted_actions("dev".into(), "m".into(), control_frame(12, SIGNAL));
+    let actions = decrypted_actions("dev".into(), "m".into(), control_frame(12, SIGNAL), facts());
     assert_eq!(
         actions,
         vec![Action::CallSignalDecrypted {
             contact_id: "dev".into(),
             message_id: "m".into(),
             proto_bytes: SIGNAL.to_vec(),
+            envelope: facts(),
         }],
         "the frame's body alone, and nothing that would notify or reach the transcript"
     );
@@ -115,7 +131,7 @@ fn a_framed_message_is_handed_over_read() {
     for content_type in [1u8, 23] {
         let mut frame = control_frame(content_type, b"hello");
         frame.extend_from_slice(&[0; 7]);
-        let actions = decrypted_actions("dev".into(), "m".into(), frame);
+        let actions = decrypted_actions("dev".into(), "m".into(), frame, facts());
         assert_eq!(
             actions,
             vec![
@@ -134,6 +150,7 @@ fn a_framed_message_is_handed_over_read() {
                         length: 5,
                         body: b"hello".to_vec(),
                     },
+                    envelope: facts(),
                 },
             ]
         );
@@ -162,6 +179,7 @@ fn a_sealed_control_frame_is_named_by_its_frame() {
             "dev".into(),
             "m".into(),
             control_frame(content_type, b"body"),
+            facts(),
         );
         assert_eq!(
             actions,
@@ -170,6 +188,7 @@ fn a_sealed_control_frame_is_named_by_its_frame() {
                 message_id: "m".into(),
                 control,
                 body: b"body".to_vec(),
+                envelope: facts(),
             }],
             "type {content_type}"
         );
@@ -192,12 +211,13 @@ fn a_message_this_version_cannot_show_is_not_text() {
     for frame in frames {
         let content_type = frame[5];
         assert_eq!(
-            decrypted_actions("dev".into(), "m".into(), frame),
+            decrypted_actions("dev".into(), "m".into(), frame, facts()),
             vec![Action::UnsupportedMessage {
                 contact_id: "dev".into(),
                 message_id: "m".into(),
                 e2e_message_id: "5a5a5a5a-5a5a-5a5a-5a5a-5a5a5a5a5a5a".into(),
                 content_type,
+                envelope: facts(),
             }],
         );
     }
@@ -211,13 +231,18 @@ fn a_message_this_version_cannot_show_is_not_text() {
 #[test]
 fn a_part_of_a_silent_frame_is_dropped_not_handed_over() {
     for content_type in [12u8, 14, 30, 200] {
-        let actions = decrypted_actions("dev".into(), "m".into(), part_of(content_type));
+        let actions = decrypted_actions(
+            "dev".into(),
+            "m".into(),
+            part_of(content_type),
+            Default::default(),
+        );
         assert!(
             matches!(&actions[..], [Action::MalformedDropped { message_id }, Action::NotifyError { .. }] if message_id == "m"),
             "type {content_type}: {actions:?}"
         );
     }
-    let actions = decrypted_actions("dev".into(), "m".into(), part_of(1));
+    let actions = decrypted_actions("dev".into(), "m".into(), part_of(1), Default::default());
     let Some(Action::MessageDecrypted { part, .. }) = actions.last() else {
         panic!("{actions:?}");
     };
@@ -261,6 +286,7 @@ fn test_message_received_no_session_fetches_bundle() {
         from: "bob".to_string(),
         data: packed_wire(0, Some(&[5; 1568])),
         envelope_session: None,
+        envelope: Default::default(),
     });
     // A handshake with no session: open from it (no active session → NeedSessionInit).
     let fetches: Vec<_> = actions
@@ -288,6 +314,7 @@ fn an_unparseable_payload_is_refused_not_routed() {
             from: "bob".to_string(),
             data: garbage.clone(),
             envelope_session: None,
+            envelope: Default::default(),
         }),
         o.handle_event(IncomingEvent::HeartbeatReceived {
             contact_id: "bob".to_string(),
@@ -332,6 +359,7 @@ fn a_message_in_a_retired_suite_is_dropped_by_name() {
         from: "bob".to_string(),
         data: suite_3,
         envelope_session: None,
+        envelope: Default::default(),
     });
     assert!(
         actions.iter().any(
@@ -357,6 +385,7 @@ fn forget_contact_state_clears_pending_router_state_before_re_add() {
         from: "bob".to_string(),
         data: packed_wire(0, Some(&[5; 1568])),
         envelope_session: None,
+        envelope: Default::default(),
     });
     assert!(
         actions
@@ -387,6 +416,7 @@ fn a_kem_ciphertext_on_the_wire_is_not_handed_to_the_platform() {
         from: "bob".to_string(),
         data: packed_wire(0, Some(&kem)),
         envelope_session: None,
+        envelope: Default::default(),
     });
     let printed = format!("{actions:?}");
     assert!(
@@ -404,6 +434,7 @@ fn test_message_received_malformed_payload_notifies_without_heal() {
         from: "bob".to_string(),
         data: vec![0u8; 4], // not a wire payload
         envelope_session: None,
+        envelope: Default::default(),
     });
     assert!(
         matches!(

@@ -35,7 +35,10 @@ mod device_keys;
 mod events;
 
 #[cfg(test)]
-use events::{GC_SWEEP_INTERVAL_MS, decrypted_actions};
+use events::GC_SWEEP_INTERVAL_MS;
+/// Read a kept message as the live path reads it (`Action::KeepOpened`).
+#[cfg(any(test, feature = "ios", feature = "mac", feature = "android"))]
+pub(crate) use events::decrypted_actions;
 
 // Keep the existing public Rust import paths for the event payload types.
 pub use super::session_bundle::{KyberBundleKeys, SessionBundle};
@@ -317,6 +320,12 @@ impl Orchestrator {
         self.opens.end(contact_id);
     }
 
+    /// Ask the platform about every message this process has not seen (`Action::CheckAckInDb`), from
+    /// the first launch on.
+    pub fn ask_about_every_message(&mut self) {
+        self.lifecycle.ask_about_every_message();
+    }
+
     pub fn ack_is_processed(&self, message_id: &str) -> crate::orchestration::AckCheckResult {
         self.lifecycle.ack_is_processed(message_id)
     }
@@ -568,6 +577,7 @@ impl Orchestrator {
                 contact_id: device.to_string(),
                 message_id: opener.message_id.clone(),
                 plaintext,
+                envelope: opener.envelope,
                 actions: processed,
             },
             device,
@@ -807,6 +817,7 @@ impl Orchestrator {
         let incoming = IncomingMessage {
             sender_certificate: None,
             envelope_session: Some(opened.session_id),
+            envelope: Default::default(),
             contact_id: opened.device,
             wire_payload: opened.body,
             message_id: message_id.to_string(),

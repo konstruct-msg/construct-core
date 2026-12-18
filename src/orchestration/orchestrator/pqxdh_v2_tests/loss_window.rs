@@ -10,12 +10,13 @@ struct Disk {
     session: Vec<u8>,
     state: Vec<u8>,
     processed: HashSet<String>,
+    /// What the core asked to keep and the app has not handled.
+    kept: Vec<(String, Vec<u8>)>,
     rows: Vec<Vec<u8>>,
 }
 
 impl Disk {
-    /// The effects in the core's order. `PersistAck` writes nothing here, as in both apps: the
-    /// mark goes in beside the row.
+    /// The effects in the core's order.
     fn carry_out(&mut self, actions: &[Action]) {
         for action in actions {
             match action {
@@ -23,14 +24,29 @@ impl Disk {
                     SecureStoreSlot::Session { .. } => self.session = data.as_ref().to_vec(),
                     SecureStoreSlot::OrchestratorState => self.state = data.as_ref().to_vec(),
                 },
+                Action::KeepOpened {
+                    message_id, frame, ..
+                } => {
+                    self.kept
+                        .push((message_id.clone(), frame.expose().to_vec()));
+                    self.processed.insert(message_id.clone());
+                }
                 Action::MessageDecrypted {
                     message_id, part, ..
                 } => {
                     self.rows.push(part.body.clone());
-                    self.processed.insert(message_id.clone());
+                    self.kept.retain(|(id, _)| id != message_id);
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// What a launch does first: what was kept and not handled is read again.
+    fn handle_kept(&mut self) {
+        for (id, frame) in self.kept.clone() {
+            let again = decrypted_actions("alice".into(), id, frame, Default::default());
+            self.carry_out(&again);
         }
     }
 }
@@ -43,17 +59,14 @@ fn kind(action: &Action) -> String {
 }
 
 /// The app dies after each effect in turn, starts again from its disk, and the server delivers the
-/// message once more. It must be in the transcript whatever the point.
+/// message once more. It is in the transcript once, whatever the point.
 ///
-/// KNOWN LOSS, todo 428: after the session is saved and before the row is, the key is spent and
-/// nothing holds the text, so the redelivery is `DuplicateDropped`. `should_panic` names the exact
-/// points; when the core stores the message before it gives the session out, this reddens — drop
-/// the attribute then.
+/// Until 0.108 two points lost it: the session with the spent key was saved and the row was not, so
+/// the redelivery was `DuplicateDropped` (todo 428).
 ///
-/// Mutation: in `decide_actions`, put what `decrypted_actions` returns before the router's saves —
-/// nothing is lost any more and this reddens.
+/// Mutation: in `decide_actions`, push `KeepOpened` after the router's actions — the first is the
+/// session's save, and it is lost after it.
 #[test]
-#[should_panic(expected = "lost after [\"SaveToSecureStore\", \"NotifyNewMessage\"]")]
 fn a_message_survives_the_app_dying_at_any_point() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
@@ -64,6 +77,7 @@ fn a_message_survives_the_app_dying_at_any_point() {
         session: bob.lifecycle.export_session_bytes_for("alice").unwrap(),
         state: bob.export_orchestrator_state_cfe().unwrap(),
         processed: HashSet::new(),
+        kept: Vec::new(),
         rows: Vec::new(),
     };
     let started_from = |disk: &Disk| {
@@ -93,6 +107,7 @@ fn a_message_survives_the_app_dying_at_any_point() {
     for done in 0..=effects.len() {
         let mut disk = disk.clone();
         disk.carry_out(&effects[..done]);
+        disk.handle_kept();
         let again = receive_again(&mut started_from(&disk), &disk, &wire);
         disk.carry_out(&again);
         match disk.rows.len() {

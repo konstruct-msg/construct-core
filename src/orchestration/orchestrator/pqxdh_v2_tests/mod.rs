@@ -125,6 +125,7 @@ fn deliver(bob: &mut Orchestrator, from: &str, id: &str, wire: Vec<u8>) -> Vec<A
         from: from.to_string(),
         data: wire,
         envelope_session: None,
+        envelope: Default::default(),
     })
 }
 
@@ -193,6 +194,7 @@ fn deliver_sealed(
         from: from.to_string(),
         data: wire,
         envelope_session: None,
+        envelope: Default::default(),
     })
 }
 
@@ -273,6 +275,7 @@ fn deliver_envelope(
         data: opened.body.clone(),
         sender_certificate: None,
         envelope_session: Some(opened.session_id.clone()),
+        envelope: Default::default(),
     });
     (opened, actions)
 }

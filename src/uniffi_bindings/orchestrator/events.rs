@@ -5,7 +5,7 @@ use super::super::sealed::SenderCertificate;
 use super::OrchestratorCore;
 
 pub use crate::knst::ControlType;
-pub use crate::orchestration::MessagePart;
+pub use crate::orchestration::{EnvelopeFacts, MessagePart};
 
 // These are the UDL-exposed counterparts of the Rust-internal
 // `orchestration::IncomingEvent` and `orchestration::Action` enums.
@@ -19,6 +19,7 @@ pub enum CfeIncomingEvent {
         data: Vec<u8>,
         sender_certificate: Option<SenderCertificate>,
         envelope_session: Option<String>,
+        envelope: EnvelopeFacts,
     },
     OutgoingMessage {
         contact_id: String,
@@ -85,12 +86,14 @@ impl CfeIncomingEvent {
                 data,
                 sender_certificate,
                 envelope_session,
+                envelope,
             } => MessageReceived {
                 message_id,
                 from,
                 data,
                 sender_certificate: sender_certificate.map(Box::new),
                 envelope_session,
+                envelope,
             },
             Self::OutgoingMessage {
                 contact_id,
@@ -187,6 +190,7 @@ pub enum CfeAction {
         contact_id: String,
         message_id: String,
         part: MessagePart,
+        envelope: EnvelopeFacts,
     },
     SaveToSecureStore {
         slot: CfeSecureStoreSlot,
@@ -204,6 +208,7 @@ pub enum CfeAction {
     },
     DuplicateDropped {
         message_id: String,
+        recorded: bool,
     },
     MalformedDropped {
         message_id: String,
@@ -236,18 +241,21 @@ pub enum CfeAction {
         contact_id: String,
         message_id: String,
         proto_bytes: Vec<u8>,
+        envelope: EnvelopeFacts,
     },
     ControlFrameDecrypted {
         contact_id: String,
         message_id: String,
         control: ControlType,
         body: Vec<u8>,
+        envelope: EnvelopeFacts,
     },
     UnsupportedMessage {
         contact_id: String,
         message_id: String,
         e2e_message_id: String,
         content_type: u8,
+        envelope: EnvelopeFacts,
     },
     /// Platform must query its persistent ACK store for `message_id`.
     CheckAckInDb {
@@ -298,17 +306,21 @@ pub enum CfeAction {
 }
 
 impl CfeAction {
-    pub(super) fn from_action(action: crate::orchestration::Action) -> Self {
+    /// `None` for what the bindings carry out themselves.
+    fn from_action(action: crate::orchestration::Action) -> Option<Self> {
         use crate::orchestration::Action::*;
-        match action {
+        Some(match action {
+            KeepOpened { .. } => return None,
             MessageDecrypted {
                 contact_id,
                 message_id,
                 part,
+                envelope,
             } => Self::MessageDecrypted {
                 contact_id,
                 message_id,
                 part,
+                envelope,
             },
             SaveToSecureStore { slot, data } => Self::SaveToSecureStore {
                 slot: slot.into(),
@@ -323,7 +335,13 @@ impl CfeAction {
             },
             PruneAckStore { cutoff_ts } => Self::PruneAckStore { cutoff_ts },
             MarkMessageDelivered { message_id } => Self::MarkMessageDelivered { message_id },
-            DuplicateDropped { message_id } => Self::DuplicateDropped { message_id },
+            DuplicateDropped {
+                message_id,
+                recorded,
+            } => Self::DuplicateDropped {
+                message_id,
+                recorded,
+            },
             MalformedDropped { message_id } => Self::MalformedDropped { message_id },
             OpenReceiving { contact_id } => Self::OpenReceiving { contact_id },
             SendEncryptedMessage {
@@ -370,32 +388,38 @@ impl CfeAction {
                 contact_id,
                 message_id,
                 proto_bytes,
+                envelope,
             } => Self::CallSignalDecrypted {
                 contact_id,
                 message_id,
                 proto_bytes,
+                envelope,
             },
             ControlFrameDecrypted {
                 contact_id,
                 message_id,
                 control,
                 body,
+                envelope,
             } => Self::ControlFrameDecrypted {
                 contact_id,
                 message_id,
                 control,
                 body,
+                envelope,
             },
             UnsupportedMessage {
                 contact_id,
                 message_id,
                 e2e_message_id,
                 content_type,
+                envelope,
             } => Self::UnsupportedMessage {
                 contact_id,
                 message_id,
                 e2e_message_id,
                 content_type,
+                envelope,
             },
             CheckAckInDb { message_id } => Self::CheckAckInDb { message_id },
             OpenSession { contact_id } => Self::OpenSession { contact_id },
@@ -409,15 +433,20 @@ impl CfeAction {
                 contact_id,
                 queued_count,
             },
-        }
+        })
     }
+}
+
+pub(super) fn for_platform(actions: Vec<crate::orchestration::Action>) -> Vec<CfeAction> {
+    actions
+        .into_iter()
+        .filter_map(CfeAction::from_action)
+        .collect()
 }
 
 impl OrchestratorCore {
     pub fn handle_event(&self, event: CfeIncomingEvent) -> Result<Vec<CfeAction>, CryptoError> {
-        let incoming = event.into_incoming_event();
-        let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let actions = orch.handle_event(incoming);
-        Ok(actions.into_iter().map(CfeAction::from_action).collect())
+        self.carry_out(event.into_incoming_event())
+            .map(for_platform)
     }
 }

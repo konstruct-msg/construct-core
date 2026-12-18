@@ -29,10 +29,11 @@ pub use error::StoreError;
 pub use model::{
     CallRecord, Chat, ChatMedia, Contact, DeliveryStatus, IdentityKeyPin, IssuedInvite, KvEntry,
     LostMessage, MediaEntry, MediaKind, MediaOwner, Message, MessagePart, Note, NoteMedia,
-    OwnProfile, PartOutcome, PeerDevice, PendingResend, Reaction, SearchHit, delivery,
+    OpenedMessage, OwnProfile, PartOutcome, PeerDevice, PendingResend, Reaction, SearchHit,
+    delivery,
 };
 pub use observer::{Change, StoreObserver, Table};
-pub use store::{HistoryBatch, HistoryReaction, Insert, PendingPhotoUpload, Store};
+pub use store::{HistoryBatch, HistoryReaction, Insert, OpenedAgain, PendingPhotoUpload, Store};
 
 /// Length of the store key, in bytes.
 pub const KEY_LEN: usize = 32;

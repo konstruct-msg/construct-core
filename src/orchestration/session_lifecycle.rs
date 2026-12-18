@@ -266,6 +266,10 @@ impl SessionLifecycleManager {
         self.ack_store.mark_processed(message_id)
     }
 
+    pub(super) fn ask_about_every_message(&mut self) {
+        self.ack_store.ask_on_every_miss();
+    }
+
     pub(super) fn prune_expired_acks(&self) -> Vec<Action> {
         self.ack_store.prune_expired()
     }

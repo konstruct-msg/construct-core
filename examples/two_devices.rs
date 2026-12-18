@@ -486,6 +486,7 @@ impl Server {
             data: d.payload,
             sender_certificate: Some(Box::new(d.certificate)),
             envelope_session: None,
+            envelope: Default::default(),
         });
         execute(device, self, actions);
     }
@@ -622,6 +623,7 @@ fn execute(device: &mut Device, server: &mut Server, actions: Vec<Action>) {
                 contact_id,
                 message_id,
                 part,
+                envelope: _,
             } => {
                 println!(
                     "    {} ✉ от {} [{message_id}]: {:?}",
@@ -642,6 +644,18 @@ fn execute(device: &mut Device, server: &mut Server, actions: Vec<Action>) {
                     "    {} ✓ сессия с {} установлена",
                     device.label,
                     short(&contact_id)
+                );
+            }
+            Action::KeepOpened {
+                message_id, frame, ..
+            } => {
+                // Идёт раньше сохранения сессии: после него ключ сообщения потрачен на диске, и
+                // открыть его снова нечем. В приложении это делает само ядро (`keep_opened_in`),
+                // платформа такого действия не видит.
+                println!(
+                    "    {} ⟶ база[opened_messages] = {message_id}, {} байт — до сессии",
+                    device.label,
+                    frame.len()
                 );
             }
             Action::PersistAck {
@@ -671,7 +685,10 @@ fn execute(device: &mut Device, server: &mut Server, actions: Vec<Action>) {
                 });
                 execute(device, server, next);
             }
-            Action::DuplicateDropped { message_id } => {
+            Action::DuplicateDropped {
+                message_id,
+                recorded: _,
+            } => {
                 println!(
                     "    {}: {message_id} уже обработано — отброшено, пользователь не увидит",
                     device.label

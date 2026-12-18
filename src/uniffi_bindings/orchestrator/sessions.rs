@@ -9,6 +9,7 @@ use super::super::protocol::{
 };
 use super::super::sealed::SenderCertificate;
 
+use super::events::for_platform;
 use super::{CfeAction, OrchestratorCore};
 
 /// Generate a cryptographically random 32-byte storage key.
@@ -66,8 +67,9 @@ impl OrchestratorCore {
             })
     }
 
+    /// Refused while a message its keys opened waits to be written (`StoreUnavailable`).
     pub fn export_session(&self, contact_id: String) -> Result<Vec<u8>, CryptoError> {
-        let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let orch = self.settled()?;
         orch.export_session_cfe(&contact_id)
             .map_err(|_| CryptoError::SessionNotFound)
     }
@@ -244,23 +246,24 @@ impl OrchestratorCore {
 
     /// Open a receiving session from what the core holds under `device`. See
     /// `Orchestrator::open_receiving`.
-    pub fn open_receiving(&self, device: String) -> ReceivingOpenResult {
-        let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+    ///
+    /// `StoreUnavailable`: what it opened could not be written. Nothing is lost and nothing is given
+    /// up — the answer comes with the next event that can write it.
+    pub fn open_receiving(&self, device: String) -> Result<ReceivingOpenResult, CryptoError> {
+        let mut orch = self.settled()?;
         let open = orch.open_receiving(&device);
-        ReceivingOpenResult {
+        // Before the burned prekeys are taken: they may go only once the message they opened is kept.
+        let actions = self.answer(&mut orch, open.actions).map(for_platform)?;
+        Ok(ReceivingOpenResult {
             opened_device: open.opened_device,
             opener_message_id: open.opener_message_id,
-            actions: open
-                .actions
-                .into_iter()
-                .map(CfeAction::from_action)
-                .collect(),
+            actions,
             tried_message_ids: open.tried_message_ids,
             dropped_message_ids: open.dropped_message_ids,
             last_error: open.last_error,
             kyber_prekeys: orch.take_kyber_prekeys_to_persist(),
             awaiting_server_key: open.awaiting_server_key,
-        }
+        })
     }
 
     /// RESPONDER init of one message outside the queue, from the key its sender certificate names.
@@ -291,7 +294,8 @@ impl OrchestratorCore {
         contact_id: String,
         plaintext: Vec<u8>,
     ) -> Result<Vec<u8>, CryptoError> {
-        let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        // The session moved by it must be saved, and cannot be while an opened message waits.
+        let mut orch = self.settled()?;
         orch.encrypt_bytes_for(&contact_id, &plaintext)
             .map_err(|e| CryptoError::EncryptionFailed { detail: e })
     }
@@ -320,12 +324,10 @@ impl OrchestratorCore {
 
     /// The person reset the session with `contact_id`. See `Orchestrator::retire_session`: local,
     /// nothing is sent, the next send opens a new state. Execute the returned save.
-    pub fn retire_session(&self, contact_id: String) -> Vec<CfeAction> {
-        let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        orch.retire_session(&contact_id)
-            .into_iter()
-            .map(CfeAction::from_action)
-            .collect()
+    pub fn retire_session(&self, contact_id: String) -> Result<Vec<CfeAction>, CryptoError> {
+        let mut orch = self.settled()?;
+        let actions = orch.retire_session(&contact_id);
+        self.answer(&mut orch, actions).map(for_platform)
     }
 
     /// Drop every piece of local orchestration state this core holds about `contact_id`.

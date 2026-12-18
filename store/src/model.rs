@@ -340,3 +340,20 @@ pub struct NoteMedia {
     pub kind: MediaKind,
     pub byte_size: i64,
 }
+
+/// A message the core opened and the client has not handled yet (`Store::keep_opened`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedMessage {
+    /// The envelope's id, exactly as the server gave it.
+    pub message_id: String,
+    /// The device that wrote it.
+    pub contact_id: String,
+    /// The plaintext as it came, its KNST header included: whoever reads it again reads it as the
+    /// first time.
+    pub frame: Vec<u8>,
+    /// What the envelope said and the plaintext does not.
+    pub account_id: String,
+    pub sent_at: i64,
+    pub order_key: String,
+    pub own_copy: bool,
+}

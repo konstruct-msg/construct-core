@@ -219,8 +219,9 @@ fn after_a_restart_the_platforms_ack_store_decides() {
     );
     assert!(saves_state(&read), "{read:?}");
     assert!(
-        matches!(read.first(), Some(Action::PersistAck { message_id, .. }) if message_id == "m2"),
-        "the resumed read persists its ACK before the other effects: {read:?}"
+        matches!(&read[..], [Action::KeepOpened { message_id: kept, .. }, Action::PersistAck { message_id, .. }, ..]
+            if kept == "m2" && message_id == "m2"),
+        "the resumed read keeps the message and its ACK before the other effects: {read:?}"
     );
     assert!(matches!(
         bob.ack_is_processed("m2"),
@@ -236,7 +237,7 @@ fn after_a_restart_the_platforms_ack_store_decides() {
     });
     assert!(
         dup.iter()
-            .any(|a| matches!(a, Action::DuplicateDropped { message_id } if message_id == "m3"))
+            .any(|a| matches!(a, Action::DuplicateDropped { message_id, recorded: true } if message_id == "m3"))
     );
     assert!(!saves_state(&dup), "{dup:?}");
     assert!(

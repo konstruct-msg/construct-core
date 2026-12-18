@@ -878,7 +878,7 @@ fn the_first_message_coming_round_again_is_a_duplicate() {
     let again = receive(&mut bob, &alice, &alice_id, &server, "m0-copy", m0);
     assert!(
         again.iter().any(
-            |a| matches!(a, Action::DuplicateDropped { message_id } if message_id == "m0-copy")
+            |a| matches!(a, Action::DuplicateDropped { message_id, recorded: false } if message_id == "m0-copy")
         ),
         "{again:?}"
     );
