@@ -1,6 +1,6 @@
 [package]
 name = "construct-store"
-version = "0.28.1"
+version = "0.28.2"
 authors = ["Construct Team"]
 edition = "2024"
 rust-version = "1.100"
@@ -15,7 +15,8 @@ default = []
 vendored-openssl = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 
 [dependencies]
-aes-gcm = "0.10"
+# 0.11: the core and the store open files with the same one; see the core's Cargo.toml.
+aes-gcm = { version = "0.11", features = ["zeroize"] }
 construct-rules = { path = "../rules" }
 rand = "0.8"
 # `links = "sqlite3"` allows one libsqlite3-sys per resolve. 0.32 (libsqlite3-sys 0.30) was held by

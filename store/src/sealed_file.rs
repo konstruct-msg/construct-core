@@ -17,7 +17,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use aes_gcm::aead::{Aead, Payload};
-use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+use aes_gcm::{Aes256Gcm, KeyInit};
 use rand::RngCore;
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -482,7 +482,7 @@ fn seal_chunk(
     let nonce = chunk_nonce(file_nonce, index);
     cipher
         .encrypt(
-            Nonce::from_slice(&nonce),
+            (&nonce).into(),
             Payload {
                 msg: plaintext,
                 aad: &associated_data(context, index, final_chunk),
@@ -506,7 +506,7 @@ fn open_chunk(
     let nonce = chunk_nonce(file_nonce, index);
     cipher
         .decrypt(
-            Nonce::from_slice(&nonce),
+            (&nonce).into(),
             Payload {
                 msg: chunk,
                 aad: &associated_data(context, index, final_chunk),

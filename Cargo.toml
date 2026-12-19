@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "construct-core"
-version = "0.110.0"
+version = "0.110.1"
 authors = ["Construct Team"]
 edition = "2024"
 rust-version = "1.100"
@@ -65,7 +65,9 @@ crc32fast = "1.3"
 x25519-dalek = { version = "2.0", features = ["reusable_secrets", "static_secrets"] }
 ed25519-dalek = { version = "2.0", features = ["std", "rand_core"] }
 curve25519-dalek = { version = "4", features = ["digest", "rand_core"] }
-aes-gcm = "0.10"
+# 0.11 and not 0.10: it uses the ARM crypto instructions by itself, checked at run time. 0.10 needs
+# `--cfg aes_armv8 --cfg polyval_armv8` in every build's RUSTFLAGS, and nobody set them (todo 432).
+aes-gcm = { version = "0.11", features = ["zeroize"] }
 chacha20poly1305 = { version = "0.10", features = ["std", "getrandom"] }
 hkdf = "0.12"
 hmac = "0.12"
@@ -125,6 +127,11 @@ construct-server-trust = { path = "server-trust" }
 construct-rules = { path = "rules" }
 construct-veil = { git = "https://github.com/konstruct-msg/construct-veil", rev = "a55b45542ff59324188369bb1d4912c338bc36a9", features = ["ffi"], optional = true }
 
+# SHA-256 through the ARM instructions, checked at run time; sha2 0.10 has them behind `asm`
+# (todo 432). Cargo unifies features, so every sha2 0.10 in the library gets it: HKDF, MLS, dalek.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+sha2 = { version = "0.10", features = ["asm"] }
+
 [dev-dependencies]
 tempfile = "3"
 # openmls `test-utils` lives here, not in [dependencies]: the MLS unit tests need
@@ -157,7 +164,7 @@ swift = true
 
 
 [profile.release]
-opt-level = "z"     # optimize for binary size (vs speed)
+opt-level = "z"     # optimize for binary size; the crates that encrypt are below
 # thin LTO: cross-crate dead-code strip without fat objects. `cargo build` does NOT apply it here:
 # the library is rlib + staticlib + cdylib, LTO cannot produce an rlib, and cargo drops the flag
 # without a word. Until 2026-11-24 every shipped library was built that way. A release library is
@@ -167,6 +174,35 @@ lto = "thin"
 codegen-units = 1   # single unit = better optimization (slower compile)
 strip = "debuginfo" # strip DWARF debug info only; keep symbol table for C FFI exports
 panic = "abort"     # no unwinding machinery (~10-15% smaller)
+
+# What encrypts is built for speed, the rest for size. Measured on a Redmi Note 8 Pro (todo 432):
+# sealing 5 MB of media 210 → 12.5 ms, a text message 50 → 12 µs, for 0.5 MB more per architecture
+# in a compressed APK. The generic code of `aes-gcm`, `hkdf` and the like is compiled inside the crate
+# that calls it, hence the core and the store here; with `z` there the AES instructions are not
+# inlined and 0.11 is slower than software 0.10. SQLCipher at 3 measured the same as at `z`.
+# CI fails if rustc was not given the flag.
+[profile.release.package.construct-core]
+opt-level = 3
+[profile.release.package.construct-store]
+opt-level = 3
+[profile.release.package.aes]
+opt-level = 3
+[profile.release.package.chacha20]
+opt-level = 3
+[profile.release.package.curve25519-dalek]
+opt-level = 3
+[profile.release.package.keccak]
+opt-level = 3
+[profile.release.package.ml-dsa]
+opt-level = 3
+[profile.release.package.ml-kem]
+opt-level = 3
+[profile.release.package.poly1305]
+opt-level = 3
+[profile.release.package.polyval]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
 
 # Host-side build tooling — build scripts and proc-macro dylibs — is not what ships, and
 # `strip` above corrupts it: since the 2026-09 toolchain, a stripped proc-macro dylib fails
