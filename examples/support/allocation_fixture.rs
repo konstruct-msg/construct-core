@@ -286,7 +286,7 @@ pub fn validate_actions(actions: &[Action], plaintext: &[u8], id: &str) {
     assert!(actions.iter().any(|a| matches!(a, Action::SaveToSecureStore { slot: SecureStoreSlot::Session { .. }, data } if !data.is_empty())));
     assert!(!actions.iter().any(|a| matches!(
         a,
-        Action::DuplicateDropped { .. } | Action::NotifyError { .. } | Action::CheckAckInDb { .. }
+        Action::DuplicateDropped { .. } | Action::NotifyError { .. }
     )));
 }
 

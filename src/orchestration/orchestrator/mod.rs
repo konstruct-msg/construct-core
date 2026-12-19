@@ -23,7 +23,9 @@ use crate::orchestration::clock::{Clock, system_clock};
 #[cfg(test)]
 use crate::orchestration::decryption_error::DecryptionError;
 use crate::orchestration::decryption_error::DecryptionErrorHint;
-use crate::orchestration::message_router::{IncomingMessage, MessageRouter, RoutingDecision};
+use crate::orchestration::message_router::{
+    IncomingMessage, MessageRouter, RoutingDecision, mark_processed,
+};
 use crate::orchestration::opens_in_flight::OpensInFlight;
 use crate::orchestration::send_plan::plan_send;
 use crate::orchestration::session_lifecycle::SessionLifecycleManager;
@@ -320,20 +322,6 @@ impl Orchestrator {
         self.opens.end(contact_id);
     }
 
-    /// Ask the platform about every message this process has not seen (`Action::CheckAckInDb`), from
-    /// the first launch on.
-    pub fn ask_about_every_message(&mut self) {
-        self.lifecycle.ask_about_every_message();
-    }
-
-    pub fn ack_is_processed(&self, message_id: &str) -> crate::orchestration::AckCheckResult {
-        self.lifecycle.ack_is_processed(message_id)
-    }
-
-    pub fn ack_mark_processed(&mut self, message_id: &str) -> Vec<crate::orchestration::Action> {
-        self.lifecycle.ack_mark_processed(message_id)
-    }
-
     /// Export the full orchestrator coordination state as a CFE binary blob.
     ///
     /// Captures the identity pins, the prekey epochs and the envelope book. Persist under
@@ -541,7 +529,7 @@ impl Orchestrator {
                 hint,
             ));
             // Given up is answered: a redelivery is a duplicate, not a second open or error.
-            actions.extend(self.lifecycle.ack_mark_processed(&message.message_id));
+            actions.push(mark_processed(&message.message_id));
         }
         let dropped = given_up
             .into_iter()
@@ -571,7 +559,7 @@ impl Orchestrator {
 
         // The opener is a message like any other from here on: recorded as processed, and
         // answered with what a live decrypt of it would be answered with.
-        let processed = self.lifecycle.ack_mark_processed(&opener.message_id);
+        let processed = vec![mark_processed(&opener.message_id)];
         actions.extend(self.decide_actions(
             RoutingDecision::Decrypted {
                 contact_id: device.to_string(),
@@ -772,9 +760,8 @@ impl Orchestrator {
     ) -> PeekVerdict {
         use crate::crypto::sealed_sender::sealed_inner::{SealedInner, SealedRoute};
 
-        // No ACK cache check: the exported state carries none (`processed_ids` is written
-        // empty), and the app's processed ids live in its own store. What the app read is known
-        // here only by its key being spent.
+        // The app's record of what it processed is in its own store. What it read is known here only
+        // by its key being spent.
         match SealedInner::read(sealed_inner).map(|inner| inner.route) {
             Some(SealedRoute::SessionEnvelope(envelope)) => {
                 self.peek_envelope(message_id, envelope, load_session)
@@ -823,10 +810,7 @@ impl Orchestrator {
             message_id: message_id.to_string(),
             msg_number,
         };
-        match self
-            .router
-            .route_after_ack_check(&mut self.lifecycle, &incoming)
-        {
+        match self.router.route_message(&mut self.lifecycle, &incoming) {
             RoutingDecision::Decrypted { mut plaintext, .. } => peek_verdict(&mut plaintext),
             // The key is already spent: the app read it first.
             RoutingDecision::Duplicate { .. } => PeekVerdict::AlreadyHandled,

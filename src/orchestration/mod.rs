@@ -6,10 +6,9 @@
 /// orchestration/
 ///   actions          — Action + IncomingEvent enums
 ///   clock            — Clock trait + SystemClock + MockClock (time injection)
-///   ack_store        — ACK deduplication
 ///   session_lifecycle— The sessions held, current and previous states: encrypt/decrypt, retire
 ///   opens_in_flight  — One session open at a time per device
-///   message_router   — Incoming message → dedup, session lookup, decrypt → RoutingDecision
+///   message_router   — Incoming message → session lookup, decrypt → RoutingDecision
 ///   decryption_error — "I could not read your message": the sealed error that replaced END_SESSION
 ///   initiation_plan  — Whether to open a session with a device now
 ///   receiving_init_plan — Which message can open a session
@@ -17,7 +16,6 @@
 ///   pq_prekey_plan   — Which Kyber prekey an initiator encapsulates to, or why no session opens
 ///   orchestrator     — handle_event: every event in, every Action out
 /// ```
-pub mod ack_store;
 pub mod actions;
 pub mod clock;
 /// Wire payload for the `DECRYPTION_ERROR` control message.
@@ -38,7 +36,6 @@ mod session_bundle;
 pub mod session_lifecycle;
 pub mod stale_spk_plan;
 
-pub use ack_store::{AckCheckResult, AckStore};
 pub use actions::{Action, EnvelopeFacts, IncomingEvent, MessagePart, SecureStoreSlot};
 pub use clock::{Clock, SystemClock, system_clock};
 pub use initiation_plan::{InitiationContext, InitiationDecision, plan_initiation};

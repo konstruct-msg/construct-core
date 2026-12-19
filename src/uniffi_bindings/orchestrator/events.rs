@@ -58,11 +58,6 @@ pub enum CfeIncomingEvent {
     TimerFired {
         timer_id: String,
     },
-    /// Platform ACK DB lookup result — response to `CheckAckInDb` action.
-    AckDbResult {
-        message_id: String,
-        is_processed: bool,
-    },
     HeartbeatReceived {
         contact_id: String,
         message_id: String,
@@ -136,13 +131,6 @@ impl CfeIncomingEvent {
             Self::NetworkReconnected => NetworkReconnected,
             Self::AppLaunched => AppLaunched,
             Self::TimerFired { timer_id } => TimerFired { timer_id },
-            Self::AckDbResult {
-                message_id,
-                is_processed,
-            } => AckDbResult {
-                message_id,
-                is_processed,
-            },
             Self::HeartbeatReceived {
                 contact_id,
                 message_id,
@@ -195,13 +183,6 @@ pub enum CfeAction {
     SaveToSecureStore {
         slot: CfeSecureStoreSlot,
         data: Vec<u8>,
-    },
-    PersistAck {
-        message_id: String,
-        timestamp: u64,
-    },
-    PruneAckStore {
-        cutoff_ts: u64,
     },
     MarkMessageDelivered {
         message_id: String,
@@ -257,10 +238,6 @@ pub enum CfeAction {
         content_type: u8,
         envelope: EnvelopeFacts,
     },
-    /// Platform must query its persistent ACK store for `message_id`.
-    CheckAckInDb {
-        message_id: String,
-    },
     /// Open a session with `contact_id` now, as INITIATOR, over the one held: `reopen_session`.
     /// Nothing is announced — the handshake header rides on the next message. The PQXDH v2
     /// upgrade sweep asks this for classical sessions, and `SessionNeeded` for a first send.
@@ -310,7 +287,7 @@ impl CfeAction {
     fn from_action(action: crate::orchestration::Action) -> Option<Self> {
         use crate::orchestration::Action::*;
         Some(match action {
-            KeepOpened { .. } => return None,
+            KeepOpened { .. } | MarkProcessed { .. } | ForgetProcessed { .. } => return None,
             MessageDecrypted {
                 contact_id,
                 message_id,
@@ -326,14 +303,6 @@ impl CfeAction {
                 slot: slot.into(),
                 data: data.into_vec(),
             },
-            PersistAck {
-                message_id,
-                timestamp,
-            } => Self::PersistAck {
-                message_id,
-                timestamp,
-            },
-            PruneAckStore { cutoff_ts } => Self::PruneAckStore { cutoff_ts },
             MarkMessageDelivered { message_id } => Self::MarkMessageDelivered { message_id },
             DuplicateDropped {
                 message_id,
@@ -421,7 +390,6 @@ impl CfeAction {
                 content_type,
                 envelope,
             },
-            CheckAckInDb { message_id } => Self::CheckAckInDb { message_id },
             OpenSession { contact_id } => Self::OpenSession { contact_id },
             OpenInFlight { contact_id } => Self::OpenInFlight { contact_id },
             SessionHeld { contact_id } => Self::SessionHeld { contact_id },

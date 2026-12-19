@@ -802,6 +802,9 @@ fn queued_first_message(id: &str, from: &str) -> CfeIncomingEvent {
 #[test]
 fn forget_contact_state_is_reachable_and_outlives_remove_session() {
     let core = make_orchestrator("alice");
+    core.keep_opened_in(std::sync::Arc::new(
+        crate::local_store_bindings::LocalStore::in_memory(vec![0x42; 32]).unwrap(),
+    ));
 
     // A backlog carrier lands with no session: queued, and a bundle fetch requested.
     let actions = core

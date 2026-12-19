@@ -1093,12 +1093,7 @@ fn nothing_waits_behind_an_open_the_last_run_left() {
     bob.reopen_session_with_bundle("zed", x3dh, kyber, false)
         .unwrap();
     let first = bob.encrypt_text_for("zed", b"first").unwrap();
-    // The platform's store has not seen it either.
-    deliver(&mut restarted, "bob", "m1", first);
-    let answer = restarted.handle_event(IncomingEvent::AckDbResult {
-        message_id: "m1".to_string(),
-        is_processed: false,
-    });
+    let answer = deliver(&mut restarted, "bob", "m1", first);
     assert!(
         matches!(answer.first(), Some(Action::OpenReceiving { contact_id }) if contact_id == "bob"),
         "{answer:?}"

@@ -1,19 +1,20 @@
 /// Message Router — Rust port of Swift `MessageRouter`.
 ///
 /// The Decision Engine: receives a raw incoming message, runs it through
-/// deduplication, session lookup, and decryption, and returns a
+/// session lookup and decryption, and returns a
 /// `RoutingDecision` describing what happened plus `Vec<Action>` for the
 /// platform to execute.
 ///
 /// No I/O is performed here. All side-effects are expressed as `Action` values
 /// returned to the caller (Swift / Kotlin).
 ///
+/// Whether a message was processed before is not asked here: who carries out the actions keeps that
+/// record (`Action::MarkProcessed`) and does not hand a recorded message in.
+///
 /// ## State machine per message
 ///
 /// ```text
 /// message arrives
-///   │
-///   ├─ is_duplicate? → Duplicate
 ///   │
 ///   ├─ no session, carries the handshake header?
 ///   │     └─ enqueue → NeedSessionInit (open from it)
@@ -69,20 +70,22 @@ pub enum RoutingDecision {
         envelope_session: Option<String>,
         reason: String,
     },
-    /// Message already processed — discard. `actions` is what recording it as processed asked
-    /// for, when this copy was the first the ACK store saw (a consumed key, not a cache hit).
-    /// `recorded`: see `Action::DuplicateDropped`.
+    /// Its ratchet key is already used — discard. `actions` records it as processed.
     Duplicate {
         message_id: String,
-        recorded: bool,
         actions: Vec<Action>,
     },
-    /// ACK status unknown — buffered pending a DB check (platform feeds back `AckDbResult`).
-    PendingAckCheck { message_id: String },
     /// Pending queue for this contact is full — apply backpressure.
     QueueFull { contact_id: String },
     /// Unrecoverable routing error.
     Error { message: String },
+}
+
+/// The record that `message_id` was processed (`Action::MarkProcessed`).
+pub(super) fn mark_processed(message_id: &str) -> Action {
+    Action::MarkProcessed {
+        message_id: message_id.to_string(),
+    }
 }
 
 /// Whether `msg`'s header is a session opener — the classifier `open_receiving` uses, over
@@ -131,9 +134,6 @@ pub struct MessageRouter {
     /// Per-contact queues for messages that arrived before session init.
     pending_queues: HashMap<String, VecDeque<QueuedMessage>>,
     max_pending_per_user: usize,
-    /// Messages awaiting a platform DB ACK-check response.
-    /// Key = message_id, Value = the buffered IncomingMessage.
-    pending_ack_checks: HashMap<String, IncomingMessage>,
     clock: std::sync::Arc<dyn crate::orchestration::clock::Clock>,
 }
 
@@ -156,7 +156,6 @@ impl MessageRouter {
         Self {
             pending_queues: HashMap::new(),
             max_pending_per_user: MAX_PENDING_PER_USER,
-            pending_ack_checks: HashMap::new(),
             clock,
         }
     }
@@ -185,29 +184,54 @@ impl MessageRouter {
         lifecycle: &mut SessionLifecycleManager,
         msg: &IncomingMessage,
     ) -> RoutingDecision {
-        // ── 1. ACK deduplication ──────────────────────────────────────────────
-        use crate::orchestration::ack_store::AckCheckResult;
-        match lifecycle.ack_is_processed(&msg.message_id) {
-            AckCheckResult::InCache => {
-                return RoutingDecision::Duplicate {
-                    message_id: msg.message_id.clone(),
-                    recorded: true,
-                    actions: Vec::new(),
-                };
-            }
-            AckCheckResult::NeedDbCheck => {
-                // L1 cache miss after restart — buffer and ask platform to check L2 (DB).
-                self.pending_ack_checks
-                    .insert(msg.message_id.clone(), msg.clone());
-                return RoutingDecision::PendingAckCheck {
-                    message_id: msg.message_id.clone(),
-                };
-            }
-            AckCheckResult::NotProcessed => {}
+        // ── 1. A handshake with nothing to open it on ────────────────────────
+        let opener = opens_session(msg);
+        if opener && !lifecycle.has_active_session(&msg.contact_id) {
+            return self.enqueue_or_reject(lifecycle, msg);
         }
-
-        // Steps 2-4 shared with `resume_after_ack_check`.
-        self.route_after_ack_check(lifecycle, msg)
+        // ── 2. Decrypt on any state held ──────────────────────────────────────
+        match lifecycle.decrypt_wire_payload(&msg.contact_id, &msg.wire_payload) {
+            Ok(result) => {
+                let mut actions = vec![mark_processed(&msg.message_id)];
+                actions.extend(result.actions);
+                RoutingDecision::Decrypted {
+                    contact_id: msg.contact_id.clone(),
+                    message_id: msg.message_id.clone(),
+                    plaintext: result.plaintext,
+                    envelope: msg.envelope.clone(),
+                    actions,
+                }
+            }
+            Err(e) if e.starts_with(MESSAGE_KEY_CONSUMED) => {
+                // Already decrypted, and nobody recorded it: a duplicate, not a desync. Recorded now,
+                // so the next copy does not come here.
+                tracing::info!(
+                    target: "crypto::router",
+                    contact_id = %msg.contact_id,
+                    message_id = %msg.message_id,
+                    msg_number = msg.msg_number,
+                    "decrypt found the key already consumed — duplicate, session kept"
+                );
+                RoutingDecision::Duplicate {
+                    message_id: msg.message_id.clone(),
+                    actions: vec![mark_processed(&msg.message_id)],
+                }
+            }
+            // No state we hold is the one it was written on, and it says how to build that one:
+            // the peer opened a new session. It waits for the open like any first message, and
+            // the state it opens becomes current, the old one previous.
+            Err(_) if opener => self.enqueue_or_reject(lifecycle, msg),
+            Err(e) => RoutingDecision::DecryptionErrorNeeded {
+                contact_id: msg.contact_id.clone(),
+                message_id: msg.message_id.clone(),
+                ratchet_key: crate::wire_payload::unpack(&msg.wire_payload)
+                    .ok()
+                    .map(|header| header.dh_public_key.to_vec()),
+                writer_certificate: msg.sender_certificate.clone().map(Box::new),
+                envelope_session: msg.envelope_session.clone(),
+                reason: e,
+            },
+        }
     }
 
     // ── Drain pending queue after session init ────────────────────────────────
@@ -309,101 +333,6 @@ impl MessageRouter {
     /// add to take the RESPONDER path.
     pub fn forget_contact(&mut self, contact_id: &str) {
         self.pending_queues.remove(contact_id);
-        self.pending_ack_checks
-            .retain(|_, msg| msg.contact_id != contact_id);
-    }
-
-    /// Handle the platform's response to `Action::CheckAckInDb`.
-    ///
-    /// - `is_processed = true`  → duplicate; returns `RoutingDecision::Duplicate`.
-    /// - `is_processed = false` → re-routes the buffered message, skipping the ACK check.
-    pub fn resume_after_ack_check(
-        &mut self,
-        message_id: &str,
-        is_processed: bool,
-        lifecycle: &mut SessionLifecycleManager,
-    ) -> RoutingDecision {
-        let Some(buffered_msg) = self.pending_ack_checks.remove(message_id) else {
-            return RoutingDecision::Error {
-                message: format!(
-                    "No buffered message for AckDbResult message_id={}",
-                    message_id
-                ),
-            };
-        };
-
-        if is_processed {
-            return RoutingDecision::Duplicate {
-                message_id: message_id.to_string(),
-                recorded: true,
-                actions: Vec::new(),
-            };
-        }
-
-        // DB confirmed not a duplicate — route from step 2 (skip ACK check).
-        self.route_after_ack_check(lifecycle, &buffered_msg)
-    }
-
-    /// Route steps 2-4 (post-ACK-check). Called by both `route_message` (for
-    /// `NotProcessed` fast path) and `resume_after_ack_check` (after DB confirms absent).
-    pub(crate) fn route_after_ack_check(
-        &mut self,
-        lifecycle: &mut SessionLifecycleManager,
-        msg: &IncomingMessage,
-    ) -> RoutingDecision {
-        // ── 3. A handshake with nothing to open it on ────────────────────────
-        let opener = opens_session(msg);
-        if opener && !lifecycle.has_active_session(&msg.contact_id) {
-            return self.enqueue_or_reject(lifecycle, msg);
-        }
-        // ── 4. Decrypt on any state held ──────────────────────────────────────
-        match lifecycle.decrypt_wire_payload(&msg.contact_id, &msg.wire_payload) {
-            Ok(result) => {
-                let mut actions = lifecycle.ack_mark_processed(&msg.message_id);
-                actions.extend(result.actions);
-                RoutingDecision::Decrypted {
-                    contact_id: msg.contact_id.clone(),
-                    message_id: msg.message_id.clone(),
-                    plaintext: result.plaintext,
-                    envelope: msg.envelope.clone(),
-                    actions,
-                }
-            }
-            Err(e) if e.starts_with(MESSAGE_KEY_CONSUMED) => {
-                // Already decrypted — by this path, or as the carrier a receiving open opened the
-                // session from, which never passes the ACK store. A duplicate, not a desync.
-                // Recorded in the in-memory ACK cache so the next copy stops at step 1.
-                tracing::info!(
-                    target: "crypto::router",
-                    contact_id = %msg.contact_id,
-                    message_id = %msg.message_id,
-                    msg_number = msg.msg_number,
-                    "decrypt found the key already consumed — duplicate, session kept"
-                );
-                // Recorded in both ACK stores: the platform's too, or after a restart the same
-                // copy would take the DB round trip again (TODO 195).
-                let actions = lifecycle.ack_mark_processed(&msg.message_id);
-                RoutingDecision::Duplicate {
-                    message_id: msg.message_id.clone(),
-                    recorded: false,
-                    actions,
-                }
-            }
-            // No state we hold is the one it was written on, and it says how to build that one:
-            // the peer opened a new session. It waits for the open like any first message, and
-            // the state it opens becomes current, the old one previous.
-            Err(_) if opener => self.enqueue_or_reject(lifecycle, msg),
-            Err(e) => RoutingDecision::DecryptionErrorNeeded {
-                contact_id: msg.contact_id.clone(),
-                message_id: msg.message_id.clone(),
-                ratchet_key: crate::wire_payload::unpack(&msg.wire_payload)
-                    .ok()
-                    .map(|header| header.dh_public_key.to_vec()),
-                writer_certificate: msg.sender_certificate.clone().map(Box::new),
-                envelope_session: msg.envelope_session.clone(),
-                reason: e,
-            },
-        }
     }
 
     // ── Internal helpers ──────────────────────────────────────────────────────
@@ -527,27 +456,6 @@ mod tests {
     }
 
     #[test]
-    fn forget_contact_clears_pending_ack_checks_for_that_contact_only() {
-        let mut router = MessageRouter::new();
-        let mut lifecycle = make_lifecycle("alice");
-        lifecycle.ack_store.restore_cache(vec![]);
-
-        router.route_message(&mut lifecycle, &msg("bob", "bob-ack", 0));
-        router.route_message(&mut lifecycle, &msg("carol", "carol-ack", 0));
-
-        router.forget_contact("bob");
-
-        assert!(
-            !router.pending_ack_checks.contains_key("bob-ack"),
-            "forgotten contact must not leave a buffered DB-ack retry"
-        );
-        assert!(
-            router.pending_ack_checks.contains_key("carol-ack"),
-            "forgetting one contact must not drop another contact's buffered message"
-        );
-    }
-
-    #[test]
     fn test_queue_full_backpressure() {
         let mut router = MessageRouter::new();
         router.max_pending_per_user = 2;
@@ -558,88 +466,6 @@ mod tests {
         let decision = router.route_message(&mut lifecycle, &msg("bob", "m3", 2));
         assert!(matches!(decision, RoutingDecision::QueueFull { .. }));
         assert_eq!(router.pending_count("bob"), 2); // still 2
-    }
-
-    #[test]
-    fn test_duplicate_detection_via_cache() {
-        let mut router = MessageRouter::new();
-        let mut lifecycle = make_lifecycle("alice");
-
-        // Mark a message as already processed.
-        lifecycle.ack_store.mark_processed("dup-msg");
-
-        let m = IncomingMessage {
-            sender_certificate: None,
-            contact_id: "bob".to_string(),
-            wire_payload: vec![],
-            message_id: "dup-msg".to_string(),
-            msg_number: 1,
-            envelope_session: None,
-            envelope: EnvelopeFacts::default(),
-        };
-        let decision = router.route_message(&mut lifecycle, &m);
-        assert!(matches!(decision, RoutingDecision::Duplicate { .. }));
-    }
-
-    #[test]
-    fn test_duplicate_detection_survives_restart_via_durable_store() {
-        // The orchestrator blob no longer snapshots the ACK cache, so after a
-        // restart L1 is empty and `post_restart_mode` is on. A re-delivered
-        // message must then be caught by the platform's durable ACK store rather
-        // than silently re-processed. This is the path that makes dropping the
-        // snapshot safe — assert the full round-trip, not just the store.
-        let mut router = MessageRouter::new();
-        let mut lifecycle = make_lifecycle("alice");
-
-        // Simulate a launch that restored a blob carrying no processed IDs.
-        lifecycle.ack_store.restore_cache(vec![]);
-
-        let m = IncomingMessage {
-            sender_certificate: None,
-            contact_id: "bob".to_string(),
-            wire_payload: vec![],
-            message_id: "dup-across-restart".to_string(),
-            msg_number: 1,
-            envelope_session: None,
-            envelope: EnvelopeFacts::default(),
-        };
-
-        // L1 misses → the platform is asked instead of assuming "new".
-        let decision = router.route_message(&mut lifecycle, &m);
-        assert!(
-            matches!(decision, RoutingDecision::PendingAckCheck { .. }),
-            "must defer to the durable ACK store, not treat the message as new"
-        );
-
-        // Platform reports it as already processed → duplicate, message dropped.
-        let resumed = router.resume_after_ack_check("dup-across-restart", true, &mut lifecycle);
-        assert!(matches!(resumed, RoutingDecision::Duplicate { .. }));
-    }
-
-    #[test]
-    fn test_unseen_message_after_restart_is_routed_normally() {
-        // Same path, negative case: the durable store says "not seen", so the
-        // message must proceed to routing instead of being dropped.
-        let mut router = MessageRouter::new();
-        let mut lifecycle = make_lifecycle("alice");
-        lifecycle.ack_store.restore_cache(vec![]);
-
-        let m = IncomingMessage {
-            sender_certificate: None,
-            contact_id: "bob".to_string(),
-            wire_payload: vec![],
-            message_id: "fresh-after-restart".to_string(),
-            msg_number: 1,
-            envelope_session: None,
-            envelope: EnvelopeFacts::default(),
-        };
-        router.route_message(&mut lifecycle, &m);
-
-        let resumed = router.resume_after_ack_check("fresh-after-restart", false, &mut lifecycle);
-        assert!(
-            !matches!(resumed, RoutingDecision::Duplicate { .. }),
-            "a message the durable store has never seen must not be dropped"
-        );
     }
 
     #[test]

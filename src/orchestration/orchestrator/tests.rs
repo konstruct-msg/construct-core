@@ -533,15 +533,10 @@ fn an_unread_message_with_no_error_to_send_is_not_recorded() {
     assert!(
         !actions.iter().any(|a| matches!(
             a,
-            Action::SendDecryptionError { .. } | Action::PersistAck { .. }
+            Action::SendDecryptionError { .. } | Action::MarkProcessed { .. }
         )),
         "{actions:?}"
     );
-    assert!(matches!(
-        o.ack_is_processed("unread"),
-        crate::orchestration::AckCheckResult::NotProcessed
-            | crate::orchestration::AckCheckResult::NeedDbCheck
-    ));
 }
 
 /// The platforms restore a session through `import_session_cfe`: it must keep the record's

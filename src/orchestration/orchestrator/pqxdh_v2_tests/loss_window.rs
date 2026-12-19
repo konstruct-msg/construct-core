@@ -89,14 +89,10 @@ fn a_message_survives_the_app_dying_at_any_point() {
         app
     };
     let receive_again = |app: &mut Orchestrator, disk: &Disk, wire: &[u8]| {
-        let actions = deliver(app, "alice", "m", wire.to_vec());
-        if !matches!(&actions[..], [Action::CheckAckInDb { .. }]) {
-            return actions;
+        if disk.processed.contains("m") {
+            return Vec::new();
         }
-        app.handle_event(IncomingEvent::AckDbResult {
-            message_id: "m".to_string(),
-            is_processed: disk.processed.contains("m"),
-        })
+        deliver(app, "alice", "m", wire.to_vec())
     };
 
     let wire = alice.encrypt_text_for("bob", b"second").unwrap();

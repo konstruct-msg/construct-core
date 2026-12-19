@@ -2,10 +2,13 @@
 //! `decisions/opened-message-is-stored-before-its-key-is-spent.md`).
 //!
 //! The orchestrator does no I/O: it says what must be written first (`Action::KeepOpened`,
-//! `PersistAck`) and what may leave after. This layer, under the orchestrator's own lock, does the
+//! `MarkProcessed`) and what may leave after. This layer, under the orchestrator's own lock, does the
 //! writing in `construct-store`, and only then hands out the rest — the session with the key spent
 //! among it. What could not be written stays here and is tried again before anything else is done;
 //! until it is written nothing that carries the spent key leaves: no event, no send, no export.
+//!
+//! The record of processed messages is here too, so a recorded one is answered here and never
+//! reaches the orchestrator.
 
 use std::collections::HashMap;
 use std::sync::{Arc, MutexGuard};
@@ -61,9 +64,9 @@ impl Answer {
                     order_key: envelope.order_key,
                     own_copy: envelope.own_copy,
                 }),
-                Action::PersistAck { message_id, .. } => answer.processed.push(message_id),
-                Action::PruneAckStore { cutoff_ts } => {
-                    answer.forget_before = Some((cutoff_ts as i64).saturating_mul(1000));
+                Action::MarkProcessed { message_id } => answer.processed.push(message_id),
+                Action::ForgetProcessed { cutoff_secs } => {
+                    answer.forget_before = Some((cutoff_secs as i64).saturating_mul(1000));
                 }
                 Action::MalformedDropped { ref message_id } => {
                     answer.processed.push(message_id.clone());
@@ -94,7 +97,7 @@ impl Answer {
 /// The store and what waits for it. Never locked before the orchestrator when both are.
 #[derive(Default)]
 pub(super) struct Opened {
-    /// `None`: the platform keeps its own marks, as before 0.108.
+    /// `None` until `keep_opened_in`: no message is opened before it.
     store: Option<Arc<LocalStore>>,
     unwritten: Option<Answer>,
     /// Written, not handed out yet: an answer the platform got an error for.
@@ -107,6 +110,28 @@ impl Opened {
             store: Some(store),
             ..Self::default()
         }
+    }
+
+    /// The store, for what must not go on without one: a message opened and kept nowhere is lost
+    /// with the process, and nothing would say so.
+    fn store(&self) -> Result<&Arc<LocalStore>, CryptoError> {
+        self.store
+            .as_ref()
+            .ok_or_else(|| CryptoError::StoreUnavailable {
+                detail: "none was given (keep_opened_in)".to_string(),
+            })
+    }
+
+    /// Whether `event` brings a message processed before. A store that cannot say leaves the
+    /// message unopened: a "no" would open it, a "yes" would drop it.
+    fn processed_before(&self, event: &IncomingEvent) -> Result<Option<String>, CryptoError> {
+        let (IncomingEvent::MessageReceived { message_id, .. }
+        | IncomingEvent::HeartbeatReceived { message_id, .. }) = event
+        else {
+            return Ok(None);
+        };
+        let processed = self.store()?.with(|s| s.is_processed(message_id))?;
+        Ok(processed.then(|| message_id.clone()))
     }
 
     fn handled(&self, message_id: &str) -> Result<(), CryptoError> {
@@ -144,14 +169,10 @@ impl Opened {
         let Some(store) = self.store.clone() else {
             return Ok(actions);
         };
-        let (actions, unanswered) = answer_checks(&store, orch, actions);
         // `settled` came before: what `written` holds here is late, what `settle` adds is ours.
         let ours = self.written.len();
         self.unwritten = Some(Answer::of(actions));
         self.settle()?;
-        if let Some(e) = unanswered {
-            return Err(e.into());
-        }
         // Opened before and not handled: handed out again, not dropped. Asked while `written` still
         // holds the answer, so an error here loses none of it.
         let mut unhandled = HashMap::new();
@@ -255,32 +276,6 @@ fn split_message_id(frame: &[u8]) -> Option<String> {
     (frame.total_chunks > 1).then(|| crate::knst::message_id_string(&frame.message_id))
 }
 
-/// Answer the orchestrator's questions about what was processed (`CheckAckInDb`) from the store,
-/// each where it stood. A question the store cannot answer leaves its message undecided — a
-/// "no" would open it, a "yes" would drop it — and is returned as the error.
-fn answer_checks(
-    store: &LocalStore,
-    orch: &mut Orchestrator,
-    actions: Vec<Action>,
-) -> (Vec<Action>, Option<LocalStoreError>) {
-    let mut unanswered = None;
-    let mut out = Vec::with_capacity(actions.len());
-    for action in actions {
-        let Action::CheckAckInDb { message_id } = action else {
-            out.push(action);
-            continue;
-        };
-        match store.with(|s| s.is_processed(&message_id)) {
-            Ok(is_processed) => out.extend(orch.handle_event(IncomingEvent::AckDbResult {
-                message_id,
-                is_processed,
-            })),
-            Err(e) => unanswered = Some(e),
-        }
-    }
-    (out, unanswered)
-}
-
 /// A kept message as the live path reads it. One this build finds no frame in is let go: no later
 /// launch would read it either.
 fn read_again(store: &LocalStore, message: OpenedMessage) -> Vec<Action> {
@@ -316,8 +311,8 @@ impl OrchestratorCore {
     /// Keep opened messages and the record of processed ones in `store` from now on. Called once,
     /// before the first event.
     pub fn keep_opened_in(&self, store: Arc<LocalStore>) {
-        let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        orch.ask_about_every_message();
+        // In the order every call takes the two, so none is halfway through.
+        let _orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         *self.opened() = Opened::kept_in(store);
     }
 
@@ -345,7 +340,13 @@ impl OrchestratorCore {
         // Read first: an error leaves the event undone rather than its answer lost.
         let again = opened.unhandled_at(&event)?;
         let late = Late::with(&event);
-        let actions = orch.handle_event(event);
+        let actions = match opened.processed_before(&event)? {
+            Some(message_id) => vec![Action::DuplicateDropped {
+                message_id,
+                recorded: true,
+            }],
+            None => orch.handle_event(event),
+        };
         let mut actions = opened.answer(&mut orch, actions, late)?;
         opened.hand_out_again(again, &mut actions);
         Ok(actions)

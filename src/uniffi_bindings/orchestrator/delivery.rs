@@ -3,48 +3,6 @@ use super::super::sealed::{EnvelopeOpened, FirstFlightOpened, OpenedSealed};
 
 use super::OrchestratorCore;
 
-pub struct RustAckStore {
-    inner: std::sync::Mutex<crate::orchestration::AckStore>,
-}
-
-impl Default for RustAckStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl RustAckStore {
-    pub fn new() -> Self {
-        Self {
-            inner: std::sync::Mutex::new(crate::orchestration::AckStore::default()),
-        }
-    }
-
-    pub fn is_processed(&self, message_id: String) -> AckCheckResult {
-        let store = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        match store.is_processed(&message_id) {
-            crate::orchestration::AckCheckResult::InCache => AckCheckResult::InCache,
-            crate::orchestration::AckCheckResult::NeedDbCheck => AckCheckResult::NeedDbCheck,
-            crate::orchestration::AckCheckResult::NotProcessed => AckCheckResult::NotProcessed,
-        }
-    }
-
-    pub fn mark_processed(&self, message_id: String) {
-        let mut store = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let _ = store.mark_processed(&message_id);
-    }
-
-    pub fn prune_expired(&self) {
-        let store = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let _ = store.prune_expired();
-    }
-
-    pub fn cache_len(&self) -> u64 {
-        let store = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        store.cache_len() as u64
-    }
-}
-
 /// Mirror of the UDL `DeliveryAudience` enum (must match UDL name exactly).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryAudience {
@@ -89,28 +47,7 @@ pub fn plan_send(
     .collect()
 }
 
-/// Mirror of the UDL `AckCheckResult` enum (must match UDL name exactly).
-pub enum AckCheckResult {
-    InCache,
-    NeedDbCheck,
-    NotProcessed,
-}
-
 impl OrchestratorCore {
-    pub fn ack_is_processed(&self, message_id: String) -> AckCheckResult {
-        let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        match orch.ack_is_processed(&message_id) {
-            crate::orchestration::AckCheckResult::InCache => AckCheckResult::InCache,
-            crate::orchestration::AckCheckResult::NeedDbCheck => AckCheckResult::NeedDbCheck,
-            crate::orchestration::AckCheckResult::NotProcessed => AckCheckResult::NotProcessed,
-        }
-    }
-
-    pub fn ack_mark_processed(&self, message_id: String) {
-        let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let _ = orch.ack_mark_processed(&message_id);
-    }
-
     /// See `Orchestrator::seal_envelope`.
     pub fn seal_envelope(&self, contact_id: String, wire_payload: Vec<u8>) -> Option<Vec<u8>> {
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());

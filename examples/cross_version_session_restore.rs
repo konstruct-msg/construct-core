@@ -16,7 +16,7 @@ use construct_core::crypto::suites::classic::ClassicSuiteProvider;
 use construct_core::device_id::derive_device_id;
 use construct_core::orchestration::clock::{Clock, SystemClock};
 use construct_core::orchestration::orchestrator::{KyberBundleKeys, Orchestrator};
-use construct_core::orchestration::{Action, IncomingEvent, SecureStoreSlot};
+use construct_core::orchestration::{Action, SecureStoreSlot};
 use ed25519_dalek::{Signature, Signer, VerifyingKey};
 use zeroize::Zeroizing;
 
@@ -271,7 +271,7 @@ impl Pair {
             wire,
             certificate,
         ));
-        resolve_acks(&mut self.bob, actions)
+        session_events::answered(&mut self.bob, actions)
     }
 
     fn open_queued(&mut self, expected: &[(&str, &[u8])]) {
@@ -283,7 +283,7 @@ impl Pair {
             "receiver open: {:?}",
             opened.last_error
         );
-        let actions = resolve_acks(&mut self.bob, opened.actions);
+        let actions = session_events::answered(&mut self.bob, opened.actions);
         let decrypted: Vec<_> = actions
             .iter()
             .filter_map(session_events::decrypted)
@@ -336,24 +336,6 @@ impl Pair {
         );
         assert_eq!(health.pq_authentication, PqAuthentication::ReceivedProven);
     }
-}
-
-// These messages are still unread in the platform ACK database. The restored core also asks
-// while draining, so feed the response to every CheckAckInDb rather than bypassing the router.
-fn resolve_acks(core: &mut Orchestrator, actions: Vec<Action>) -> Vec<Action> {
-    let mut resolved = Vec::new();
-    for action in actions {
-        if let Action::CheckAckInDb { message_id } = action {
-            let next = core.handle_event(IncomingEvent::AckDbResult {
-                message_id,
-                is_processed: false,
-            });
-            resolved.extend(resolve_acks(core, next));
-        } else {
-            resolved.push(action);
-        }
-    }
-    resolved
 }
 
 fn unseal_first(core: &Orchestrator, sealed: &[u8]) -> Vec<u8> {

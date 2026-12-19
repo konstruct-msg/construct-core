@@ -20,8 +20,8 @@
 //!    у получателя — из заголовка первого сообщения.
 //! 2. Перезапуск: устройство «умирает» (ядро уничтожается) и поднимается заново из того, что
 //!    приложение успело сохранить, — и переписка продолжается с того же места.
-//! 3. Повторная доставка: сервер приносит уже прочитанное сообщение дважды — до перезапуска
-//!    его узнаёт ACK-кэш в памяти, после перезапуска ядро спрашивает базу ACK приложения.
+//! 3. Повторная доставка: сервер приносит уже прочитанное сообщение дважды, до перезапуска и
+//!    после. Оба раза его узнаёт база обработанных id, и до расшифровки дело не доходит.
 //! 4. Потерянное состояние оркестратора: ключи и запись сессии на месте, а сессия всё равно не
 //!    восстанавливается — и почему.
 //! 5. Опоздавшее сообщение: одно письмо застряло в пути, следующие пришли раньше — внутри одной
@@ -90,9 +90,9 @@ struct Device {
     core: Orchestrator,
     /// «Keychain».
     secure_store: HashMap<Slot, Vec<u8>>,
-    /// «База ACK»: id сообщений, которые устройство уже обработало. Ядро держит такой же список
-    /// в памяти, а это — его долговечная копия, которую оно просит сохранить (`PersistAck`).
-    ack_db: Vec<String>,
+    /// Таблица обработанных id (`MarkProcessed`). В приложении её ведёт само ядро в
+    /// `construct-store` (`keep_opened_in`); здесь оркестратор без неё, и её роль играет список.
+    processed: Vec<String>,
 }
 
 impl Device {
@@ -126,7 +126,7 @@ impl Device {
             id,
             core,
             secure_store: HashMap::new(),
-            ack_db: Vec::new(),
+            processed: Vec::new(),
         };
         device.persist_keys();
         device
@@ -165,7 +165,7 @@ impl Device {
             id,
             core: old_core,
             secure_store,
-            ack_db,
+            processed,
         } = self;
         drop(old_core); // процесс умер
         println!(
@@ -235,7 +235,7 @@ impl Device {
             id,
             core,
             secure_store,
-            ack_db,
+            processed,
         };
         let actions = device.core.handle_event(IncomingEvent::AppLaunched);
         execute(&mut device, server, actions);
@@ -480,6 +480,15 @@ impl Server {
             short(&d.from),
             d.payload.len()
         );
+        // Сначала таблица, потом ядро: ключ уже прочитанного сообщения потрачен, и оркестратор
+        // сказал бы лишь «ключ использован, а что им открыли — неизвестно».
+        if device.processed.contains(&d.message_id) {
+            println!(
+                "    {}: {} уже обработано — отброшено",
+                device.label, d.message_id
+            );
+            return;
+        }
         let actions = device.core.handle_event(IncomingEvent::MessageReceived {
             message_id: d.message_id,
             from: d.from,
@@ -658,32 +667,8 @@ fn execute(device: &mut Device, server: &mut Server, actions: Vec<Action>) {
                     frame.len()
                 );
             }
-            Action::PersistAck {
-                message_id,
-                timestamp: _,
-            } => {
-                device.ack_db.push(message_id);
-            }
-            Action::CheckAckInDb { message_id } => {
-                // Кэш в памяти знает только то, что обработано в этом процессе. После перезапуска
-                // ядро работает в режиме «каждый незнакомый id — вопрос к базе» (`AckStore`,
-                // post-restart mode): база приложения — единственная память о прошлых запусках,
-                // а расшифровывать дубликат нельзя — ключ сообщения уже потрачен.
-                let is_processed = device.ack_db.contains(&message_id);
-                println!(
-                    "    {}: ядро спрашивает базу ACK про {message_id} — {}",
-                    device.label,
-                    if is_processed {
-                        "уже было"
-                    } else {
-                        "новое"
-                    }
-                );
-                let next = device.core.handle_event(IncomingEvent::AckDbResult {
-                    message_id,
-                    is_processed,
-                });
-                execute(device, server, next);
+            Action::MarkProcessed { message_id } => {
+                device.processed.push(message_id);
             }
             Action::DuplicateDropped {
                 message_id,
@@ -712,7 +697,7 @@ fn execute(device: &mut Device, server: &mut Server, actions: Vec<Action>) {
             other @ (Action::CallSignalDecrypted { .. }
             | Action::ControlFrameDecrypted { .. }
             | Action::UnsupportedMessage { .. }
-            | Action::PruneAckStore { .. }
+            | Action::ForgetProcessed { .. }
             | Action::MalformedDropped { .. }
             | Action::SendDecryptionError { .. }
             | Action::SessionRetired { .. }
@@ -788,14 +773,14 @@ fn health_line(device: &Device, peer: &str) {
         .get_session_health(peer)
         .expect("session exists");
     println!(
-        "  {}: отправлено в текущей цепочке {}, получено {}, PQ: {:?} / {:?}; Keychain: {} слотов, ACK: {}",
+        "  {}: отправлено в текущей цепочке {}, получено {}, PQ: {:?} / {:?}; Keychain: {} слотов, обработано: {}",
         device.label,
         health.messages_sent,
         health.messages_received,
         health.pq_handshake,
         health.pq_authentication,
         device.secure_store.len(),
-        device.ack_db.len()
+        device.processed.len()
     );
 }
 
@@ -857,7 +842,7 @@ fn main() {
     health_line(&bob, &alice_id);
 
     println!("\n\n==== 3а. Сервер приносит m4 ещё раз — до перезапуска ====");
-    // Кэш в памяти помнит m4: ядро отбрасывает дубликат само, базу не спрашивает.
+    // m4 есть в таблице обработанных: ядро его не получает.
     server.redeliver(&mut bob, "m4");
 
     println!("\n\n==== 2. Перезапуск Боба ====");
@@ -874,7 +859,7 @@ fn main() {
     health_line(&bob, &alice_id);
 
     println!("\n\n==== 3б. Сервер приносит m3 ещё раз — после перезапуска ====");
-    // Кэш пуст: ядро спрашивает базу ACK, база помнит, дубликат отброшен.
+    // Таблица лежит на диске и перезапуск пережила: то же самое.
     server.redeliver(&mut bob, "m3");
 
     println!("\n\n==== 4. Перезапуск без состояния оркестратора ====");
