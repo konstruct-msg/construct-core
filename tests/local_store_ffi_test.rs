@@ -10,7 +10,7 @@ use construct_core::{
     LocalMessage, LocalMessageInsert, LocalOwnProfile, LocalPartOutcome, LocalPeerDevice,
     LocalPendingResend, LocalStore, LocalStoreChange, LocalStoreError, LocalStoreObserver,
     LocalStoreTable, MessagePart, history_export_chat, history_export_message, history_import_chat,
-    history_import_message,
+    history_import_message, sealed_copy_name,
 };
 
 const KEY: [u8; 32] = [3; 32];
@@ -705,4 +705,43 @@ fn the_media_index_crosses_and_a_partial_cursor_reads_the_first_page() {
     assert!(!store.chat_auto_save_media("c1".into()).unwrap());
     assert!(store.set_chat_auto_save_media("c1".into(), true).unwrap());
     assert!(store.chat_auto_save_media("c1".into()).unwrap());
+}
+
+/// Holding a copy records the ids the server will store its frames under, so a receipt finds the
+/// message though the answer to the send never came. An empty frame has no name: nothing is held.
+/// Mutations: record the ids of other bytes; skip the frame without a name.
+#[test]
+fn a_held_copy_is_known_by_the_ids_its_receipts_will_name() {
+    let store = LocalStore::in_memory(vec![7; 32]).unwrap();
+    let frames = vec![vec![1, 2], vec![3]];
+    store
+        .hold_copy("M".into(), "device".into(), frames.clone(), 10)
+        .unwrap();
+    for frame in &frames {
+        let name = sealed_copy_name(frame.clone()).unwrap();
+        assert_eq!(
+            store.local_message_id(name.message_id).unwrap().as_deref(),
+            Some("m")
+        );
+    }
+    store
+        .held_frame_taken("M".into(), "device".into(), 0)
+        .unwrap();
+    let left = store.held_copy("M".into(), "device".into(), 11).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!((left[0].index, &left[0].payload), (1, &vec![3]));
+
+    assert!(
+        store
+            .hold_copy("M".into(), "device".into(), vec![vec![9], vec![]], 12)
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .held_copy("M".into(), "device".into(), 12)
+            .unwrap()
+            .len(),
+        1,
+        "the copy held before stays"
+    );
 }
