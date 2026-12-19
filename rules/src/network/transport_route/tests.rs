@@ -367,3 +367,77 @@ fn a_server_that_is_not_ready_moves_nothing() {
     );
     assert_eq!(direct.state, State::Direct { fails: 1 });
 }
+
+/// On a filtered Wi-Fi every new direct connection answered five or six calls and froze
+/// (2026-12-19, todo 434): the answers cleared the count and Auto never left the direct path.
+/// Mutation: weight 1 for `WentSilent`.
+#[test]
+fn a_direct_connection_that_answered_and_went_silent_is_left_at_once() {
+    for lane in [Lane::Auth, Lane::Sealed] {
+        let answered = Event::RpcSucceeded {
+            via: Via::Direct,
+            lane,
+        };
+        let out = run(
+            State::Direct { fails: 1 },
+            &[answered, silent(Via::Direct, true, lane)],
+            Mode::Auto,
+        );
+        assert_eq!(out.state, State::VeilProbing);
+        assert_eq!(
+            out.effects,
+            [Effect::RequestProxyStart, Effect::InvalidateGrpcClient]
+        );
+    }
+}
+
+/// With nowhere to go — VEIL off, or Auto under a VPN — it stays, and a call nobody waits for
+/// does not move the path. Mutation: skip the `foreground` or the escalation check.
+#[test]
+fn a_silent_connection_moves_nothing_without_a_way_out_or_a_person_waiting() {
+    let direct = State::Direct { fails: 0 };
+    let person_waits = silent(Via::Direct, true, Lane::Sealed);
+    let off = run(
+        direct.clone(),
+        std::slice::from_ref(&person_waits),
+        Mode::Off,
+    );
+    let under_vpn = reduce(
+        &direct,
+        &person_waits,
+        Mode::Auto,
+        Config {
+            allow_direct_to_veil_escalation: false,
+            ..Config::default()
+        },
+        0,
+    );
+    for out in [off, under_vpn] {
+        assert_eq!(out.state, State::Direct { fails: 2 });
+        assert_eq!(out.effects, vec![]);
+    }
+    let background = silent(Via::Direct, false, Lane::Sealed);
+    assert_eq!(run(direct.clone(), &[background], Mode::Auto).state, direct);
+}
+
+/// Through VEIL it is the soft failure it was as `StreamTimeout`: one does not rotate the front.
+/// Mutation: count `WentSilent` among the hard relay failures.
+#[test]
+fn a_silent_connection_through_veil_is_a_soft_failure() {
+    let out = run(
+        active(SoftFails::default(), 0),
+        &[silent(Via::Veil, true, Lane::Sealed)],
+        Mode::Auto,
+    );
+    assert_eq!(out.state, active(SoftFails { auth: 0, sealed: 1 }, 0));
+    assert_eq!(out.effects, vec![Effect::InvalidateGrpcClient]);
+}
+
+fn silent(via: Via, foreground: bool, lane: Lane) -> Event {
+    Event::RpcFailed {
+        failure: RpcFailure::WentSilent,
+        via,
+        foreground,
+        lane,
+    }
+}

@@ -944,6 +944,7 @@ enum RouteRpcFailure {
     /// Ours, not the front's.
     "StaleLocalProxy",
     "StreamTimeout",
+    "WentSilent",
     "TransportUnknown",
 };
 

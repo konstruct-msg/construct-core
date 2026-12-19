@@ -62,6 +62,10 @@ pub enum RpcFailure {
     /// Ours, not the front's: the next start may take the same front.
     StaleLocalProxy,
     StreamTimeout,
+    /// The connection had answered a call and now carries nothing: our ping went unanswered, or the
+    /// call's deadline passed. A filter that freezes a connection looks like this — the first calls
+    /// on every new one succeed, so counting in a row never gets to two (todo 434).
+    WentSilent,
     TransportUnknown,
 }
 
@@ -212,7 +216,8 @@ pub enum Effect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
     pub direct_fail_threshold: u32,
-    /// A stream that established and then died counts in full (iOS 2026-08-11).
+    /// A stream that established and then died counts in full (iOS 2026-08-11), and so does a call
+    /// whose connection had answered and went silent ([`RpcFailure::WentSilent`]).
     pub mid_session_death_weight: u32,
     pub allow_direct_to_veil_escalation: bool,
     /// The only backoff after a failed start.
@@ -401,7 +406,12 @@ fn direct(fails: u32, event: &Event, config: Config) -> Outcome {
             if !foreground || *via == Via::Veil || !failure.is_transport() {
                 stay(fails)
             } else {
-                count_failure(fails, config, 1)
+                let weight = if *failure == RpcFailure::WentSilent {
+                    config.mid_session_death_weight
+                } else {
+                    1
+                };
+                count_failure(fails, config, weight)
             }
         }
         Event::StreamOpened { via } => stay(if *via == Via::Veil { fails } else { 0 }),
