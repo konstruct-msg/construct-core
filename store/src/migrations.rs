@@ -372,6 +372,22 @@ pub(crate) const STEPS: &[&str] = &[
         launches   INTEGER NOT NULL DEFAULT 0    -- launches it was handed out again on
     );
     "#,
+    // 12 — the copies of our messages the server has not taken yet, as they were encrypted, so a
+    // copy whose answer was lost is sent again as the same bytes. Not a foreign key: a profile or
+    // a receipt goes the same way and has no row in `messages`.
+    r#"
+    CREATE TABLE held_frames (
+        message_id  TEXT NOT NULL,               -- ours, lowercase
+        device_id   TEXT NOT NULL,               -- whose ratchet it was encrypted on
+        frame_index INTEGER NOT NULL,
+        payload     BLOB NOT NULL,               -- ciphertext
+        held_at     INTEGER NOT NULL,            -- ms since the epoch
+        PRIMARY KEY (message_id, device_id, frame_index)
+    );
+    CREATE TRIGGER held_frames_leave_message AFTER DELETE ON messages BEGIN
+        DELETE FROM held_frames WHERE message_id = lower(old.id);
+    END;
+    "#,
 ];
 
 pub(crate) const VERSION: i64 = STEPS.len() as i64;

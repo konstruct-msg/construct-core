@@ -19,14 +19,13 @@ mod kv;
 mod media;
 mod messages;
 mod notes;
-mod opened;
 mod peer_devices;
 mod photo_outbox;
 mod reactions;
 mod sql;
 
+pub use delivery::OpenedAgain;
 pub use history::{HistoryBatch, HistoryReaction};
-pub use opened::OpenedAgain;
 pub use photo_outbox::PendingPhotoUpload;
 
 /// Whether a write added a row or found it there already. Deliveries repeat — a stream replay, a

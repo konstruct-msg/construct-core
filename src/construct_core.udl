@@ -3317,6 +3317,12 @@ interface LocalPartOutcome {
 };
 
 /// A message given up for want of its other parts: the person never sees it.
+/// See `LocalStore.held_copy`.
+dictionary LocalHeldFrame {
+    u32 index;
+    bytes payload;
+};
+
 dictionary LocalLostMessage {
     string sender_id;
     string message_id;
@@ -3770,6 +3776,21 @@ interface LocalStore {
     string? local_message_id(string server_id);
     [Throws=LocalStoreError]
     u64 forget_server_message_ids_before(i64 cutoff);
+
+    /// Hold the copy of our message for one device before it is sent: every frame of it, as
+    /// encrypted, in order. Also records the id the server will store each frame under
+    /// (`sealed_copy_name`), so no answer is needed to know them. Replaces a copy held before.
+    /// Since 0.113.
+    [Throws=LocalStoreError]
+    void hold_copy(string message_id, string device_id, sequence<bytes> frames, i64 now);
+    /// The frames of that copy the server has not taken, in order: a retry sends these, not the
+    /// message encrypted again. Empty: encrypt it. A DECRYPTION_ERROR does not ask here — the
+    /// message is encrypted again and held anew.
+    [Throws=LocalStoreError]
+    sequence<LocalHeldFrame> held_copy(string message_id, string device_id, i64 now);
+    /// The server took this frame.
+    [Throws=LocalStoreError]
+    void held_frame_taken(string message_id, string device_id, u32 index);
 
     /// An envelope processed, so a redelivery is not; exact ids. Returns whether it was new.
     [Throws=LocalStoreError]
