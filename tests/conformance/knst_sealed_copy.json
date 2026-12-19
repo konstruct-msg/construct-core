@@ -1,0 +1,30 @@
+{
+  "$schema_version": 1,
+  "$authority": "construct-core (both values) and construct-server construct-message::sealed_copy_id (the id)",
+  "$decision": "construct-docs/decisions/a-sealed-copy-has-one-id-known-before-it-is-sent.md",
+  "$construction": {
+    "delivery_tag": "SHA-256(\"konstruct/sealed-copy/v1\" || message), 32 bytes",
+    "message": "the encrypted message as the ratchet produced it, before it is put into session_envelope, first_flight or encrypted_payload: those are sealed anew on every attempt, the message is not",
+    "message_id": "the first 16 bytes of SHA-256(\"konstruct/sealed-id/v1\" || delivery_tag) as a UUID of version 8, lowercase with hyphens"
+  },
+  "cases": [
+    {
+      "name": "no bytes",
+      "message_hex": "",
+      "delivery_tag_hex": "dd4a4e3baab9c003e811049fbb05cd6376d2840e2d36c24482671dd7a3e6786a",
+      "message_id": "817645d1-c8d4-83f4-9d5e-230451b6e203"
+    },
+    {
+      "name": "32 bytes",
+      "message_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "delivery_tag_hex": "5fc998530d784adb9f66d89e6a8f04b536dedb94b0858d6dc2047f86315c4674",
+      "message_id": "2a343342-d745-8833-9449-562150eee819"
+    },
+    {
+      "name": "a frame",
+      "message_hex": "4b4e5354000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b",
+      "delivery_tag_hex": "6cb14844dd53f878d60540ea42a9c7d543706566fae776bb72940a43dc34d11c",
+      "message_id": "5d6546d8-ca8e-8bfb-8b6c-712511d45b35"
+    }
+  ]
+}
