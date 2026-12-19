@@ -25,8 +25,8 @@
 //! that predates v1 fails to open a v1 blob — loudly, with an authentication error — instead of
 //! handing a document on with a tail of zeros.
 
-use aes_gcm::aead::{AeadInPlace, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce, Tag};
+use aes_gcm::Aes256Gcm;
+use aes_gcm::aead::{AeadInOut, KeyInit};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -119,7 +119,7 @@ fn seal_with(
 
     let cipher = Aes256Gcm::new(key.into());
     let tag = cipher
-        .encrypt_in_place_detached(Nonce::from_slice(nonce), V1_AD, &mut blob[NONCE_LEN..])
+        .encrypt_inout_detached(nonce.into(), V1_AD, (&mut blob[NONCE_LEN..]).into())
         // Only fails past GCM's 64 GiB message limit, which MEDIA_MAX_BLOB_LEN is far below.
         .expect("a media blob is within the AES-GCM message limit");
     blob.extend_from_slice(&tag);
@@ -138,17 +138,17 @@ pub fn open_media(key: &[u8], blob: &[u8]) -> Result<Vec<u8>, MediaError> {
     if key.len() != MEDIA_KEY_LEN {
         return Err(MediaError::InvalidKey(key.len()));
     }
-    if blob.len() < NONCE_LEN + TAG_LEN {
+    let Some((nonce, rest)) = blob.split_first_chunk::<NONCE_LEN>() else {
         return Err(MediaError::Unauthenticated);
-    }
+    };
+    let Some((body, tag)) = rest.split_last_chunk::<TAG_LEN>() else {
+        return Err(MediaError::Unauthenticated);
+    };
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| MediaError::InvalidKey(key.len()))?;
-    let nonce = Nonce::from_slice(&blob[..NONCE_LEN]);
-    let tag = Tag::from_slice(&blob[blob.len() - TAG_LEN..]);
-    let body = &blob[NONCE_LEN..blob.len() - TAG_LEN];
 
     let mut buf = body.to_vec();
     if cipher
-        .decrypt_in_place_detached(nonce, V1_AD, &mut buf, tag)
+        .decrypt_inout_detached(nonce.into(), V1_AD, buf.as_mut_slice().into(), tag.into())
         .is_ok()
     {
         return unpad(buf);
@@ -158,7 +158,7 @@ pub fn open_media(key: &[u8], blob: &[u8]) -> Result<Vec<u8>, MediaError> {
     // failed attempt.
     buf.copy_from_slice(body);
     cipher
-        .decrypt_in_place_detached(nonce, b"", &mut buf, tag)
+        .decrypt_inout_detached(nonce.into(), b"", buf.as_mut_slice().into(), tag.into())
         .map_err(|_| MediaError::Unauthenticated)?;
     Ok(buf)
 }
@@ -196,7 +196,7 @@ mod tests {
         let cipher = Aes256Gcm::new(key.into());
         let mut buf = file.to_vec();
         let tag = cipher
-            .encrypt_in_place_detached(Nonce::from_slice(nonce), b"", &mut buf)
+            .encrypt_inout_detached(nonce.into(), b"", buf.as_mut_slice().into())
             .unwrap();
         [nonce.as_slice(), &buf, &tag].concat()
     }
@@ -310,10 +310,15 @@ mod tests {
         let sealed = seal_with(&KEY, &NONCE, b"konstruct").unwrap();
         let cipher = Aes256Gcm::new((&KEY).into());
         let mut body = sealed.blob[12..sealed.blob.len() - 16].to_vec();
-        let tag = Tag::from_slice(&sealed.blob[sealed.blob.len() - 16..]);
+        let tag = sealed.blob.last_chunk::<16>().unwrap();
         assert!(
             cipher
-                .decrypt_in_place_detached(Nonce::from_slice(&NONCE), b"", &mut body, tag)
+                .decrypt_inout_detached(
+                    (&NONCE).into(),
+                    b"",
+                    body.as_mut_slice().into(),
+                    tag.into()
+                )
                 .is_err()
         );
     }
@@ -358,7 +363,7 @@ mod tests {
             let cipher = Aes256Gcm::new((&KEY).into());
             let mut buf = p.to_vec();
             let tag = cipher
-                .encrypt_in_place_detached(Nonce::from_slice(&NONCE), V1_AD, &mut buf)
+                .encrypt_inout_detached((&NONCE).into(), V1_AD, buf.as_mut_slice().into())
                 .unwrap();
             [NONCE.as_slice(), &buf, &tag].concat()
         };

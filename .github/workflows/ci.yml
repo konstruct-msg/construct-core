@@ -246,6 +246,9 @@ jobs:
               || { tail -n 60 "$log"; exit 1; }
             grep -q -e '--crate-name construct_core .*-C lto=thin' "$log" \
               || { echo "::error::$target was linked without LTO"; exit 1; }
+            # The profile builds what encrypts for speed; without it media is sealed 17 times slower.
+            grep -q -e '--crate-name construct_core .*-C opt-level=3' "$log" \
+              || { echo "::error::$target was built for size, not speed"; exit 1; }
           }
           build aarch64-apple-ios      ios IPHONEOS_DEPLOYMENT_TARGET=18.0
           build aarch64-apple-ios-sim  ios IPHONEOS_DEPLOYMENT_TARGET=18.0
@@ -389,6 +392,12 @@ jobs:
           lto=$(grep -e '--crate-name construct_core ' ../android-build.log | grep -c -e '-C lto=thin' || true)
           if [ "$lto" != "3" ]; then
             echo "::error::$lto of 3 ABIs were linked with LTO"
+            exit 1
+          fi
+          # The profile builds what encrypts for speed; without it media is sealed 17 times slower.
+          fast=$(grep -e '--crate-name construct_core ' ../android-build.log | grep -c -e '-C opt-level=3' || true)
+          if [ "$fast" != "3" ]; then
+            echo "::error::$fast of 3 ABIs were built for speed"
             exit 1
           fi
 
