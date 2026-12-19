@@ -1381,6 +1381,15 @@ dictionary FirstFlightOpened {
     bytes wire_payload;
 };
 
+/// What one sealed copy is called, known before it is sent. See `sealed_copy_name`.
+dictionary SealedCopyName {
+    /// Goes in `SealedInner.delivery_tag`.
+    bytes delivery_tag;
+    /// The id the recipient's server stores the copy under: what a receipt and a
+    /// DECRYPTION_ERROR name.
+    string message_id;
+};
+
 /// How late messages arrive, for this process (PQR-4, construct-docs TODO 64.3). Local
 /// diagnostics for the platform's log: never sent anywhere.
 dictionary ReorderStats {
@@ -2937,6 +2946,15 @@ namespace construct_core {
     i64 privacy_pass_token_wait_ms();
 
     // ── ConstructSEALED (sealed sender, stealth-sealed-sender-v2 Phase 5) ────
+
+    /// Name the sealed copy that carries `message`: the bytes the core produced for one device (a
+    /// wire payload, or a DECRYPTION_ERROR), before `seal_envelope` or `seal_first_flight`. The
+    /// same bytes always get the same name, so a copy sent again after a lost answer is the same
+    /// message to the server. Record `message_id` as this message's id there BEFORE sending: the
+    /// answer may never come, and the server answers a repeat with the same id. Throws for no
+    /// bytes. Vectors: construct-protos/conformance/knst_sealed_copy.json. Since 0.112.
+    [Throws=CryptoError]
+    SealedCopyName sealed_copy_name(bytes message);
 
     /// Seal serialized SenderCertificate bytes to the recipient's X25519
     /// identity public key (32 bytes). Returns the sealed box:

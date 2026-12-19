@@ -107,6 +107,16 @@ pub use crate::crypto::sealed_sender::SenderCertificate;
 /// What a session envelope's body is — UDL `enum EnvelopeKind`.
 pub use crate::crypto::sealed_sender::envelope::EnvelopeKind;
 
+/// What a sealed copy is called. UDL `dictionary SealedCopyName`.
+pub use crate::crypto::sealed_sender::SealedCopyName;
+
+/// The delivery tag and the message id of the sealed copy that carries `message`.
+pub fn sealed_copy_name(message: Vec<u8>) -> Result<SealedCopyName, CryptoError> {
+    SealedCopyName::of(&message).map_err(|e| CryptoError::EncryptionFailed {
+        detail: e.to_string(),
+    })
+}
+
 pub fn sealed_seal_sender_cert(
     cert_bytes: Vec<u8>,
     recipient_identity_key: Vec<u8>,
