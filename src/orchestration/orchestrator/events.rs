@@ -6,13 +6,17 @@ use super::{
 };
 use crate::orchestration::actions::{Action, EnvelopeFacts, IncomingEvent, SecureStoreSlot};
 use crate::orchestration::decryption_error::{DecryptionError, DecryptionErrorHint};
-use crate::orchestration::message_router::{IncomingMessage, RoutingDecision};
+use crate::orchestration::message_router::{IncomingMessage, RoutingDecision, mark_processed};
 use crate::orchestration::session_lifecycle::RatchetKeyOwner;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-/// How often the GC sweep runs after its first run on launch: ACK-cache pruning, lifecycle
-/// pruning and the retirement of unanswered handshakes past their age.
+/// How long a processed message id is remembered: 30 days. A shorter one lets the server's
+/// redelivery of an old message be processed twice.
+const PROCESSED_KEPT_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// How often the GC sweep runs after its first run on launch: old processed ids, openings past
+/// their time and the retirement of unanswered handshakes past their age.
 pub(super) const GC_SWEEP_INTERVAL_MS: u64 = 10 * 60 * 1000;
 
 /// Where a DECRYPTION_ERROR goes (`Orchestrator::reply_route`).
@@ -79,10 +83,6 @@ impl Orchestrator {
             IncomingEvent::NetworkReconnected => self.handle_network_reconnected(),
             IncomingEvent::AppLaunched => self.handle_app_launched(),
             IncomingEvent::TimerFired { timer_id } => self.handle_timer_fired(timer_id),
-            IncomingEvent::AckDbResult {
-                message_id,
-                is_processed,
-            } => self.handle_ack_db_result(message_id, is_processed),
             IncomingEvent::HeartbeatReceived {
                 contact_id,
                 message_id,
@@ -500,21 +500,8 @@ impl Orchestrator {
         vec![Action::MarkMessageDelivered { message_id }]
     }
 
-    fn handle_ack_db_result(&mut self, message_id: String, is_processed: bool) -> Vec<Action> {
-        let decision =
-            self.router
-                .resume_after_ack_check(&message_id, is_processed, &mut self.lifecycle);
-        let needs_state_save = Self::decision_mutates_coordination_state(&decision);
-        let mut actions = self.decision_to_actions(decision, "");
-        if needs_state_save && let Some(save_action) = self.orchestrator_state_action() {
-            actions.push(save_action);
-        }
-        actions
-    }
-
     /// Whether acting on `decision` changes what `orchestrator_state_action` persists: a read
-    /// message can settle the first-flight key in the envelope book. One answer for
-    /// `MessageReceived` and `AckDbResult`.
+    /// message can settle the first-flight key in the envelope book.
     fn decision_mutates_coordination_state(decision: &RoutingDecision) -> bool {
         matches!(decision, RoutingDecision::Decrypted { .. })
     }
@@ -694,7 +681,9 @@ impl Orchestrator {
     fn handle_timer_fired(&mut self, timer_id: String) -> Vec<Action> {
         match timer_id.as_str() {
             "gc_sweep" => {
-                let mut actions = self.lifecycle.prune_expired_acks();
+                let mut actions = vec![Action::ForgetProcessed {
+                    cutoff_secs: self.clock.now_secs().saturating_sub(PROCESSED_KEPT_SECS),
+                }];
                 self.opens.prune_expired();
                 actions.extend(self.retire_stale_handshakes());
                 // Re-armed here: until 2026-10-20 the sweep ran once per launch or reconnect
@@ -735,7 +724,7 @@ impl Orchestrator {
         match decision {
             RoutingDecision::Decrypted { actions, .. } => {
                 // Read: the session is healthy and nothing is shown. The ratchet moved, though,
-                // and the id is now in the ACK cache: the save and the ack are the same as for
+                // and the id is recorded: the save and the record are the same as for
                 // any message. Until 2026-10-20 both were dropped here, so a heartbeat advanced
                 // the chain in memory only (TODO 195).
                 let mut all = actions;
@@ -845,28 +834,20 @@ impl Orchestrator {
                     route,
                     DecryptionErrorHint::None,
                 ) {
-                    Some(error) => {
-                        let mut actions = self.lifecycle.ack_mark_processed(&message_id);
-                        actions.push(error);
-                        actions
-                    }
+                    Some(error) => vec![mark_processed(&message_id), error],
                     None => Vec::new(),
                 }
             }
             RoutingDecision::Duplicate {
                 message_id,
-                recorded,
                 actions,
             } => {
                 let mut all = actions;
                 all.push(Action::DuplicateDropped {
                     message_id,
-                    recorded,
+                    recorded: false,
                 });
                 all
-            }
-            RoutingDecision::PendingAckCheck { message_id } => {
-                vec![Action::CheckAckInDb { message_id }]
             }
             RoutingDecision::QueueFull { contact_id: cid } => {
                 vec![Action::NotifyError {

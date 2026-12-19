@@ -176,19 +176,19 @@ fn an_outgoing_call_signal_is_saved_then_sent_as_a_call_signal() {
     );
 }
 
-/// After a restart a message the cache does not know waits for the platform's store. Not
-/// there: it is read, and the coordination state is saved, since the ack is in it. There: it
-/// is a duplicate, and nothing is saved. Mutation: `handle_ack_db_result` answers with
-/// nothing; `decision_mutates_coordination_state` answers always or never;
-/// `orchestrator_state_action` builds no save.
+/// What a read message asks to be written, in this order: the message, the record of it, and only
+/// then the rest; the coordination state is saved too. The same payload again is a duplicate with
+/// no record of what it opened: recorded now, and nothing is saved.
+///
+/// Mutations: drop `mark_processed` from either arm of `route_message`;
+/// `decision_mutates_coordination_state` answers always or never; `orchestrator_state_action`
+/// builds no save.
 #[test]
-fn after_a_restart_the_platforms_ack_store_decides() {
+fn a_read_message_is_recorded_and_its_key_spent_once() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
     let first = alice.encrypt_text_for("bob", b"first").unwrap();
     respond(&mut bob, &alice, "alice", &first).unwrap();
-    let blob = bob.export_orchestrator_state_cfe().unwrap();
-    bob.import_orchestrator_state_cfe(&blob).unwrap();
 
     let saves_state = |actions: &[Action]| {
         actions.iter().any(|a| {
@@ -201,48 +201,27 @@ fn after_a_restart_the_platforms_ack_store_decides() {
             )
         })
     };
-    for (id, text) in [("m2", &b"second"[..]), ("m3", &b"third"[..])] {
-        let wire = alice.encrypt_text_for("bob", text).unwrap();
-        let asked = deliver(&mut bob, "alice", id, wire);
-        assert!(
-            matches!(&asked[..], [Action::CheckAckInDb { message_id }] if message_id == id),
-            "{asked:?}"
-        );
-    }
-    let read = bob.handle_event(IncomingEvent::AckDbResult {
-        message_id: "m2".to_string(),
-        is_processed: false,
-    });
+    let wire = alice.encrypt_text_for("bob", b"second").unwrap();
+    let read = deliver(&mut bob, "alice", "m2", wire.clone());
     assert_eq!(
         decrypted(&read),
         vec![("m2".to_string(), b"second".to_vec())]
     );
     assert!(saves_state(&read), "{read:?}");
     assert!(
-        matches!(&read[..], [Action::KeepOpened { message_id: kept, .. }, Action::PersistAck { message_id, .. }, ..]
+        matches!(&read[..], [Action::KeepOpened { message_id: kept, .. }, Action::MarkProcessed { message_id }, ..]
             if kept == "m2" && message_id == "m2"),
-        "the resumed read keeps the message and its ACK before the other effects: {read:?}"
+        "the message and its record before the other effects: {read:?}"
     );
-    assert!(matches!(
-        bob.ack_is_processed("m2"),
-        crate::orchestration::AckCheckResult::InCache
-    ));
     // The platform's view of the counts is the lifecycle's. Mutation: `reorder_stats`
     // returns the default.
     assert!(bob.reorder_stats().decrypted > 0);
 
-    let dup = bob.handle_event(IncomingEvent::AckDbResult {
-        message_id: "m3".to_string(),
-        is_processed: true,
-    });
+    let again = deliver(&mut bob, "alice", "m3", wire);
     assert!(
-        dup.iter()
-            .any(|a| matches!(a, Action::DuplicateDropped { message_id, recorded: true } if message_id == "m3"))
-    );
-    assert!(!saves_state(&dup), "{dup:?}");
-    assert!(
-        !dup.iter().any(|a| matches!(a, Action::PersistAck { .. })),
-        "a durable duplicate must not be persisted again: {dup:?}"
+        matches!(&again[..], [Action::MarkProcessed { message_id: marked }, Action::DuplicateDropped { message_id, recorded: false }]
+            if marked == "m3" && message_id == "m3"),
+        "{again:?}"
     );
 }
 
@@ -318,13 +297,24 @@ fn retiring_a_session_saves_its_record() {
     assert!(alice.retire_session("nobody").is_empty());
 }
 
-/// The ack the platform persists, once. Mutation: `ack_mark_processed` answers with nothing.
+/// The sweep forgets what was processed more than thirty days ago, and not later: the server may
+/// still redeliver a message of twenty-nine. Mutation: any change to the age; leave it out of the
+/// sweep.
 #[test]
-fn a_processed_message_is_persisted_once() {
-    let mut o = device("alice");
-    let first = o.ack_mark_processed("m1");
-    assert!(matches!(&first[..], [Action::PersistAck { message_id, .. }] if message_id == "m1"));
-    assert!(o.ack_mark_processed("m1").is_empty());
+fn the_sweep_forgets_what_was_processed_thirty_days_ago() {
+    let now = system_clock().now_secs();
+    let sweep = device("alice").handle_event(IncomingEvent::TimerFired {
+        timer_id: "gc_sweep".to_string(),
+    });
+    let cutoff = sweep
+        .iter()
+        .find_map(|a| match a {
+            Action::ForgetProcessed { cutoff_secs } => Some(*cutoff_secs),
+            _ => None,
+        })
+        .expect("a cutoff");
+    let age = now - cutoff;
+    assert!((2_591_990..=2_592_000).contains(&age), "{age}");
 }
 
 /// The one-time prekeys come back after a restart as they were: the same keys and the same

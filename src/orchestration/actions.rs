@@ -194,23 +194,23 @@ pub enum Action {
         /// is `SecretBytes` — zeroed on drop, and a `{:?}` of the action prints its length.
         data: crate::crypto::SecretBytes,
     },
-    /// Persist an ACK deduplication record across app restarts.
-    /// The platform must store `(message_id, timestamp)` and load them back
-    /// via `ack_mark_processed` on next launch to pre-populate the in-memory cache.
-    PersistAck {
+    /// Remember `message_id` as processed: a redelivery of it must not reach `handle_event` again.
+    /// The orchestrator keeps no such record and asks nobody; who carries out its actions keeps it
+    /// and looks there first. Carried out, like `KeepOpened`, before any action after it, and never
+    /// reaches the platform.
+    MarkProcessed {
         message_id: String,
-        timestamp: u64,
     },
-    /// Request the platform to delete ACK records older than `cutoff_ts` (unix seconds).
-    PruneAckStore {
-        cutoff_ts: u64,
+    /// Forget what was processed before `cutoff_secs` (Unix). Never reaches the platform.
+    ForgetProcessed {
+        cutoff_secs: u64,
     },
     MarkMessageDelivered {
         message_id: String,
     },
-    /// The routing verdict for a message already handled: in the ACK cache, confirmed processed
-    /// by the platform's DB, or carrying a ratchet position whose key is already used
-    /// (`MESSAGE_KEY_CONSUMED`). Terminal: record it as processed, advance past it.
+    /// The routing verdict for a message already handled: recorded as processed, or carrying a
+    /// ratchet position whose key is already used (`MESSAGE_KEY_CONSUMED`). Terminal: advance past
+    /// it.
     ///
     /// Before this the verdict was an empty list, and an empty list also means "no decision".
     /// The platform could not tell them apart — a duplicate it had answered "not processed"
@@ -220,7 +220,8 @@ pub enum Action {
     ///
     /// `recorded`: somebody remembered handling it. `false` is a key already used with no record of
     /// what it opened — the sign of a message lost between the two (todo 428), or the same payload
-    /// under another envelope id. The writer must not be told it arrived.
+    /// under another envelope id. The writer must not be told it arrived. The orchestrator only ever
+    /// says `false`: a recorded message does not reach it.
     DuplicateDropped {
         message_id: String,
         recorded: bool,
@@ -303,13 +304,6 @@ pub enum Action {
     NotifyError {
         code: String,
         message: String,
-    },
-
-    /// Request platform to query its persistent ACK store for `message_id`.
-    /// The platform must respond with `IncomingEvent::AckDbResult`.
-    /// While the check is pending the message is held in a buffer and not ACK'd.
-    CheckAckInDb {
-        message_id: String,
     },
 
     // ── Scheduling ────────────────────────────────────────────────────────────
@@ -416,13 +410,6 @@ pub enum IncomingEvent {
     AppLaunched,
     TimerFired {
         timer_id: String,
-    },
-    /// Platform's response to `Action::CheckAckInDb`.
-    /// If `is_processed` is `true`, the buffered message is discarded as a duplicate.
-    /// If `false`, the message is re-routed as if freshly received.
-    AckDbResult {
-        message_id: String,
-        is_processed: bool,
     },
     /// A DECRYPTION_ERROR (content type 28) arrived from `contact_id` — the device its sender
     /// certificate names. `payload` is the envelope's sealed box, opened here with our identity

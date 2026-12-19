@@ -527,21 +527,21 @@ fn an_enveloped_error_names_the_pair_it_came_by_not_the_state_it_quotes() {
     assert!(alice.open_envelope(&stray).is_none());
 }
 
-/// One error per unread message: a redelivery is a duplicate by then.
+/// One error per unread message: it is recorded as processed with the error, so a redelivery does
+/// not come here to be answered again.
 ///
 /// Mutation: drop the `mark_processed` in the `DecryptionErrorNeeded` arm — this reddens.
 #[test]
-fn a_redelivered_unread_message_sends_no_second_error() {
+fn an_unread_message_is_recorded_with_its_error() {
     let ((mut alice, alice_id), (mut bob, bob_id)) = named_pair();
     let server = trusting_server(&mut bob);
     converged(&mut alice, &alice_id, &mut bob, &bob_id, &server);
 
     bob.forget_contact_state(&alice_id);
     let lost = alice.encrypt_text_for(&bob_id, b"lost").unwrap();
-    let first = receive(&mut bob, &alice, &alice_id, &server, "lost", lost.clone());
-    assert!(reports_unreadable(&first));
-    let second = receive(&mut bob, &alice, &alice_id, &server, "lost", lost);
-    assert!(!reports_unreadable(&second), "{second:?}");
+    let answer = receive(&mut bob, &alice, &alice_id, &server, "lost", lost);
+    assert!(reports_unreadable(&answer));
+    assert!(records(&answer, "lost"), "{answer:?}");
 }
 
 /// A handshake Bob cannot open because the one-time Kyber key it names is gone: the error
@@ -565,6 +565,9 @@ fn a_handshake_whose_prekey_is_gone_asks_for_an_open_without_one() {
     let m0 = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
     let answer = receive(&mut bob, &alice, &alice_id, &server, "m0", m0);
     let payload = error_payload(&answer, "m0");
+    // Given up is answered: a redelivery would ask for a second open and send a second error.
+    // Mutation: drop the `mark_processed` beside the error in `open_receiving`.
+    assert!(records(&answer, "m0"), "{answer:?}");
 
     let retired = alice.handle_event(IncomingEvent::DecryptionErrorReceived {
         contact_id: bob_id.clone(),
@@ -872,7 +875,10 @@ fn the_first_message_coming_round_again_is_a_duplicate() {
         .unwrap();
     let m0 = alice.encrypt_text_for(&bob_id, b"first").unwrap();
     let m1 = alice.encrypt_text_for(&bob_id, b"second").unwrap();
-    receive(&mut bob, &alice, &alice_id, &server, "m0", m0.clone());
+    let opened = receive(&mut bob, &alice, &alice_id, &server, "m0", m0.clone());
+    // The opener is recorded like any read message: a call signal that opened the session is kept
+    // nowhere else. Mutation: drop the `mark_processed` in `receiving_opened`.
+    assert!(records(&opened, "m0"), "{opened:?}");
     let session = bob.lifecycle.active_session_id(&alice_id).unwrap();
 
     let again = receive(&mut bob, &alice, &alice_id, &server, "m0-copy", m0);

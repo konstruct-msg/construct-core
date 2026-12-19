@@ -545,14 +545,10 @@ pub struct CfeOrchestratorStateV1 {
     /// The local user's stable UUID.
     #[serde(rename = "uid")]
     pub my_user_id: String,
-    /// Snapshot of the in-memory ACK dedup cache.
+    /// Ids of processed messages.
     ///
-    /// **Always written empty since 2026-07-28** — the durable owner of dedup
-    /// state is the platform ACK store, and snapshotting the L1 cache grew this
-    /// blob without bound (~42 B per received message, forever). Kept in the
-    /// struct so the format is unchanged and pre-existing blobs still decode;
-    /// readers must tolerate both empty and populated lists.
-    /// See `SessionLifecycleManager::export_orchestrator_state_cfe`.
+    /// **Written empty since 2026-07-28 and not read since 0.109**: the record is in the store that
+    /// keeps opened messages. The key is still written because older cores require it.
     #[serde(rename = "acks")]
     pub processed_ids: Vec<CfeAckRecordV1>,
     // `heals` (the session-healing queue) was here until 2026-09-27; heals are gone and the

@@ -118,6 +118,13 @@ fn named_pair() -> ((Orchestrator, String), (Orchestrator, String)) {
     (named_device(), named_device())
 }
 
+/// Whether `actions` record `id` as processed.
+fn records(actions: &[Action], id: &str) -> bool {
+    actions
+        .iter()
+        .any(|a| matches!(a, Action::MarkProcessed { message_id } if message_id == id))
+}
+
 fn deliver(bob: &mut Orchestrator, from: &str, id: &str, wire: Vec<u8>) -> Vec<Action> {
     bob.handle_event(IncomingEvent::MessageReceived {
         sender_certificate: None,

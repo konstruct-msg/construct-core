@@ -201,15 +201,6 @@ fn a_message_the_app_did_not_handle_comes_again() {
     let message = app.text("m", "hi");
     let actions = app.deliver(&message).unwrap();
     assert_eq!(texts(&actions), hi("m"));
-    assert!(
-        !actions.iter().any(|a| matches!(
-            a,
-            CfeAction::CheckAckInDb { .. }
-                | CfeAction::PersistAck { .. }
-                | CfeAction::PruneAckStore { .. }
-        )),
-        "the core asks nothing it can answer"
-    );
     app.save(&actions);
 
     app.restart();
@@ -271,7 +262,7 @@ fn nothing_leaves_until_the_message_is_written() {
 /// key is not spent, and the same message reads once there is a store. On the first launch too,
 /// when the core has no state to restore.
 ///
-/// Mutations: answer "not processed" when the store does not say; drop `ask_about_every_message`.
+/// Mutation: answer "not processed" when the store does not say.
 #[test]
 fn without_a_store_to_ask_nothing_is_opened() {
     let app = App::with_session();
@@ -290,6 +281,53 @@ fn without_a_store_to_ask_nothing_is_opened() {
     app.core.keep_opened_in(store());
     let next = app.text("next", "hi");
     assert_eq!(texts(&app.deliver(&next).unwrap()), hi("next"));
+}
+
+/// No store was given at all: the message is refused with its key unspent, for opened it would be
+/// kept nowhere. It reads once there is a store.
+///
+/// Mutation: route the message when there is no store.
+#[test]
+fn a_core_with_no_store_opens_nothing() {
+    let (peer, peer_id) = named_core();
+    let (core, me) = named_core();
+    peer.init_session(me.clone(), pq_bundle(&core)).unwrap();
+    let first = peer.encrypt_to_wire(me.clone(), b"first".to_vec()).unwrap();
+    let certificate = certified(&TestServer::new(), &peer, &core);
+    core.init_receiving_session_from_wire_payload(certificate, first)
+        .unwrap();
+    let frame = crate::knst::frame_whole(b"hi", 1, &[9; 16]).unwrap();
+    let event = CfeIncomingEvent::MessageReceived {
+        message_id: "m".to_string(),
+        from: peer_id,
+        data: peer.encrypt_to_wire(me, frame).unwrap(),
+        sender_certificate: None,
+        envelope_session: None,
+        envelope: facts("account"),
+    };
+    assert!(unavailable(core.handle_event(again(&event))));
+    core.keep_opened_in(store());
+    assert_eq!(texts(&core.handle_event(event).unwrap()), hi("m"));
+}
+
+/// The sweep forgets old ids in the store. Mutation: do not carry `ForgetProcessed` out.
+#[test]
+fn the_sweep_forgets_old_ids_in_the_store() {
+    let app = App::with_session();
+    let now = crate::orchestration::system_clock().now_ms() as i64;
+    let day = 24 * 60 * 60 * 1000;
+    for (id, at) in [("old", now - 31 * day), ("recent", now - 29 * day)] {
+        app.store
+            .mark_processed(id.to_string(), "a".to_string(), at)
+            .unwrap();
+    }
+    app.core
+        .handle_event(CfeIncomingEvent::TimerFired {
+            timer_id: "gc_sweep".to_string(),
+        })
+        .unwrap();
+    assert!(!app.store.is_processed("old".to_string()).unwrap());
+    assert!(app.store.is_processed("recent".to_string()).unwrap());
 }
 
 /// A payload nothing can read is recorded by the core too, so a later launch does not read it

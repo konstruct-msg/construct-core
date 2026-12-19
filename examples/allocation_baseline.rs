@@ -38,8 +38,8 @@ fn payload(c: &mut Criterion) {
             });
         }
         group.bench_function(format!("PE/{len}"), |b| {
-            // Restored cores deliberately consult ACK DB on cache misses. Use live pairs so
-            // PE measures the complete normal receive path, including its first parse.
+            // Live pairs, so PE measures the complete normal receive path, including its first
+            // parse.
             b.iter_custom(|iters| {
                 let mut elapsed = Duration::ZERO;
                 let mut remaining = iters;
@@ -160,7 +160,7 @@ fn receiving(c: &mut Criterion) {
             })
         });
         // PE: the whole receive, save of every held state included. A fresh pair per block of
-        // 128, as payload/PE, so the ACK cache stays bounded.
+        // 128, as payload/PE.
         group.bench_function(format!("PE/{label}"), |b| {
             b.iter_custom(|iters| {
                 let mut elapsed = Duration::ZERO;

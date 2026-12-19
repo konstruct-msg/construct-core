@@ -1603,9 +1603,6 @@ namespace construct_core {
 // Orchestration — Module Interfaces (Phases 1a, 1b, 2)
 // ============================================================================
 
-// ── AckCheckResult ────────────────────────────────────────────────────────────
-
-/// Result of checking whether a message has already been processed.
 /// Whose device an outgoing copy is for. A copy to our own device is the pair (me, me), which the
 /// relay already knows; a copy to a peer's device is not, and must be sealed to that device's key.
 enum DeliveryAudience {
@@ -1664,35 +1661,6 @@ dictionary InitiationContext {
     boolean peer_init_in_flight;
     /// Something is waiting to be sent to this device. Not "a warm session would be nice".
     boolean have_outbound_work;
-};
-
-enum AckCheckResult {
-    /// Definitely a duplicate — found in the in-memory cache.
-    "InCache",
-    /// Not in cache; caller must query the persistent store before deciding.
-    "NeedDbCheck",
-    /// Confirmed not a duplicate (after DB check returned nothing).
-    "NotProcessed",
-};
-
-/// Thread-safe ACK deduplication store.
-///
-/// Replaces Swift `PersistentACKStore`. The in-memory `HashSet` lives here;
-/// CoreData / Room persistence is handled by the orchestrator CFE state.
-interface RustAckStore {
-    constructor();
-
-    /// Returns `InCache` if the hot-path cache contains `message_id`, else `NeedDbCheck`.
-    AckCheckResult is_processed(string message_id);
-
-    /// Mark `message_id` as processed in the in-memory cache.
-    void mark_processed(string message_id);
-
-    /// Evict expired entries from the in-memory cache.
-    void prune_expired();
-
-    /// Current in-memory cache size (diagnostic).
-    u64 cache_len();
 };
 
 // `HealingAttemptResult` and `interface RustHealingQueue` stood here until 2026-09-23, and the
@@ -1762,8 +1730,6 @@ interface CfeIncomingEvent {
     NetworkReconnected();
     AppLaunched();
     TimerFired(string timer_id);
-    /// Platform ACK DB lookup result — response to `CheckAckInDb` action.
-    AckDbResult(string message_id, boolean is_processed);
     /// A heartbeat message was received from the peer.
     HeartbeatReceived(string contact_id, string message_id, bytes data);
     /// A DECRYPTION_ERROR (content type 28) arrived from `contact_id` — the device its sender
@@ -1826,16 +1792,14 @@ interface CfeAction {
     MessageQueuedPendingInit(string contact_id, u32 queued_count);
     /// Write `data` into `slot`; empty `data` is a delete sentinel where the slot says so.
     SaveToSecureStore(CfeSecureStoreSlot slot, bytes data);
-    PersistAck(string message_id, u64 timestamp);
-    PruneAckStore(u64 cutoff_ts);
     MarkMessageDelivered(string message_id);
-    /// A message already handled (ACK cache, platform DB, or its ratchet key already used).
+    /// A message already handled: recorded as processed, or its ratchet key already used.
     /// Terminal: advance the stream cursor past it. `recorded` false: its key was used and nothing
     /// says what for — the sign of a message lost, or the same payload under another envelope id.
     /// Log it, and do not tell the sender it arrived.
     DuplicateDropped(string message_id, boolean recorded);
     /// A message whose payload does not parse (garbage, or a retired suite): it can never open.
-    /// Terminal: record it as processed and advance the stream cursor past it. Nothing is sent.
+    /// Terminal: advance the stream cursor past it. Nothing is sent.
     MalformedDropped(string message_id);
     // A message waits for a session with `contact_id` and can open one: call
     // `open_receiving(contact_id)`. Nothing is fetched — the key comes from the sender certificate.
@@ -1870,8 +1834,6 @@ interface CfeAction {
     /// part of a split message repeats — and record the message processed. No body: nothing reads
     /// it. `content_type` is for the log. Since 0.106.
     UnsupportedMessage(string contact_id, string message_id, string e2e_message_id, u8 content_type, EnvelopeFacts envelope);
-    /// Platform must query its persistent ACK store for `message_id` and reply with `AckDbResult`.
-    CheckAckInDb(string message_id);
 };
 
 // ── Notification extension (decisions/notification-extension-reads-only.md) ──
@@ -2207,19 +2169,16 @@ interface NotificationPeek {
 /// Swift / Kotlin call `handle_event_json` with a JSON-encoded `IncomingEvent`
 /// and receive a JSON-encoded `Vec<Action>`. All I/O is delegated back to the
 /// platform via these `Action` values.
-///
-/// Replaces: CryptoManager + MessageRouter + SessionCoordinator + SessionHealingService
-///           + PersistentACKStore + PQCKeyManager + SessionInitializationService.
 interface OrchestratorCore {
     /// Typed event handler — accepts a typed `CfeIncomingEvent` and returns typed `CfeAction` list.
     [Throws=CryptoError]
     sequence<CfeAction> handle_event(CfeIncomingEvent event);
 
     /// Keep every opened message in `store` until the platform says it handled it, and remember
-    /// there what was processed. Called once, before the first event. From then on:
+    /// there what was processed. Called once, before the first event: without a store
+    /// `MessageReceived` is refused (`StoreUnavailable`) and its key is not spent. From then on:
     ///
-    /// - a message is written before the session with its key spent is given out, so `handle_event`
-    ///   answers `CheckAckInDb`, `PersistAck` and `PruneAckStore` itself and never returns them;
+    /// - a message is written before the session with its key spent is given out;
     /// - the platform calls `opened_handled` once it has written what the message asks for;
     /// - one it did not confirm comes again: with the answer to `AppLaunched`, or in place of
     ///   `DuplicateDropped` when the server sends it again. So handling it twice must do what once
@@ -2241,12 +2200,6 @@ interface OrchestratorCore {
     /// Typed registration bundle — replaces `export_registration_bundle_json()` parsing.
     [Throws=CryptoError]
     RegistrationBundleFields get_registration_bundle_fields();
-
-    /// Check if a message ID is in the in-memory ACK cache.
-    AckCheckResult ack_is_processed(string message_id);
-
-    /// Mark a message as processed in the ACK cache.
-    void ack_mark_processed(string message_id);
 
 
     // ── Session crypto (delegation from ClassicCryptoCore) ───────────────────
