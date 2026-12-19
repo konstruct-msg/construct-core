@@ -10,6 +10,7 @@ use super::super::protocol::{
 use super::super::sealed::SenderCertificate;
 
 use super::events::for_platform;
+use super::opened::Late;
 use super::{CfeAction, OrchestratorCore};
 
 /// Generate a cryptographically random 32-byte storage key.
@@ -253,7 +254,9 @@ impl OrchestratorCore {
         let mut orch = self.settled()?;
         let open = orch.open_receiving(&device);
         // Before the burned prekeys are taken: they may go only once the message they opened is kept.
-        let actions = self.answer(&mut orch, open.actions).map(for_platform)?;
+        let actions = self
+            .answer(&mut orch, open.actions, Late::Bring)
+            .map(for_platform)?;
         Ok(ReceivingOpenResult {
             opened_device: open.opened_device,
             opener_message_id: open.opener_message_id,
@@ -327,7 +330,8 @@ impl OrchestratorCore {
     pub fn retire_session(&self, contact_id: String) -> Result<Vec<CfeAction>, CryptoError> {
         let mut orch = self.settled()?;
         let actions = orch.retire_session(&contact_id);
-        self.answer(&mut orch, actions).map(for_platform)
+        self.answer(&mut orch, actions, Late::Keep)
+            .map(for_platform)
     }
 
     /// Drop every piece of local orchestration state this core holds about `contact_id`.

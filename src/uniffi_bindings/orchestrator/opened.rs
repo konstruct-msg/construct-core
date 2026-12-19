@@ -16,7 +16,7 @@ use super::super::error::CryptoError;
 use super::OrchestratorCore;
 use crate::local_store_bindings::{LocalStore, LocalStoreError};
 use crate::orchestration::orchestrator::decrypted_actions;
-use crate::orchestration::{Action, EnvelopeFacts, IncomingEvent, Orchestrator};
+use crate::orchestration::{Action, EnvelopeFacts, IncomingEvent, Orchestrator, SecureStoreSlot};
 
 impl From<LocalStoreError> for CryptoError {
     fn from(e: LocalStoreError) -> Self {
@@ -110,9 +110,12 @@ impl Opened {
     }
 
     fn handled(&self, message_id: &str) -> Result<(), CryptoError> {
-        if let Some(store) = &self.store {
-            store.with(|s| s.opened_handled(message_id))?;
-        }
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let opened = store.with(|s| s.opened_message(message_id))?;
+        let split = opened.and_then(|message| split_message_id(&message.frame));
+        store.with(|s| s.opened_handled(message_id, split.as_deref()))?;
         Ok(())
     }
 
@@ -130,16 +133,20 @@ impl Opened {
     }
 
     /// `actions`, with what they need written. An error hands out nothing: the platform leaves the
-    /// message to its redelivery, and the answer comes with the next event.
+    /// message to its redelivery, and the answer comes late, with the next event that `late` says
+    /// may carry one.
     fn answer(
         &mut self,
         orch: &mut Orchestrator,
         actions: Vec<Action>,
+        late: Late,
     ) -> Result<Vec<Action>, CryptoError> {
         let Some(store) = self.store.clone() else {
             return Ok(actions);
         };
         let (actions, unanswered) = answer_checks(&store, orch, actions);
+        // `settled` came before: what `written` holds here is late, what `settle` adds is ours.
+        let ours = self.written.len();
         self.unwritten = Some(Answer::of(actions));
         self.settle()?;
         if let Some(e) = unanswered {
@@ -155,8 +162,14 @@ impl Opened {
                 unhandled.insert(message_id.clone(), message);
             }
         }
-        let mut out: Vec<Action> = Vec::with_capacity(self.written.len());
-        for action in std::mem::take(&mut self.written) {
+        let ours = self.written.split_off(ours);
+        let before = match late {
+            Late::Bring => std::mem::take(&mut self.written),
+            Late::Keep => Vec::new(),
+        };
+        let mut out: Vec<Action> = Vec::with_capacity(before.len() + ours.len());
+        let before = before.into_iter().filter_map(|a| as_it_is_now(orch, a));
+        for action in before.chain(ours) {
             let again = match &action {
                 Action::DuplicateDropped { message_id, .. } => unhandled.remove(message_id),
                 _ => None,
@@ -192,6 +205,54 @@ impl Opened {
             message: format!("message {id} was handed out on every launch allowed and not handled"),
         }));
     }
+}
+
+/// Whether an answer may carry an earlier one that had to wait for the store.
+#[derive(Clone, Copy)]
+pub(super) enum Late {
+    Bring,
+    /// A send, or another call whose caller reads its own answer only. What is late waits on.
+    Keep,
+}
+
+impl Late {
+    fn with(event: &IncomingEvent) -> Self {
+        match event {
+            IncomingEvent::OutgoingMessage { .. }
+            | IncomingEvent::OutgoingCallSignal { .. }
+            | IncomingEvent::SessionNeeded { .. } => Self::Keep,
+            _ => Self::Bring,
+        }
+    }
+}
+
+/// A late `action` as it is right now. The sessions moved on while it waited, and the platform has
+/// saved newer ones: the bytes it was made with would bring an older session back, and the next
+/// message would go under a number already used. `None` for a session that is gone by now.
+fn as_it_is_now(orch: &Orchestrator, action: Action) -> Option<Action> {
+    let Action::SaveToSecureStore { slot, data } = action else {
+        return Some(action);
+    };
+    let now = match &slot {
+        SecureStoreSlot::Session { contact_id } => orch.export_session_cfe(contact_id),
+        SecureStoreSlot::OrchestratorState => orch.export_orchestrator_state_cfe(),
+    };
+    match now {
+        Ok(bytes) => Some(Action::SaveToSecureStore {
+            slot,
+            data: bytes.into(),
+        }),
+        // Empty bytes are a deletion, which still stands.
+        Err(_) => data
+            .is_empty()
+            .then_some(Action::SaveToSecureStore { slot, data }),
+    }
+}
+
+/// The id of the message `frame` is a part of; `None` for one sent whole.
+fn split_message_id(frame: &[u8]) -> Option<String> {
+    let frame = crate::knst::Frame::parse(frame).ok()?;
+    (frame.total_chunks > 1).then(|| crate::knst::message_id_string(&frame.message_id))
 }
 
 /// Answer the orchestrator's questions about what was processed (`CheckAckInDb`) from the store,
@@ -236,7 +297,7 @@ fn read_again(store: &LocalStore, message: OpenedMessage) -> Vec<Action> {
         },
     );
     if !hands_out(&actions, &id) {
-        let _ = store.with(|s| s.opened_handled(&id));
+        let _ = store.with(|s| s.opened_handled(&id, None));
     }
     actions
 }
@@ -283,8 +344,9 @@ impl OrchestratorCore {
         let mut opened = self.opened();
         // Read first: an error leaves the event undone rather than its answer lost.
         let again = opened.unhandled_at(&event)?;
+        let late = Late::with(&event);
         let actions = orch.handle_event(event);
-        let mut actions = opened.answer(&mut orch, actions)?;
+        let mut actions = opened.answer(&mut orch, actions, late)?;
         opened.hand_out_again(again, &mut actions);
         Ok(actions)
     }
@@ -294,7 +356,8 @@ impl OrchestratorCore {
         &self,
         orch: &mut Orchestrator,
         actions: Vec<Action>,
+        late: Late,
     ) -> Result<Vec<Action>, CryptoError> {
-        self.opened().answer(orch, actions)
+        self.opened().answer(orch, actions, late)
     }
 }

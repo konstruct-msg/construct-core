@@ -96,13 +96,27 @@ impl Store {
             .optional()?)
     }
 
-    /// The client handled `message_id`: its row, if it made one, is written. Returns whether it was
-    /// still here.
-    pub fn opened_handled(&self, message_id: &str) -> Result<bool> {
-        Ok(self.lock().execute(
+    /// The client handled `message_id`: its row, if it made one, is written. `split`: the message
+    /// it brought a part of; its parts go once they are all here, and stay while others are still
+    /// to come. Whose they are is not asked: a whole set is only ever held between its join and
+    /// this call. Returns whether `message_id` was still here.
+    pub fn opened_handled(&self, message_id: &str, split: Option<&str>) -> Result<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let was_here = tx.execute(
             "DELETE FROM opened_messages WHERE message_id = ?1",
             [message_id],
-        )? == 1)
+        )? == 1;
+        if let Some(split) = split {
+            tx.execute(
+                "DELETE FROM pending_chunks WHERE message_id = ?1 AND sender_id IN
+                    (SELECT sender_id FROM pending_chunks WHERE message_id = ?1
+                     GROUP BY sender_id HAVING COUNT(*) >= MAX(total_chunks))",
+                [split],
+            )?;
+        }
+        tx.commit()?;
+        Ok(was_here)
     }
 
     /// What an earlier launch opened and did not handle. Counted before it is handed out, so one
@@ -159,8 +173,8 @@ mod tests {
         assert_eq!(store.opened_message("m").unwrap(), Some(message("m")));
         assert_eq!(store.opened_message("unreadable").unwrap(), None);
 
-        assert!(store.opened_handled("m").unwrap());
-        assert!(!store.opened_handled("m").unwrap());
+        assert!(store.opened_handled("m", None).unwrap());
+        assert!(!store.opened_handled("m", None).unwrap());
         assert_eq!(store.opened_message("m").unwrap(), None);
         assert!(store.is_processed("m").unwrap(), "the mark outlives it");
     }

@@ -2224,7 +2224,8 @@ interface OrchestratorCore {
     /// - one it did not confirm comes again: with the answer to `AppLaunched`, or in place of
     ///   `DuplicateDropped` when the server sends it again. So handling it twice must do what once
     ///   does. A call signal does not come again: its call is over;
-    /// - an answer may carry actions about earlier messages. Read each by its `message_id`.
+    /// - an answer may carry actions about earlier messages. Read each by its `message_id`. The
+    ///   answer to a send (`OutgoingMessage`, `OutgoingCallSignal`, `SessionNeeded`) never does.
     ///
     /// See decisions/opened-message-is-stored-before-its-key-is-spent.md.
     void keep_opened_in(LocalStore store);
@@ -3731,6 +3732,8 @@ interface LocalStore {
     /// Take a part `MessageDecrypted` carried, from the account `sender_id`: every part, a message
     /// sent whole included. The one place a split message is put together
     /// (construct-rules `receiving::message_parts`); what it answers is already on disk.
+    /// A whole message keeps its parts until `OrchestratorCore.opened_handled` of the envelope that
+    /// completed it, and comes whole again if that never happens.
     [Throws=LocalStoreError]
     LocalPartOutcome accept_message_part(string sender_id, MessagePart part, i64 received_at);
     /// Give up the messages whose other parts did not come within seven days, and name them.
