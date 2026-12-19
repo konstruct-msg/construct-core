@@ -196,6 +196,15 @@ pub enum PartOutcome {
     Refused,
 }
 
+/// A frame of a copy of our message the server has not taken yet (`Store::held_copy`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldFrame {
+    /// Its place in the copy.
+    pub index: u32,
+    /// As it was encrypted.
+    pub payload: Vec<u8>,
+}
+
 /// A message given up for want of its other parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LostMessage {

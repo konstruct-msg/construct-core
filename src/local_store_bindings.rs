@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use construct_store as store;
 
+use crate::crypto::sealed_sender::SealedCopyName;
 use crate::orchestration::MessagePart;
 
 mod photo_uploads;
@@ -211,6 +212,8 @@ impl From<store::PartOutcome> for LocalPartOutcome {
         }
     }
 }
+
+mirror!(LocalHeldFrame <=> store::HeldFrame { index: u32, payload: Vec<u8> });
 
 mirror!(LocalLostMessage <=> store::LostMessage {
     sender_id: String, message_id: String, held: u32, total: u32,
@@ -900,6 +903,44 @@ impl LocalStore {
     }
     pub fn forget_server_message_ids_before(&self, cutoff: i64) -> Result<u64> {
         self.with(|s| s.forget_server_message_ids_before(cutoff))
+    }
+
+    /// The names come from the frames here, so no caller can hold a copy without the ids its
+    /// receipts will name.
+    pub fn hold_copy(
+        &self,
+        message_id: String,
+        device_id: String,
+        frames: Vec<Vec<u8>>,
+        now: i64,
+    ) -> Result<()> {
+        let frames = frames
+            .into_iter()
+            .map(|frame| {
+                let name = SealedCopyName::of(&frame)
+                    .map_err(|e| LocalStoreError::Storage(e.to_string()))?;
+                Ok((name.message_id, frame))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.with(|s| s.hold_copy(&message_id, &device_id, &frames, now))
+    }
+    pub fn held_copy(
+        &self,
+        message_id: String,
+        device_id: String,
+        now: i64,
+    ) -> Result<Vec<LocalHeldFrame>> {
+        Ok(all(
+            self.with(|s| s.held_copy(&message_id, &device_id, now))?
+        ))
+    }
+    pub fn held_frame_taken(
+        &self,
+        message_id: String,
+        device_id: String,
+        index: u32,
+    ) -> Result<()> {
+        self.with(|s| s.held_frame_taken(&message_id, &device_id, index))
     }
 
     pub fn mark_processed(

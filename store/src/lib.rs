@@ -27,8 +27,8 @@ mod store;
 
 pub use error::StoreError;
 pub use model::{
-    CallRecord, Chat, ChatMedia, Contact, DeliveryStatus, IdentityKeyPin, IssuedInvite, KvEntry,
-    LostMessage, MediaEntry, MediaKind, MediaOwner, Message, MessagePart, Note, NoteMedia,
+    CallRecord, Chat, ChatMedia, Contact, DeliveryStatus, HeldFrame, IdentityKeyPin, IssuedInvite,
+    KvEntry, LostMessage, MediaEntry, MediaKind, MediaOwner, Message, MessagePart, Note, NoteMedia,
     OpenedMessage, OwnProfile, PartOutcome, PeerDevice, PendingResend, Reaction, SearchHit,
     delivery,
 };

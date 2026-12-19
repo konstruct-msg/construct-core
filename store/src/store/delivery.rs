@@ -12,6 +12,31 @@ use crate::observer::Table;
 
 use super::Store;
 
+mod held;
+mod opened;
+
+pub use opened::OpenedAgain;
+
+/// See `Store::record_server_message_id`.
+fn record_server_id(
+    conn: &Connection,
+    server_id: &str,
+    local_id: &str,
+    recorded_at: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO server_message_ids (server_id, local_id, recorded_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(server_id) DO UPDATE SET local_id = excluded.local_id,
+                                              recorded_at = excluded.recorded_at",
+        params![
+            server_id.to_ascii_lowercase(),
+            local_id.to_ascii_lowercase(),
+            recorded_at
+        ],
+    )?;
+    Ok(())
+}
+
 impl Store {
     // MARK: - Server message ids
 
@@ -24,17 +49,7 @@ impl Store {
         local_id: &str,
         recorded_at: i64,
     ) -> Result<()> {
-        self.lock().execute(
-            "INSERT INTO server_message_ids (server_id, local_id, recorded_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(server_id) DO UPDATE SET local_id = excluded.local_id,
-                                                  recorded_at = excluded.recorded_at",
-            params![
-                server_id.to_ascii_lowercase(),
-                local_id.to_ascii_lowercase(),
-                recorded_at
-            ],
-        )?;
-        Ok(())
+        record_server_id(&self.lock(), server_id, local_id, recorded_at)
     }
 
     /// Our message id for a server id, if we sent under it.

@@ -2400,3 +2400,25 @@ fn expired_reactions_are_announced() {
         }]
     );
 }
+
+/// A deleted message leaves nothing of itself, ciphertext included: a retry would still send it.
+/// Another message's copy stays. Mutations: drop the trigger; drop `lower` in it.
+#[test]
+fn a_deleted_message_takes_its_held_copies_along() {
+    let store = Store::open_in_memory(&KEY).unwrap();
+    with_chat(&store);
+    store
+        .insert_message(&message("M-GONE", "c1", "k1", b""), None)
+        .unwrap();
+    let frames = [("s1".to_string(), vec![1])];
+    for id in ["M-GONE", "m-stays"] {
+        for device in ["d1", "d2"] {
+            store.hold_copy(id, device, &frames, 1).unwrap();
+        }
+    }
+    store.delete_message("M-GONE").unwrap();
+    for device in ["d1", "d2"] {
+        assert_eq!(store.held_copy("m-gone", device, 1).unwrap(), []);
+        assert_eq!(store.held_copy("m-stays", device, 1).unwrap().len(), 1);
+    }
+}
