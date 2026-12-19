@@ -1043,6 +1043,76 @@ enum FrontPinVerdict {
     "Unsigned",
 };
 
+// ── Asking for VEIL tickets (construct-rules `veil_tickets`) ─────────────────────────────────
+
+/// A front this device holds, and what it knows of it. Times are Unix seconds.
+[Remote]
+dictionary HeldFront {
+    string address;
+    /// When the bearer ticket ends; null when none is held or it does not read.
+    i64? bearer_until_s;
+    /// The same of the ticket bound to this device's key.
+    i64? key_bound_until_s;
+    /// It carries the traffic now.
+    boolean in_use;
+    /// The last dial to it failed, or met another key.
+    boolean failing;
+    /// The server answered NOT_FOUND for it, and has issued no ticket for it since. Kept for the
+    /// life of the process and never written down; it does not keep the front from being dialled.
+    boolean unknown;
+    /// Asks by it since the last that brought a ticket, whatever the reason. Of this process.
+    u32 asked_in_vain;
+};
+
+[Remote]
+enum FrontTicket {
+    /// No ticket of any kind lives.
+    "Bearer",
+    /// The one bound to this device's key is missing or ends soon.
+    "KeyBound",
+    /// Nothing is due; the others that come with the answer are what is wanted.
+    "Spares",
+};
+
+[Enum]
+interface FrontAsk {
+    By(string address, FrontTicket ticket);
+    /// No front to name: do what a device that holds none does.
+    Unnamed();
+    /// Nothing to ask for now.
+    NoneDue();
+};
+
+// ── How long a stream may take to open (construct-rules `stream_open`) ───────────────────────
+
+/// What a message stream is about to open over.
+[Remote]
+enum StreamOpenPath {
+    /// The server directly, over QUIC.
+    "FastUdp",
+    /// The server directly, over H2.
+    "Direct",
+    "Veil",
+};
+
+/// What this process has seen on this network; a fresh process starts from `false`, `false`.
+/// Never written down.
+[Remote]
+dictionary StreamOpenMemory {
+    boolean direct_failed;
+    boolean veil_failed;
+};
+
+[Remote]
+enum StreamOpenEvent {
+    /// A stream failed on the direct path, over QUIC or H2.
+    "DirectStreamFailed",
+    "VeilStarted",
+    /// Every front was tried. A start the client stopped itself is not one.
+    "VeilStartFailed",
+    "NetworkChanged",
+};
+
 /// What an outgoing message is after its send failed.
 enum MessageAfterSendFailure {
     /// Waits for a path; the same ciphertext is sent again.
@@ -1497,6 +1567,17 @@ namespace construct_core {
     /// manifest, the binary) has for the address. `vouched`: the offered coordinates carry the
     /// relay-config key's signature and have not expired.
     FrontPinVerdict judge_front_pin(string? anchor, FrontHeldPin? held, string offered, boolean vouched);
+
+    /// Which front to ask the server by now, and for which ticket. `fronts`: newest first. How
+    /// often to ask is the client's.
+    FrontAsk next_front_ask(sequence<HeldFront> fronts, i64 now_s);
+
+    /// What is remembered after an event, for `stream_open_deadline_ms`.
+    StreamOpenMemory stream_open_after(StreamOpenMemory memory, StreamOpenEvent event);
+    /// How long a message stream may take to open. Short only when the next attempt takes another
+    /// way: VEIL is in Auto, `may_escalate` (no VPN), a front has a live ticket, and the last
+    /// start of VEIL did not fail on every one.
+    u32 stream_open_deadline_ms(StreamOpenPath path, RouteMode mode, boolean may_escalate, StreamOpenMemory memory, sequence<HeldFront> fronts, i64 now_s);
 
     [Throws=CryptoError]
     ClassicCryptoCore create_crypto_core();

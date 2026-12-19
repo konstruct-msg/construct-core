@@ -911,6 +911,63 @@ fn a_front_pin_crosses_the_bridge() {
     );
 }
 
+/// The ticket rule and the stream's wait answer across the bridge, and every argument reaches them.
+#[test]
+fn tickets_and_the_stream_wait_cross_the_bridge() {
+    const DAY: i64 = 24 * 3_600;
+    let front = HeldFront {
+        address: "front:443".into(),
+        bearer_until_s: Some(60 * DAY),
+        key_bound_until_s: None,
+        in_use: false,
+        failing: false,
+        unknown: false,
+        asked_in_vain: 0,
+    };
+    let by = |ticket| FrontAsk::By {
+        address: "front:443".into(),
+        ticket,
+    };
+    let ask = |now_s| next_front_ask(vec![front.clone()], now_s);
+    assert_eq!(ask(0), by(FrontTicket::KeyBound));
+    assert_eq!(ask(60 * DAY), by(FrontTicket::Bearer));
+    assert_eq!(next_front_ask(vec![], 0), FrontAsk::Unnamed);
+    let spare = HeldFront {
+        address: "spare:443".into(),
+        key_bound_until_s: Some(60 * DAY),
+        ..front.clone()
+    };
+    let both = vec![
+        spare.clone(),
+        HeldFront {
+            address: "other:443".into(),
+            ..spare
+        },
+    ];
+    assert_eq!(next_front_ask(both, 0), FrontAsk::NoneDue);
+
+    use StreamOpenPath as P;
+    let memory = stream_open_after(
+        StreamOpenMemory::default(),
+        StreamOpenEvent::DirectStreamFailed,
+    );
+    let wait = |path, mode, may_escalate, memory, now_s| {
+        stream_open_deadline_ms(path, mode, may_escalate, memory, vec![front.clone()], now_s)
+    };
+    assert_eq!(wait(P::Direct, RouteMode::Auto, true, memory, 0), 800);
+    let fresh = StreamOpenMemory::default();
+    assert_eq!(wait(P::Direct, RouteMode::Auto, true, fresh, 0), 2_000);
+    assert_eq!(wait(P::Direct, RouteMode::Off, true, memory, 0), 20_000);
+    assert_eq!(wait(P::Direct, RouteMode::Auto, false, memory, 0), 20_000);
+    let ended = 60 * DAY;
+    assert_eq!(
+        wait(P::Direct, RouteMode::Auto, true, memory, ended),
+        20_000
+    );
+    assert_eq!(wait(P::FastUdp, RouteMode::Off, true, memory, 0), 1_500);
+    assert_eq!(wait(P::Veil, RouteMode::Auto, true, memory, 0), 20_000);
+}
+
 /// The reaction exports carry every field and arm through. Mutations that redden it: drop the
 /// emoji or the clock of `Set`; map `Remove` to `Add`; lose the plan's lower-case target.
 #[test]
