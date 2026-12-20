@@ -1050,6 +1050,8 @@ enum FrontPinVerdict {
 [Remote]
 dictionary FrontCandidate {
     string address;
+    /// The pin held for it. Fronts of one key are one machine: its second name goes last.
+    string spki;
     /// Failures since it last came up, on this network.
     u32 failures;
     /// `FrontStanding` `Silent` was the last said of it.

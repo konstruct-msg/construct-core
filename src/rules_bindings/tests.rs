@@ -916,12 +916,19 @@ fn a_front_pin_crosses_the_bridge() {
 fn the_race_of_the_fronts_crosses_the_bridge() {
     let candidate = |address: &str, silent| FrontCandidate {
         address: address.into(),
+        spki: "one".into(),
         failures: 0,
         silent,
         disputed: false,
     };
     let order = front_dial_order(vec![candidate("a:443", true), candidate("b:443", false)]);
     assert_eq!(order, ["b:443", "a:443"]);
+    let other = FrontCandidate {
+        spki: "other".into(),
+        ..candidate("c:443", true)
+    };
+    let machines = vec![candidate("a:443", false), candidate("b:443", false), other];
+    assert_eq!(front_dial_order(machines), ["a:443", "c:443", "b:443"]);
 
     let dial = |address: &str, way, ended| FrontDial {
         address: address.into(),

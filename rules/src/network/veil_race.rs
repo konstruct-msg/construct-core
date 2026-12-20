@@ -26,6 +26,8 @@ pub const FRONTS_PER_START: usize = 3;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub address: String,
+    /// The pin held for it. Two fronts of one key are one machine under two names.
+    pub spki: String,
     /// Failures since it last came up, on this network. Of this process.
     pub failures: u32,
     /// It was still silent when another front won, and has not come up since. Of this process.
@@ -35,14 +37,22 @@ pub struct Candidate {
 }
 
 /// The fronts of one start, first to dial first. `fronts`: newest first.
+///
+/// The second name of a machine goes after every other machine: were it down, its two names would
+/// hold both places of [`AT_ONCE`], and a live front would wait [`HANDSHAKE_MS`] for one.
 pub fn dial_order(fronts: &[Candidate]) -> Vec<String> {
     let mut order: Vec<&Candidate> = fronts.iter().collect();
     // Stable: the newest leads among equals.
     order.sort_by_key(|f| (f.disputed, f.failures, f.silent));
-    order
+    let (machines, second_names): (Vec<_>, Vec<_>) = order
+        .iter()
+        .enumerate()
+        .partition(|(i, f)| !order[..*i].iter().any(|before| before.spki == f.spki));
+    machines
         .into_iter()
+        .chain(second_names)
         .take(FRONTS_PER_START)
-        .map(|f| f.address.clone())
+        .map(|(_, f)| f.address.clone())
         .collect()
 }
 
@@ -445,6 +455,7 @@ mod tests {
     fn candidate(address: &str) -> Candidate {
         Candidate {
             address: address.into(),
+            spki: format!("key of {address}"),
             failures: 0,
             silent: false,
             disputed: false,
@@ -470,6 +481,23 @@ mod tests {
             ..a
         };
         assert_eq!(dial_order(&[disputed, failed]), ["b", "a"]);
+    }
+
+    /// One server answers to two names since 2026-12-20.
+    #[test]
+    fn the_second_name_of_a_machine_goes_after_the_other_machines() {
+        let named = |address: &str, spki: &str| Candidate {
+            spki: spki.into(),
+            ..candidate(address)
+        };
+        let (a, b, c) = (named("a", "one"), named("b", "one"), named("c", "other"));
+        assert_eq!(
+            dial_order(&[a.clone(), b.clone(), c.clone()]),
+            ["a", "c", "b"]
+        );
+        let failed = Candidate { failures: 3, ..c };
+        assert_eq!(dial_order(&[a.clone(), b.clone(), failed]), ["a", "c", "b"]);
+        assert_eq!(dial_order(&[a, b]), ["a", "b"]);
     }
 
     #[test]
