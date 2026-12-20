@@ -767,7 +767,10 @@ fn every_route_case_crosses_as_itself() {
     let r = || "front:443".to_string();
     let states = [
         RouteState::Offline,
-        RouteState::Direct { fails: 1 },
+        RouteState::Direct {
+            fails: 4,
+            stream_fails: 2,
+        },
         RouteState::VeilProbing,
         RouteState::VeilActive {
             relay: r(),
@@ -882,11 +885,20 @@ fn the_route_crosses_the_bridge() {
         .state
     };
     assert_eq!(cooled(RouteMode::On), RouteState::VeilProbing);
-    assert_eq!(cooled(RouteMode::Auto), RouteState::Direct { fails: 0 });
+    assert_eq!(
+        cooled(RouteMode::Auto),
+        RouteState::Direct {
+            fails: 0,
+            stream_fails: 0
+        }
+    );
     assert_eq!(route_initial(RouteMode::On, false), RouteState::Offline);
     assert_eq!(
         route_initial(RouteMode::Auto, true),
-        RouteState::Direct { fails: 0 }
+        RouteState::Direct {
+            fails: 0,
+            stream_fails: 0
+        }
     );
 }
 

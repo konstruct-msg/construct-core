@@ -958,7 +958,9 @@ dictionary RouteSoftFails {
 [Enum]
 interface RouteState {
     Offline();
-    Direct(u32 fails);
+    /// `fails`: failures in a row. `stream_fails`: those of them that were the stream's, which only
+    /// a stream that opened clears.
+    Direct(u32 fails, u32 stream_fails);
     VeilProbing();
     VeilActive(string relay, u16 port, i64 since_ms, RouteSoftFails soft_fails, u32 front_fails);
     VeilCooldown(i64 until_ms);
@@ -1651,7 +1653,8 @@ namespace construct_core {
 
     /// The fronts one start of VEIL tries, first to dial first. `fronts`: newest first.
     sequence<string> front_dial_order(sequence<FrontCandidate> fronts);
-    /// What to dial now: the next front starts beside the last after a second of silence. `order`:
+    /// What to dial now: the next front starts beside the last after a second of silence, and those
+    /// still silent are dialled once more when every front was. `order`:
     /// what `front_dial_order` gave. `dials`: those of this start, oldest first. Times are of one
     /// clock that does not go back. The first dial that comes up with the pinned key wins; close
     /// the others before they authenticate.

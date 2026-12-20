@@ -143,7 +143,8 @@
    ],
    "expect_state": {
     "kind": "direct",
-    "fails": 2
+    "fails": 2,
+    "stream_fails": 2
    },
    "expect_effects": []
   },

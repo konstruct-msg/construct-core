@@ -135,7 +135,12 @@ impl SoftFails {
 pub enum State {
     Offline,
     Direct {
+        /// Failures in a row, of calls and of the stream.
         fails: u32,
+        /// Those of them that were the stream's. An answered call does not clear these, only a
+        /// stream that opened: where a filter freezes connections small answers keep coming, and
+        /// each used to start the count over (Redmi, 2026-12-20).
+        stream_fails: u32,
     },
     VeilProbing,
     VeilActive {
@@ -149,6 +154,14 @@ pub enum State {
     VeilCooldown {
         until_ms: i64,
     },
+}
+
+impl State {
+    /// The direct path with nothing held against it.
+    pub const DIRECT: Self = Self::Direct {
+        fails: 0,
+        stream_fails: 0,
+    };
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,7 +278,7 @@ pub fn initial(mode: Mode, reachable: bool) -> State {
     } else if mode == Mode::On {
         State::VeilProbing
     } else {
-        State::Direct { fails: 0 }
+        State::DIRECT
     }
 }
 
@@ -319,10 +332,10 @@ fn reduce_inner(state: &State, event: &Event, mode: Mode, config: Config, now_ms
             return outcome(next, effects);
         }
         Event::ManualReset => {
-            return if *state == (State::Direct { fails: 0 }) {
+            return if *state == (State::DIRECT) {
                 outcome(state.clone(), vec![Effect::InvalidateGrpcClient])
             } else {
-                outcome(State::Direct { fails: 0 }, teardown())
+                outcome(State::DIRECT, teardown())
             };
         }
         Event::VeilModeChanged => return mode_changed(state, mode),
@@ -339,15 +352,15 @@ fn reduce_inner(state: &State, event: &Event, mode: Mode, config: Config, now_ms
     }
     match state {
         State::Offline => outcome(state.clone(), vec![]),
-        State::Direct { fails } => direct(*fails, event, config),
+        State::Direct {
+            fails,
+            stream_fails,
+        } => direct(*fails, *stream_fails, event, config),
         State::VeilProbing => probing(event, config, now_ms),
         State::VeilActive { .. } => active(state, event, config),
         State::VeilCooldown { .. } => {
             if *event == Event::CooldownElapsed {
-                outcome(
-                    State::Direct { fails: 0 },
-                    vec![Effect::InvalidateGrpcClient],
-                )
+                outcome(State::DIRECT, vec![Effect::InvalidateGrpcClient])
             } else {
                 outcome(state.clone(), vec![])
             }
@@ -361,7 +374,7 @@ fn mode_changed(state: &State, mode: Mode) -> Outcome {
         return outcome(state.clone(), vec![]);
     }
     match mode {
-        Mode::Off => outcome(State::Direct { fails: 0 }, teardown()),
+        Mode::Off => outcome(State::DIRECT, teardown()),
         Mode::On => {
             if matches!(state, State::VeilActive { .. } | State::VeilProbing) {
                 outcome(state.clone(), vec![])
@@ -378,58 +391,59 @@ fn mode_changed(state: &State, mode: Mode) -> Outcome {
     }
 }
 
-fn direct(fails: u32, event: &Event, config: Config) -> Outcome {
-    let stay = |f| outcome(State::Direct { fails: f }, vec![]);
+fn direct(fails: u32, stream_fails: u32, event: &Event, config: Config) -> Outcome {
+    let stay = || {
+        let state = State::Direct {
+            fails,
+            stream_fails,
+        };
+        outcome(state, vec![])
+    };
+    let count = |of_call, of_stream| {
+        let next = State::Direct {
+            fails: fails + of_call + of_stream,
+            stream_fails: stream_fails + of_stream,
+        };
+        let enough = fails + of_call + of_stream >= config.direct_fail_threshold;
+        if config.allow_direct_to_veil_escalation && enough {
+            return outcome(
+                State::VeilProbing,
+                vec![Effect::RequestProxyStart, Effect::InvalidateGrpcClient],
+            );
+        }
+        outcome(next, vec![])
+    };
+    let heavy = config.mid_session_death_weight.max(1);
     match event {
-        Event::RpcSucceeded { .. } => stay(0),
+        Event::RpcSucceeded { .. } => outcome(
+            State::Direct {
+                fails: stream_fails,
+                stream_fails,
+            },
+            vec![],
+        ),
         Event::RpcFailed {
             failure,
-            via,
-            foreground,
+            via: Via::Direct,
+            foreground: true,
             ..
-        } => {
-            if !foreground || *via == Via::Veil || !failure.is_transport() {
-                stay(fails)
-            } else {
-                let weight = if *failure == RpcFailure::WentSilent {
-                    config.mid_session_death_weight
-                } else {
-                    1
-                };
-                count_failure(fails, config, weight)
-            }
+        } if failure.is_transport() => {
+            let went_silent = *failure == RpcFailure::WentSilent;
+            count(if went_silent { heavy } else { 1 }, 0)
         }
-        Event::StreamOpened { via } => stay(if *via == Via::Veil { fails } else { 0 }),
-        Event::StreamFailed { failure, via } => {
-            if *via == Via::Veil {
-                stay(fails)
-            } else {
-                let weight = if failure.mid_session() {
-                    config.mid_session_death_weight
-                } else {
-                    1
-                };
-                count_failure(fails, config, weight)
-            }
-        }
+        Event::StreamOpened { via: Via::Direct } => outcome(State::DIRECT, vec![]),
+        Event::StreamFailed {
+            failure,
+            via: Via::Direct,
+        } => count(0, if failure.mid_session() { heavy } else { 1 }),
         // Every way into Direct stops the proxy, so a start landing here raced past that stop.
-        Event::ProxyStarted { .. } => outcome(
-            State::Direct { fails },
-            vec![Effect::RequestProxyStop, Effect::SetVeilPort { port: None }],
-        ),
-        _ => stay(fails),
+        Event::ProxyStarted { .. } => {
+            let mut out = stay();
+            out.effects = vec![Effect::RequestProxyStop, Effect::SetVeilPort { port: None }];
+            out
+        }
+        _ => stay(),
     }
-}
-
-fn count_failure(fails: u32, config: Config, weight: u32) -> Outcome {
-    let next = fails + weight.max(1);
-    if config.allow_direct_to_veil_escalation && next >= config.direct_fail_threshold {
-        return outcome(
-            State::VeilProbing,
-            vec![Effect::RequestProxyStart, Effect::InvalidateGrpcClient],
-        );
-    }
-    outcome(State::Direct { fails: next }, vec![])
 }
 
 fn probing(event: &Event, config: Config, now_ms: i64) -> Outcome {
