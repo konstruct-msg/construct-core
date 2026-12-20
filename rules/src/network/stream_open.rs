@@ -71,8 +71,15 @@ impl OpenMemory {
     }
 }
 
+/// Whether a direct attempt that fails has VEIL to go to.
+///
 /// `may_escalate`: the client lets a failing direct path go to VEIL here (not under a VPN).
 /// `front_ready`: a front is held that could be dialled now (`veil_tickets::ready_to_dial`).
+pub fn elsewhere(mode: Mode, may_escalate: bool, front_ready: bool, memory: OpenMemory) -> bool {
+    mode == Mode::Auto && may_escalate && front_ready && !memory.veil_failed
+}
+
+/// The arguments are those of [`elsewhere`].
 pub fn deadline_ms(
     path: OpenPath,
     mode: Mode,
@@ -80,18 +87,19 @@ pub fn deadline_ms(
     front_ready: bool,
     memory: OpenMemory,
 ) -> u32 {
+    let elsewhere = elsewhere(mode, may_escalate, front_ready, memory);
+    wait_ms(path, elsewhere, memory)
+}
+
+pub(super) fn wait_ms(path: OpenPath, elsewhere: bool, memory: OpenMemory) -> u32 {
     match path {
         OpenPath::FastUdp => FAST_UDP_MS,
         OpenPath::Veil => NO_OTHER_WAY_MS,
-        OpenPath::Direct => {
-            let elsewhere =
-                mode == Mode::Auto && may_escalate && front_ready && !memory.veil_failed;
-            match (elsewhere, memory.direct_failed) {
-                (false, _) => NO_OTHER_WAY_MS,
-                (true, false) => DIRECT_FIRST_MS,
-                (true, true) => DIRECT_AGAIN_MS,
-            }
-        }
+        OpenPath::Direct => match (elsewhere, memory.direct_failed) {
+            (false, _) => NO_OTHER_WAY_MS,
+            (true, false) => DIRECT_FIRST_MS,
+            (true, true) => DIRECT_AGAIN_MS,
+        },
     }
 }
 

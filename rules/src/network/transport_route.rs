@@ -74,7 +74,7 @@ pub enum RpcFailure {
 }
 
 impl RpcFailure {
-    fn is_transport(self) -> bool {
+    pub(super) fn is_transport(self) -> bool {
         !matches!(
             self,
             Self::TransientCancellation

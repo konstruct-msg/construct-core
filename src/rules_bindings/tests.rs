@@ -818,6 +818,7 @@ fn every_route_case_crosses_as_itself() {
     for event in events {
         let there = transport_route::Event::from(event.clone());
         assert_eq!(format!("{there:?}"), format!("{event:?}"));
+        assert_eq!(RouteEvent::from(there), event);
     }
     use transport_route::Effect as E;
     let effects = [
@@ -1111,4 +1112,151 @@ fn reactions_cross_the_bridge() {
     assert!(reaction_is_valid_emoji("❤️".into()) && !reaction_is_valid_emoji("H".into()));
     assert_eq!(reaction_normalize_timestamp(0, 9), 9);
     assert_eq!(reaction_orphan_cutoff(7 * 24 * 3600 * 1000 + 5), 5);
+}
+
+/// As `every_route_case_crosses_as_itself`. Mutation: swap two arms of a conversion.
+#[test]
+fn every_stream_link_case_crosses_as_itself() {
+    use crate::rule_state::network::{stream_link, stream_open::OpenPath};
+    let (attempt, page) = (3, 4);
+    let events = [
+        StreamLinkEvent::Start { fast_udp: true },
+        StreamLinkEvent::Stop,
+        StreamLinkEvent::Route {
+            network: 5,
+            channel: 6,
+            state: RouteState::VeilProbing,
+        },
+        StreamLinkEvent::Ended {
+            attempt,
+            failure: Some(RouteRpcFailure::WentSilent),
+        },
+        StreamLinkEvent::Migrated {
+            attempt,
+            kept: true,
+        },
+        StreamLinkEvent::PageEnded { page },
+        StreamLinkEvent::Token { renewed: true },
+        StreamLinkEvent::Check,
+        StreamLinkEvent::Wake,
+    ];
+    for event in events {
+        let there = stream_link::Event::from(event.clone());
+        assert_eq!(format!("{there:?}"), format!("{event:?}"));
+    }
+    use stream_link::Command as C;
+    let over = OpenPath::FastUdp;
+    let why = StreamCloseReason::Silent;
+    let commands = [
+        C::Open { attempt, over },
+        C::Close { attempt, why },
+        C::Probe { attempt },
+        C::Migrate { attempt },
+        C::FetchPage { page },
+        C::RenewToken,
+        C::Report {
+            event: transport_route::Event::StreamOpened {
+                via: RouteVia::Veil,
+            },
+        },
+    ];
+    for command in commands {
+        let here = StreamLinkCommand::from(command.clone());
+        assert_eq!(format!("{here:?}"), format!("{command:?}"));
+    }
+}
+
+/// The stream's machine keeps its state across the bridge, and what is so now reaches the rule: a
+/// front to go to shortens the direct attempt, unless its ticket is over.
+#[test]
+fn the_stream_link_crosses_the_bridge() {
+    let now = |ms, unix_s| StreamLinkNow {
+        ms,
+        unix_s,
+        mode: RouteMode::Auto,
+        may_escalate: true,
+        fronts: vec![HeldFront {
+            address: "front:443".into(),
+            bearer_until_s: Some(1_000),
+            key_bound_until_s: None,
+            in_use: false,
+            failing: false,
+            disputed: false,
+            unknown: false,
+            asked_in_vain: 0,
+        }],
+    };
+    let direct = || StreamLinkEvent::Route {
+        network: 1,
+        channel: 1,
+        state: route_initial(RouteMode::Auto, true),
+    };
+    let wait = |unix_s, may_escalate| {
+        let link = StreamLink::new();
+        let now = StreamLinkNow {
+            may_escalate,
+            ..now(0, unix_s)
+        };
+        link.step(StreamLinkEvent::Start { fast_udp: false }, now.clone());
+        link.step(direct(), now.clone());
+        // Past the page, which every attempt asks for at two seconds.
+        let late = StreamLinkNow { ms: 2_000, ..now };
+        link.step(StreamLinkEvent::Wake, late).commands.len()
+    };
+    assert_eq!(wait(10, true), 2, "closed and reported");
+    assert_eq!(wait(2_000, true), 1, "the ticket is over: the page alone");
+    assert_eq!(wait(10, false), 1, "a VPN");
+
+    let link = StreamLink::new();
+    link.step(StreamLinkEvent::Start { fast_udp: false }, now(0, 10));
+    let step = link.step(direct(), now(0, 10));
+    assert_eq!(
+        step.commands,
+        [StreamLinkCommand::Open {
+            attempt: 1,
+            over: StreamOpenPath::Direct
+        }]
+    );
+    assert_eq!(step.standing, StreamStanding::Opening);
+    let step = link.frame(1, 90);
+    assert_eq!(
+        step.commands,
+        [StreamLinkCommand::Report {
+            event: RouteEvent::StreamOpened {
+                via: RouteVia::Direct
+            }
+        }]
+    );
+    assert_eq!(step.wake_at_ms, Some(60_090));
+    assert_eq!(step.standing, StreamStanding::Open);
+}
+
+/// Pauses drawn by one phone differ: phones cut off together do not come back together.
+#[test]
+fn the_pauses_of_the_stream_link_are_drawn() {
+    let pause = || {
+        let now = StreamLinkNow {
+            ms: 0,
+            unix_s: 0,
+            mode: RouteMode::Off,
+            may_escalate: false,
+            fronts: vec![],
+        };
+        let link = StreamLink::new();
+        link.step(StreamLinkEvent::Start { fast_udp: false }, now.clone());
+        let route = StreamLinkEvent::Route {
+            network: 1,
+            channel: 1,
+            state: route_initial(RouteMode::Off, true),
+        };
+        link.step(route, now.clone());
+        let over = StreamLinkEvent::Ended {
+            attempt: 1,
+            failure: None,
+        };
+        link.step(over, now).wake_at_ms.expect("a pause")
+    };
+    let drawn: std::collections::BTreeSet<i64> = (0..20).map(|_| pause()).collect();
+    assert!(drawn.len() > 10, "{drawn:?}");
+    assert!(drawn.iter().all(|ms| (700..1_300).contains(ms)));
 }

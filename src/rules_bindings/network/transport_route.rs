@@ -186,6 +186,46 @@ impl From<RouteEvent> for transport_route::Event {
     }
 }
 
+impl From<transport_route::Event> for RouteEvent {
+    fn from(event: transport_route::Event) -> Self {
+        use transport_route::Event as E;
+        match event {
+            E::RpcSucceeded { via, lane } => Self::RpcSucceeded { via, lane },
+            E::RpcFailed {
+                failure,
+                via,
+                foreground,
+                lane,
+            } => Self::RpcFailed {
+                failure,
+                via,
+                foreground,
+                lane,
+            },
+            E::StreamOpened { via } => Self::StreamOpened { via },
+            E::StreamFailed { failure, via } => Self::StreamFailed { failure, via },
+            E::NetworkPathChanged { reachable } => Self::NetworkPathChanged { reachable },
+            E::VeilModeChanged => Self::VeilModeChanged,
+            E::VeilConfigChanged => Self::VeilConfigChanged,
+            E::BackgroundWake => Self::BackgroundWake,
+            E::ProxyStarted {
+                relay,
+                port,
+                restarted,
+            } => Self::ProxyStarted {
+                relay,
+                port,
+                restarted,
+            },
+            E::ProxyStartFailed => Self::ProxyStartFailed,
+            E::FrontDialed { relay } => Self::FrontDialed { relay },
+            E::FrontDialFailed { relay } => Self::FrontDialFailed { relay },
+            E::CooldownElapsed => Self::CooldownElapsed,
+            E::ManualReset => Self::ManualReset,
+        }
+    }
+}
+
 impl From<transport_route::Effect> for RouteEffect {
     fn from(effect: transport_route::Effect) -> Self {
         use transport_route::Effect as E;
