@@ -152,8 +152,8 @@ fn config(defaults: &Value, over: &Value) -> Config {
     }
 }
 
-/// Every shared case, as the three clients ran them: the starting state, or the final state and
-/// the effects of the last event, in order.
+/// Every shared case: the starting state, or the final state and the effects of the last event, in
+/// order. `auto_keeps_veil_when_direct_answers` expected the opposite until 2026-12-20.
 #[test]
 fn the_route_follows_the_shared_vectors() {
     let v = vectors();
@@ -431,6 +431,29 @@ fn a_silent_connection_through_veil_is_a_soft_failure() {
     );
     assert_eq!(out.state, active(SoftFails { auth: 0, sealed: 1 }, 0));
     assert_eq!(out.effects, vec![Effect::InvalidateGrpcClient]);
+}
+
+/// iPhone, 2026-12-20: a call sent before VEIL came up was answered 60 ms after, and stopped it;
+/// the stream, which never opened directly, waited 11 s more. Where a filter freezes connections
+/// the first calls on each are answered, so no answer says that the path carries a session.
+#[test]
+fn in_auto_only_a_change_of_network_goes_back_to_the_direct_path() {
+    let busy = active(SoftFails { auth: 1, sealed: 2 }, 1);
+    for lane in [Lane::Auth, Lane::Sealed] {
+        let answered = Event::RpcSucceeded {
+            via: Via::Direct,
+            lane,
+        };
+        let out = run(busy.clone(), &vec![answered; 5], Mode::Auto);
+        assert_eq!((out.state, out.effects), (busy.clone(), vec![]));
+    }
+    let opened = Event::StreamOpened { via: Via::Direct };
+    assert_eq!(run(busy.clone(), &[opened], Mode::Auto).state, busy);
+
+    let changed = Event::NetworkPathChanged { reachable: true };
+    let out = run(busy, &[changed], Mode::Auto);
+    assert_eq!(out.state, State::Direct { fails: 0 });
+    assert!(out.effects.contains(&Effect::RequestProxyStop));
 }
 
 fn silent(via: Via, foreground: bool, lane: Lane) -> Event {

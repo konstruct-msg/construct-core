@@ -13,6 +13,10 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Off,
+    /// Direct until the direct path fails, then VEIL until the network changes, the process restarts
+    /// or no front comes up. A direct answer does not bring it back: new calls go through VEIL by
+    /// then, so it is a late one
+    /// (construct-docs `decisions/a-connection-that-goes-silent-is-left.md`).
     Auto,
     On,
 }
@@ -272,25 +276,6 @@ pub fn reduce(state: &State, event: &Event, mode: Mode, config: Config, now_ms: 
         ..config
     };
     let out = reduce_inner(state, event, mode, effective, now_ms);
-    // Auto: a direct call that succeeds while VEIL is up means VEIL was a false positive.
-    if mode == Mode::Auto
-        && matches!(state, State::VeilActive { .. })
-        && matches!(
-            event,
-            Event::RpcSucceeded {
-                via: Via::Direct,
-                ..
-            }
-        )
-    {
-        let mut effects = out.effects;
-        for e in [Effect::RequestProxyStop, Effect::SetVeilPort { port: None }] {
-            if !effects.contains(&e) {
-                effects.push(e);
-            }
-        }
-        return outcome(State::Direct { fails: 0 }, effects);
-    }
     // On never goes direct (decisions/veil-on-never-goes-direct.md).
     if mode == Mode::On && matches!(out.state, State::Direct { .. }) {
         let mut effects = out.effects;

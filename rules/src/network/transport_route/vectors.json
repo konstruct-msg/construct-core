@@ -1265,7 +1265,7 @@
    ]
   },
   {
-   "name": "auto_leaves_veil_when_direct_answers",
+   "name": "auto_keeps_veil_when_direct_answers",
    "state": {
     "kind": "veil_active",
     "relay": "relay.example:443",
@@ -1286,18 +1286,16 @@
     }
    ],
    "expect_state": {
-    "kind": "direct",
-    "fails": 0
-   },
-   "expect_effects": [
-    {
-     "kind": "request_proxy_stop"
-    },
-    {
-     "kind": "set_veil_port",
-     "port": null
+    "kind": "veil_active",
+    "relay": "relay.example:443",
+    "port": 49262,
+    "since_ms": 1,
+    "soft_fails": {
+     "auth": 0,
+     "sealed": 0
     }
-   ]
+   },
+   "expect_effects": []
   },
   {
    "name": "on_keeps_veil_when_direct_answers",
