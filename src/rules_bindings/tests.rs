@@ -911,6 +911,70 @@ fn a_front_pin_crosses_the_bridge() {
     );
 }
 
+/// The race of the fronts answers across the bridge, and every argument reaches it.
+#[test]
+fn the_race_of_the_fronts_crosses_the_bridge() {
+    let candidate = |address: &str, silent| FrontCandidate {
+        address: address.into(),
+        failures: 0,
+        silent,
+        disputed: false,
+    };
+    let order = front_dial_order(vec![candidate("a:443", true), candidate("b:443", false)]);
+    assert_eq!(order, ["b:443", "a:443"]);
+
+    let dial = |address: &str, way, ended| FrontDial {
+        address: address.into(),
+        way,
+        started_ms: 5_000,
+        ended,
+    };
+    let next = |dials, now_ms| next_front_dial(order.clone(), dials, now_ms);
+    use FrontDialWay::{Fallback, Native};
+    let first = dial("b:443", Native, None);
+    assert_eq!(
+        next(vec![first.clone()], 5_100),
+        NextFrontDial::Wait {
+            until_ms: Some(6_000)
+        }
+    );
+    assert_eq!(
+        next(vec![first.clone()], 6_000),
+        NextFrontDial::Native {
+            address: "a:443".into(),
+            timeout_ms: 8_000
+        }
+    );
+    let failed = |address, way| dial(address, way, Some(FrontDialEnd::Failed));
+    let other_key = dial("b:443", Native, Some(FrontDialEnd::AnotherKey));
+    let native_over = vec![other_key, failed("a:443", Native)];
+    assert_eq!(
+        next(native_over.clone(), 6_000),
+        NextFrontDial::Fallback {
+            address: "a:443".into()
+        }
+    );
+    let all = [native_over, vec![failed("a:443", Fallback)]].concat();
+    assert_eq!(next(all, 6_000), NextFrontDial::AllFailed);
+
+    let results = front_dial_results(
+        vec![first, dial("a:443", Native, None)],
+        Some("a:443".into()),
+        6_000,
+    );
+    let said: Vec<_> = results
+        .iter()
+        .map(|r| (r.address.as_str(), r.standing))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("b:443", FrontStanding::Silent),
+            ("a:443", FrontStanding::CameUp)
+        ]
+    );
+}
+
 /// The ticket rule and the stream's wait answer across the bridge, and every argument reaches them.
 #[test]
 fn tickets_and_the_stream_wait_cross_the_bridge() {

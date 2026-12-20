@@ -1044,6 +1044,73 @@ enum FrontPinVerdict {
     "Unsigned",
 };
 
+// ── Bringing VEIL up on one of several fronts (construct-rules `veil_race`) ──────────────────
+
+/// A front that could be dialled now: it has a live ticket. All of it is of this process.
+[Remote]
+dictionary FrontCandidate {
+    string address;
+    /// Failures since it last came up, on this network.
+    u32 failures;
+    /// `FrontStanding` `Silent` was the last said of it.
+    boolean silent;
+    /// As in `FrontHeldPin`.
+    boolean disputed;
+};
+
+[Remote]
+enum FrontDialWay {
+    /// The platform's own TLS.
+    "Native",
+    /// rustls.
+    "Fallback",
+};
+
+[Remote]
+enum FrontDialEnd {
+    /// Refused, broken off, or silent for all the time it had.
+    "Failed",
+    /// It answered with another key than the pinned one.
+    "AnotherKey",
+};
+
+/// A dial of this start. `ended`: null while it is under way.
+[Remote]
+dictionary FrontDial {
+    string address;
+    FrontDialWay way;
+    i64 started_ms;
+    FrontDialEnd? ended;
+};
+
+[Enum]
+interface NextFrontDial {
+    /// Start this dial, give it up after `timeout_ms`, and ask again at once.
+    Native(string address, u32 timeout_ms);
+    /// Try this front through rustls, which bounds itself, and ask again when it ended.
+    Fallback(string address);
+    /// Ask again when a dial ends, or at `until_ms` if that comes first.
+    Wait(i64? until_ms);
+    /// Every front was tried and none came up.
+    AllFailed();
+};
+
+/// What a start of VEIL showed of a front.
+[Remote]
+enum FrontStanding {
+    /// It carries the traffic: no failures, not silent.
+    "CameUp",
+    /// One failure more.
+    "Failed",
+    /// Still silent when another came up, and closed by us. Not a failure.
+    "Silent",
+};
+
+dictionary FrontResult {
+    string address;
+    FrontStanding standing;
+};
+
 // ── Asking for VEIL tickets (construct-rules `veil_tickets`) ─────────────────────────────────
 
 /// A front this device holds, and what it knows of it. Times are Unix seconds.
@@ -1577,6 +1644,17 @@ namespace construct_core {
     /// manifest, the binary) has for the address. `vouched`: the offered coordinates carry the
     /// relay-config key's signature and have not expired.
     FrontPinVerdict judge_front_pin(string? anchor, FrontHeldPin? held, string offered, boolean vouched);
+
+    /// The fronts one start of VEIL tries, first to dial first. `fronts`: newest first.
+    sequence<string> front_dial_order(sequence<FrontCandidate> fronts);
+    /// What to dial now: the next front starts beside the last after a second of silence. `order`:
+    /// what `front_dial_order` gave. `dials`: those of this start, oldest first. Times are of one
+    /// clock that does not go back. The first dial that comes up with the pinned key wins; close
+    /// the others before they authenticate.
+    NextFrontDial next_front_dial(sequence<string> order, sequence<FrontDial> dials, i64 now_ms);
+    /// What to remember of the fronts dialled once a start came up on `won` or failed on every
+    /// one. Not for a start the client stopped itself. A front it says nothing of is as it was.
+    sequence<FrontResult> front_dial_results(sequence<FrontDial> dials, string? won, i64 now_ms);
 
     /// Which front to ask the server by now, and for which ticket. `fronts`: newest first. How
     /// often to ask is the client's.
