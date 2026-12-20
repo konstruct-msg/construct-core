@@ -1028,6 +1028,16 @@ dictionary FrontHeldPin {
     boolean disputed;
 };
 
+/// The key a front showed against the one it is pinned to.
+[Enum]
+interface FrontKeyCheck {
+    Pinned();
+    /// `spki`: the hex SHA-256 of the key met.
+    Another(string spki);
+    /// Not a certificate: refuse it as another key.
+    Unreadable();
+};
+
 /// What an offered pin means for a front.
 [Remote]
 enum FrontPinVerdict {
@@ -1155,6 +1165,103 @@ interface FrontAsk {
     Unnamed();
     /// Nothing to ask for now.
     NoneDue();
+};
+
+// ── The message stream: opening it and keeping it open (construct-rules `stream_link`) ───────
+
+/// What is so when an event is reported to `StreamLink`.
+dictionary StreamLinkNow {
+    /// Of a clock that does not go back and runs while the phone sleeps.
+    i64 ms;
+    i64 unix_s;
+    RouteMode mode;
+    /// False under a VPN.
+    boolean may_escalate;
+    /// Asked only in Auto with `may_escalate`; may be left empty otherwise.
+    sequence<HeldFront> fronts;
+};
+
+[Enum]
+interface StreamLinkEvent {
+    /// Messages are wanted. `fast_udp`: QUIC may be tried; another value starts over.
+    Start(boolean fast_udp);
+    /// The app went to the background or signed out.
+    Stop();
+    /// Where calls go now: at the start, after every change of it, and after every `Report`.
+    /// `network` moves with the network the phone is on, `channel` when the connections calls
+    /// travel on are replaced.
+    Route(u64 network, u64 channel, RouteState state);
+    /// The stream is over. `failure`: null when the server ended it without an error;
+    /// `AuthRejected` also when it was not begun because the token is known to have expired.
+    Ended(u64 attempt, RouteRpcFailure? failure);
+    /// Whether the QUIC connection moved to the new network.
+    Migrated(u64 attempt, boolean kept);
+    PageEnded(u64 page);
+    Token(boolean renewed);
+    /// Something hangs on the stream now: a call whose media dropped, a person who came back.
+    Check();
+    /// `wake_at_ms` has come.
+    Wake();
+};
+
+[Remote]
+enum StreamCloseReason {
+    /// No frame came in the time it had.
+    "OpenTimeout",
+    /// It was open and went silent.
+    "Silent",
+    /// It runs on a way calls no longer take.
+    "RouteChanged",
+    "Stopped",
+};
+
+[Enum]
+interface StreamLinkCommand {
+    Open(u64 attempt, StreamOpenPath over);
+    Close(u64 attempt, StreamCloseReason why);
+    /// Send a heartbeat: the server answers it at once.
+    Probe(u64 attempt);
+    /// Carry the QUIC connection over to the new network; answer `Migrated`.
+    Migrate(u64 attempt);
+    /// Ask once for the messages missed, from the kept cursor; answer `PageEnded`.
+    FetchPage(u64 page);
+    /// Answer `Token`.
+    RenewToken();
+    /// Give this to the route (`route_step`), then answer `Route`, changed or not.
+    Report(RouteEvent event);
+};
+
+/// For the screen and the log.
+[Remote]
+enum StreamStanding {
+    "Stopped",
+    /// No network, or VEIL is On and not up.
+    "NoWay",
+    /// VEIL is coming up.
+    "ComingUp",
+    "Opening",
+    "Open",
+    "RenewingToken",
+    "Paused",
+};
+
+dictionary StreamLinkStep {
+    /// To be done in this order.
+    sequence<StreamLinkCommand> commands;
+    /// Report `Wake` then; it replaces the time given before. Null: no timer.
+    i64? wake_at_ms;
+    StreamStanding standing;
+};
+
+/// Opens the message stream and keeps it open: when to try, over what, how long to wait, what an
+/// end means and what comes next. The app reports what happened and does what the step says, one
+/// event at a time. A stream is open once its first frame came, not once the call was accepted.
+/// What is reported of an attempt or a page that is over changes nothing.
+interface StreamLink {
+    constructor();
+    StreamLinkStep step(StreamLinkEvent event, StreamLinkNow now);
+    /// A frame of any kind came on this attempt. `now_ms`: as in `StreamLinkNow`.
+    StreamLinkStep frame(u64 attempt, i64 now_ms);
 };
 
 // ── How long a stream may take to open (construct-rules `stream_open`) ───────────────────────
@@ -1650,6 +1757,11 @@ namespace construct_core {
     /// manifest, the binary) has for the address. `vouched`: the offered coordinates carry the
     /// relay-config key's signature and have not expired.
     FrontPinVerdict judge_front_pin(string? anchor, FrontHeldPin? held, string offered, boolean vouched);
+
+    /// Whether this certificate (the first of the chain, DER) carries the key the front is pinned
+    /// to, whatever the key's type. `pin`: hex SHA-256 of the SubjectPublicKeyInfo. No authority
+    /// and no date is checked: the pin is all a front is known by.
+    FrontKeyCheck check_front_key(bytes certificate, string pin);
 
     /// The fronts one start of VEIL tries, first to dial first. `fronts`: newest first.
     sequence<string> front_dial_order(sequence<FrontCandidate> fronts);

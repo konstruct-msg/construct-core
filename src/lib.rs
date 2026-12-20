@@ -52,6 +52,7 @@ pub mod crypto;
 pub mod device_id;
 pub mod device_link_qr;
 pub mod error;
+pub mod front_key;
 pub mod history;
 pub mod intake;
 pub mod invite;

@@ -1,5 +1,7 @@
+use crate::front_key;
 use crate::rule_state::network::veil_fronts;
 
+pub use crate::front_key::FrontKeyCheck;
 pub use crate::rule_state::network::veil_fronts::PinVerdict as FrontPinVerdict;
 
 /// The pin kept for a front this device learned (`construct_rules::network::veil_fronts`).
@@ -30,4 +32,8 @@ pub fn judge_front_pin(
         &offered,
         vouched,
     )
+}
+
+pub fn check_front_key(certificate: Vec<u8>, pin: String) -> FrontKeyCheck {
+    front_key::check_front_key(&certificate, &pin)
 }
