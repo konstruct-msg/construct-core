@@ -14,11 +14,16 @@
 pub const SILENCE_MS: i64 = 1_000;
 /// What one native handshake gets. A front that answers nobody is given up after this.
 pub const HANDSHAKE_MS: i64 = 8_000;
-/// Silence after which the only front left is dialled a second time. Field exports of 2026-11:
-/// 188 of 192 native handshakes were ready within this.
-pub const SAME_FRONT_SILENCE_MS: i64 = 3_000;
-/// Native dials under way at once: one start does not show the network every front a device has.
+/// A handshake that comes up nearly always does within this (field exports of 2026-11: 188 of 192),
+/// and one silent longer is mostly dead while a new one beside it passes (iPhone, 2026-12-20: 74 of
+/// 195 came up only by the second dial, half of those within 0.8 s). So a dial silent this long
+/// holds no place any more, though it may still win, and one with less left is not begun.
+pub const ANSWERS_WITHIN_MS: i64 = 3_000;
+/// Native dials at once that still hold a place: one start does not show the network every front a
+/// device has.
 pub const AT_ONCE: usize = 2;
+/// Native dials under way at once, those that hold no place included.
+pub const AT_MOST: usize = 4;
 /// Fronts tried in one start. The next start begins with the others, which have failed less.
 pub const FRONTS_PER_START: usize = 3;
 
@@ -96,49 +101,54 @@ pub enum Next {
 
 /// What to do now. `order`: what [`dial_order`] gave. `dials`: those of this start, oldest first.
 /// `now_ms` and `started_ms` are of one clock that does not go back.
+///
+/// Every front is dialled once, then those still silent a second time, each dial a second after the
+/// last or at once when that one ended.
 pub fn next_dial(order: &[String], dials: &[Dial], now_ms: i64) -> Next {
     let running: Vec<&Dial> = dials.iter().filter(|d| d.ended.is_none()).collect();
     let tried =
         |address: &str, way: Way| dials.iter().any(|d| d.address == address && d.way == way);
+    let native_dials = |address: &str| {
+        dials
+            .iter()
+            .filter(|d| d.address == address && d.way == Way::Native)
+            .count()
+    };
 
-    if let Some(next) = order.iter().find(|a| !tried(a, Way::Native)) {
-        if running.len() >= AT_ONCE {
+    let next = order
+        .iter()
+        .find(|a| native_dials(a) == 0)
+        .map(|a| (a, HANDSHAKE_MS))
+        .or_else(|| {
+            order.iter().find_map(|a| {
+                let first = running
+                    .iter()
+                    .find(|d| d.address == *a && d.way == Way::Native)?;
+                // Both end together: a second dial is no reason to wait longer.
+                let left = first.started_ms + HANDSHAKE_MS - now_ms;
+                (native_dials(a) == 1 && left >= ANSWERS_WITHIN_MS).then_some((a, left))
+            })
+        });
+    if let Some((address, timeout)) = next {
+        if running.len() >= AT_MOST {
             return Next::Wait { until_ms: None };
         }
-        let due = dials
+        let last_is_silent_at = dials
             .last()
             .filter(|last| last.ended.is_none())
             .map(|last| last.started_ms + SILENCE_MS);
-        return match due {
+        let place_free_at = running
+            .iter()
+            .rev()
+            .nth(AT_ONCE - 1)
+            .map(|d| d.started_ms + ANSWERS_WITHIN_MS);
+        return match last_is_silent_at.max(place_free_at) {
             Some(at) if now_ms < at => Next::Wait { until_ms: Some(at) },
             _ => Next::Native {
-                address: next.clone(),
-                timeout_ms: to_timeout(HANDSHAKE_MS),
+                address: address.clone(),
+                timeout_ms: to_timeout(timeout),
             },
         };
-    }
-
-    if let [only] = running[..] {
-        let again = dials
-            .iter()
-            .filter(|d| d.address == only.address && d.way == Way::Native)
-            .count()
-            > 1;
-        if only.way == Way::Native && !again {
-            let at = only.started_ms + SAME_FRONT_SILENCE_MS;
-            // Both end together: a second dial is no reason to wait longer. With less left than
-            // nearly every handshake needs there is no point in one.
-            let left = only.started_ms + HANDSHAKE_MS - now_ms;
-            if now_ms < at {
-                return Next::Wait { until_ms: Some(at) };
-            }
-            if left >= SAME_FRONT_SILENCE_MS {
-                return Next::Native {
-                    address: only.address.clone(),
-                    timeout_ms: to_timeout(left),
-                };
-            }
-        }
     }
     if !running.is_empty() {
         return Next::Wait { until_ms: None };
@@ -358,18 +368,59 @@ mod tests {
         );
     }
 
+    /// iPhone, 2026-12-20: the first two were silent for all their 8 s and held both places, and
+    /// the third was not dialled. Now neither holds a place after three seconds.
     #[test]
-    fn no_more_than_two_at_once() {
+    fn two_silent_fronts_do_not_hold_the_third() {
         let o = run(&[DEAD, DEAD, up_after(100)]);
-        assert_eq!((o.won, o.at_ms), (Some("c"), HANDSHAKE_MS + 100));
+        assert_eq!((o.won, o.at_ms), (Some("c"), 3_100));
         assert_eq!(
             o.dials,
             [
                 ("a", Way::Native, 0),
                 ("b", Way::Native, 1_000),
-                ("c", Way::Native, 8_000)
+                ("c", Way::Native, 3_000)
             ]
         );
+    }
+
+    /// The same start with the third front answering with another key: its end lets the silent
+    /// ones be dialled again, and a new connection passes where the old one is stuck.
+    #[test]
+    fn silent_fronts_are_dialled_again_once_every_front_was() {
+        let refuses_late = Front {
+            native: (2_000, Answer::AnotherKey),
+            ..DEAD
+        };
+        let o = run(&[DEAD, DEAD, refuses_late]);
+        assert_eq!(
+            o.dials[..5],
+            [
+                ("a", Way::Native, 0),
+                ("b", Way::Native, 1_000),
+                ("c", Way::Native, 3_000),
+                ("a", Way::Native, 4_000),
+                ("b", Way::Native, 5_000)
+            ]
+        );
+    }
+
+    #[test]
+    fn never_more_than_four_at_once() {
+        let o = run(&[DEAD, DEAD, DEAD]);
+        assert_eq!(
+            o.dials[..4],
+            [
+                ("a", Way::Native, 0),
+                ("b", Way::Native, 1_000),
+                ("c", Way::Native, 3_000),
+                ("a", Way::Native, 4_000)
+            ]
+        );
+        // The places are free again only when the first has ended. By then the second has too
+        // little left for another dial.
+        assert_eq!(o.dials[4], ("c", Way::Native, 8_000));
+        assert_eq!(o.dials[5], ("a", Way::Fallback, 11_000));
     }
 
     /// A front that fails while the last one is still in its first second does not cut it short.
@@ -385,13 +436,13 @@ mod tests {
     }
 
     #[test]
-    fn the_only_front_is_dialled_again_after_three_seconds_and_given_up_on_time() {
+    fn the_only_front_is_dialled_again_after_a_second_and_given_up_on_time() {
         let o = run(&[DEAD]);
         assert_eq!(
             o.dials,
             [
                 ("a", Way::Native, 0),
-                ("a", Way::Native, 3_000),
+                ("a", Way::Native, 1_000),
                 ("a", Way::Fallback, 8_000)
             ]
         );
@@ -408,7 +459,7 @@ mod tests {
             [
                 ("a", Way::Native, 0),
                 ("b", Way::Native, 200),
-                ("b", Way::Native, 3_200),
+                ("b", Way::Native, 1_200),
                 ("b", Way::Fallback, 8_200)
             ],
             "and rustls is not tried where the key was another"
@@ -416,13 +467,15 @@ mod tests {
     }
 
     #[test]
-    fn with_two_silent_fronts_neither_is_dialled_twice() {
+    fn two_silent_fronts_are_dialled_twice_each_and_given_up_on_time() {
         let o = run(&[DEAD, DEAD]);
         assert_eq!(
             o.dials,
             [
                 ("a", Way::Native, 0),
                 ("b", Way::Native, 1_000),
+                ("a", Way::Native, 3_000),
+                ("b", Way::Native, 4_000),
                 ("a", Way::Fallback, 9_000),
                 ("b", Way::Fallback, 14_000)
             ]
