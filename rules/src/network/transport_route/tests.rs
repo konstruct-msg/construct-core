@@ -68,6 +68,7 @@ fn state(v: &Value) -> State {
         "offline" => State::Offline,
         "direct" => State::Direct {
             fails: v["fails"].as_u64().unwrap() as u32,
+            stream_fails: v["stream_fails"].as_u64().unwrap_or(0) as u32,
         },
         "veil_probing" => State::VeilProbing,
         "veil_active" => State::VeilActive {
@@ -152,8 +153,8 @@ fn config(defaults: &Value, over: &Value) -> Config {
     }
 }
 
-/// Every shared case, as the three clients ran them: the starting state, or the final state and
-/// the effects of the last event, in order.
+/// Every shared case: the starting state, or the final state and the effects of the last event, in
+/// order. `auto_keeps_veil_when_direct_answers` expected the opposite until 2026-12-20.
 #[test]
 fn the_route_follows_the_shared_vectors() {
     let v = vectors();
@@ -319,7 +320,10 @@ fn another_fronts_dials_do_not_count() {
 fn dials_move_nothing_outside_an_active_front() {
     for state in [
         State::Offline,
-        State::Direct { fails: 1 },
+        State::Direct {
+            fails: 1,
+            stream_fails: 0,
+        },
         State::VeilProbing,
         State::VeilCooldown {
             until_ms: 2_000_000,
@@ -361,11 +365,20 @@ fn a_server_that_is_not_ready_moves_nothing() {
     let veil = run(up(0), &vec![failed(Via::Veil); 4], Mode::On);
     assert_eq!((veil.state, veil.effects), (up(0), vec![]));
     let direct = run(
-        State::Direct { fails: 1 },
+        State::Direct {
+            fails: 1,
+            stream_fails: 0,
+        },
         &[failed(Via::Direct)],
         Mode::Auto,
     );
-    assert_eq!(direct.state, State::Direct { fails: 1 });
+    assert_eq!(
+        direct.state,
+        State::Direct {
+            fails: 1,
+            stream_fails: 0
+        }
+    );
 }
 
 /// On a filtered Wi-Fi every new direct connection answered five or six calls and froze
@@ -379,7 +392,10 @@ fn a_direct_connection_that_answered_and_went_silent_is_left_at_once() {
             lane,
         };
         let out = run(
-            State::Direct { fails: 1 },
+            State::Direct {
+                fails: 1,
+                stream_fails: 0,
+            },
             &[answered, silent(Via::Direct, true, lane)],
             Mode::Auto,
         );
@@ -395,7 +411,7 @@ fn a_direct_connection_that_answered_and_went_silent_is_left_at_once() {
 /// does not move the path. Mutation: skip the `foreground` or the escalation check.
 #[test]
 fn a_silent_connection_moves_nothing_without_a_way_out_or_a_person_waiting() {
-    let direct = State::Direct { fails: 0 };
+    let direct = State::DIRECT;
     let person_waits = silent(Via::Direct, true, Lane::Sealed);
     let off = run(
         direct.clone(),
@@ -413,7 +429,13 @@ fn a_silent_connection_moves_nothing_without_a_way_out_or_a_person_waiting() {
         0,
     );
     for out in [off, under_vpn] {
-        assert_eq!(out.state, State::Direct { fails: 2 });
+        assert_eq!(
+            out.state,
+            State::Direct {
+                fails: 2,
+                stream_fails: 0
+            }
+        );
         assert_eq!(out.effects, vec![]);
     }
     let background = silent(Via::Direct, false, Lane::Sealed);
@@ -431,6 +453,75 @@ fn a_silent_connection_through_veil_is_a_soft_failure() {
     );
     assert_eq!(out.state, active(SoftFails { auth: 0, sealed: 1 }, 0));
     assert_eq!(out.effects, vec![Effect::InvalidateGrpcClient]);
+}
+
+/// iPhone, 2026-12-20: a call sent before VEIL came up was answered 60 ms after, and stopped it;
+/// the stream, which never opened directly, waited 11 s more. Where a filter freezes connections
+/// the first calls on each are answered, so no answer says that the path carries a session.
+#[test]
+fn in_auto_only_a_change_of_network_goes_back_to_the_direct_path() {
+    let busy = active(SoftFails { auth: 1, sealed: 2 }, 1);
+    for lane in [Lane::Auth, Lane::Sealed] {
+        let answered = Event::RpcSucceeded {
+            via: Via::Direct,
+            lane,
+        };
+        let out = run(busy.clone(), &vec![answered; 5], Mode::Auto);
+        assert_eq!((out.state, out.effects), (busy.clone(), vec![]));
+    }
+    let opened = Event::StreamOpened { via: Via::Direct };
+    assert_eq!(run(busy.clone(), &[opened], Mode::Auto).state, busy);
+
+    let changed = Event::NetworkPathChanged { reachable: true };
+    let out = run(busy, &[changed], Mode::Auto);
+    assert_eq!(out.state, State::DIRECT);
+    assert!(out.effects.contains(&Effect::RequestProxyStop));
+}
+
+/// Redmi, 2026-12-20: the stream did not open in 2 s, a small answer came 0.2 s later and the count
+/// started over, so it took a third failure to leave a path that carried no stream.
+#[test]
+fn an_answered_call_does_not_forgive_a_stream_that_did_not_open() {
+    let not_opened = Event::StreamFailed {
+        failure: StreamFailure::OpenTimeout,
+        via: Via::Direct,
+    };
+    let answered = Event::RpcSucceeded {
+        via: Via::Direct,
+        lane: Lane::Auth,
+    };
+    let opened = Event::StreamOpened { via: Via::Direct };
+    let call_failed = Event::RpcFailed {
+        failure: RpcFailure::StreamTimeout,
+        via: Via::Direct,
+        foreground: true,
+        lane: Lane::Auth,
+    };
+    let after = |events: &[&Event], mode| {
+        let events: Vec<Event> = events.iter().map(|e| (*e).clone()).collect();
+        run(State::DIRECT, &events, mode).state
+    };
+    let held = |fails, stream_fails| State::Direct {
+        fails,
+        stream_fails,
+    };
+    let auto = Mode::Auto;
+
+    assert_eq!(after(&[&not_opened, &answered], auto), held(1, 1));
+    let twice = [&not_opened, &answered, &answered, &not_opened];
+    assert_eq!(after(&twice, auto), State::VeilProbing);
+    let with_a_call = [&not_opened, &answered, &call_failed];
+    assert_eq!(after(&with_a_call, auto), State::VeilProbing);
+
+    // What was held against calls goes with an answer, as before.
+    assert_eq!(after(&[&call_failed, &answered], auto), State::DIRECT);
+    assert_eq!(after(&[&not_opened, &opened], auto), State::DIRECT);
+    assert_eq!(
+        after(&[&not_opened, &opened, &not_opened], auto),
+        held(1, 1)
+    );
+    // With nowhere to go it only counts.
+    assert_eq!(after(&twice, Mode::Off), held(2, 2));
 }
 
 fn silent(via: Via, foreground: bool, lane: Lane) -> Event {

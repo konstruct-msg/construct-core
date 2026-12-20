@@ -12,6 +12,7 @@ pub enum RouteState {
     Offline,
     Direct {
         fails: u32,
+        stream_fails: u32,
     },
     VeilProbing,
     VeilActive {
@@ -88,7 +89,13 @@ impl From<transport_route::State> for RouteState {
         use transport_route::State as S;
         match state {
             S::Offline => Self::Offline,
-            S::Direct { fails } => Self::Direct { fails },
+            S::Direct {
+                fails,
+                stream_fails,
+            } => Self::Direct {
+                fails,
+                stream_fails,
+            },
             S::VeilProbing => Self::VeilProbing,
             S::VeilActive {
                 relay,
@@ -113,7 +120,13 @@ impl From<RouteState> for transport_route::State {
         use RouteState as S;
         match state {
             S::Offline => Self::Offline,
-            S::Direct { fails } => Self::Direct { fails },
+            S::Direct {
+                fails,
+                stream_fails,
+            } => Self::Direct {
+                fails,
+                stream_fails,
+            },
             S::VeilProbing => Self::VeilProbing,
             S::VeilActive {
                 relay,
