@@ -985,6 +985,7 @@ fn tickets_and_the_stream_wait_cross_the_bridge() {
         key_bound_until_s: None,
         in_use: false,
         failing: false,
+        disputed: false,
         unknown: false,
         asked_in_vain: 0,
     };

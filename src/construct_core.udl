@@ -1125,6 +1125,8 @@ dictionary HeldFront {
     boolean in_use;
     /// The last dial to it failed, or met another key.
     boolean failing;
+    /// As in `FrontHeldPin`: it is asked by until its new key has come.
+    boolean disputed;
     /// The server answered NOT_FOUND for it, and has issued no ticket for it since. Kept for the
     /// life of the process and never written down; it does not keep the front from being dialled.
     boolean unknown;
@@ -1138,7 +1140,7 @@ enum FrontTicket {
     "Bearer",
     /// The one bound to this device's key is missing or ends soon.
     "KeyBound",
-    /// Nothing is due; the others that come with the answer are what is wanted.
+    /// No ticket is due; wanted are the others that come with the answer, or the front's new key.
     "Spares",
 };
 
