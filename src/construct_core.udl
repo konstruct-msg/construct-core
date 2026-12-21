@@ -962,7 +962,7 @@ interface RouteState {
     /// a stream that opened clears.
     Direct(u32 fails, u32 stream_fails);
     VeilProbing();
-    VeilActive(string relay, u16 port, i64 since_ms, RouteSoftFails soft_fails, u32 front_fails);
+    VeilActive(string relay, u16 port, i64 since_ms, RouteSoftFails soft_fails, u32 front_fails, boolean recovering_silent_stream);
     VeilCooldown(i64 until_ms);
 };
 
@@ -981,10 +981,10 @@ interface RouteEvent {
     ProxyStarted(string relay, u16 port, boolean restarted);
     ProxyStartFailed();
     /// A new connection to this front came up: handshake and pin.
-    FrontDialed(string relay);
+    FrontDialed(string relay, u16 port);
     /// A new connection to this front did not come up. One per dial, whatever it tried inside; a
     /// dial the client stopped itself is not one.
-    FrontDialFailed(string relay);
+    FrontDialFailed(string relay, u16 port);
     CooldownElapsed();
     ManualReset();
 };

@@ -778,6 +778,7 @@ fn every_route_case_crosses_as_itself() {
             since_ms: 8,
             soft_fails: RouteSoftFails { auth: 1, sealed: 2 },
             front_fails: 3,
+            recovering_silent_stream: false,
         },
         RouteState::VeilCooldown { until_ms: 9 },
     ];
@@ -810,8 +811,14 @@ fn every_route_case_crosses_as_itself() {
             restarted: true,
         },
         RouteEvent::ProxyStartFailed,
-        RouteEvent::FrontDialed { relay: r() },
-        RouteEvent::FrontDialFailed { relay: r() },
+        RouteEvent::FrontDialed {
+            relay: r(),
+            port: 49_262,
+        },
+        RouteEvent::FrontDialFailed {
+            relay: r(),
+            port: 49_262,
+        },
         RouteEvent::CooldownElapsed,
         RouteEvent::ManualReset,
     ];
@@ -859,9 +866,13 @@ fn the_route_crosses_the_bridge() {
             since_ms: 42,
             soft_fails: RouteSoftFails::default(),
             front_fails: 0,
+            recovering_silent_stream: false,
         }
     );
-    let failed = RouteEvent::FrontDialFailed { relay: front };
+    let failed = RouteEvent::FrontDialFailed {
+        relay: front,
+        port: 7,
+    };
     let once = RouteConfig {
         front_dial_fail_threshold: 1,
         ..route_default_config()
@@ -1227,7 +1238,7 @@ fn the_stream_link_crosses_the_bridge() {
             }
         }]
     );
-    assert_eq!(step.wake_at_ms, Some(60_090));
+    assert_eq!(step.wake_at_ms, Some(45_090));
     assert_eq!(step.standing, StreamStanding::Open);
 }
 

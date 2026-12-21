@@ -41,6 +41,7 @@ fn veil(port: u16) -> State {
         since_ms: 0,
         soft_fails: Default::default(),
         front_fails: 0,
+        recovering_silent_stream: false,
     }
 }
 
@@ -285,13 +286,17 @@ fn an_answer_of_the_server_is_not_the_paths_failure_and_is_always_paused_after()
 }
 
 #[test]
-fn an_open_stream_is_left_after_a_minute_of_silence() {
+fn an_open_stream_is_left_only_after_an_unanswered_probe() {
     let mut link = open(at(0));
     link.step(Event::Frame { attempt: 1 }, at(31_000));
     // Woken for the frame before.
-    let step = link.step(Event::Wake, at(60_000));
-    assert_eq!((step.commands, step.wake_at_ms), (vec![], Some(91_000)));
-    let step = link.step(Event::Wake, at(91_000));
+    let step = link.step(Event::Wake, at(45_000));
+    assert_eq!((step.commands, step.wake_at_ms), (vec![], Some(76_000)));
+    let step = link.step(Event::Wake, at(76_000));
+    assert_eq!(step.commands, [Command::Probe { attempt: 1 }]);
+    assert_eq!(step.wake_at_ms, Some(84_000));
+    assert!(link.step(Event::Wake, at(83_999)).commands.is_empty());
+    let step = link.step(Event::Wake, at(84_000));
     assert_eq!(
         step.commands,
         [
@@ -313,13 +318,17 @@ fn a_check_gives_an_open_stream_eight_seconds() {
     let step = link.step(Event::Frame { attempt: 7 }, at(9_100));
     assert_eq!(step.wake_at_ms, Some(13_000), "of a stream that is over");
     let step = link.step(Event::Frame { attempt: 1 }, at(9_100));
-    assert_eq!(step.wake_at_ms, Some(69_100));
+    assert_eq!(step.wake_at_ms, Some(54_100));
     link.step(Event::Check, at(10_000));
     let step = link.step(Event::Wake, at(18_000));
     assert_eq!(step.commands[0], closes(1, CloseReason::Silent));
-    // Close to its minute, the minute ends first.
+    // A wake after sleep still gives the check a full eight seconds.
     let mut link = open(at(0));
-    assert_eq!(link.step(Event::Check, at(55_000)).wake_at_ms, Some(60_000));
+    let step = link.step(Event::Wake, at(90_000));
+    assert_eq!(step.commands, [Command::Probe { attempt: 1 }]);
+    assert_eq!(step.wake_at_ms, Some(98_000));
+    let step = link.step(Event::Frame { attempt: 1 }, at(97_000));
+    assert_eq!(step.wake_at_ms, Some(142_000));
 }
 
 #[test]
@@ -457,13 +466,112 @@ fn quic_still_opening_does_not_mind_other_connections_replaced() {
     assert_eq!(link.step(route(1, 2, State::DIRECT), at(10)).commands, []);
     let step = link.step(route(1, 2, veil(1)), at(20));
     assert_eq!(step.commands[1], opens(2, OpenPath::Veil));
-    // Open, it is left for VEIL as any other.
+}
+
+/// iPhone, 18:22:46–49 UTC: H2 failed while the direct QUIC stream was open.
+#[test]
+fn an_open_direct_stream_is_held_until_veil_is_ready() {
     let mut link = Link::new();
     link.step(Event::Start { fast_udp: true }, at(0));
     link.step(direct(), at(0));
     link.step(Event::Frame { attempt: 1 }, at(0));
-    let step = link.step(route(1, 2, State::VeilProbing), at(20));
-    assert_eq!(step.commands, [closes(1, CloseReason::RouteChanged)]);
+    let step = link.step(route(1, 1, State::VeilProbing), at(15_000));
+    assert!(step.commands.is_empty());
+    assert_eq!(step.standing, Standing::Open);
+    let step = link.step(Event::Frame { attempt: 1 }, at(17_000));
+    assert_eq!(step.wake_at_ms, Some(62_000));
+    let step = link.step(route(1, 2, veil(5_000)), at(18_400));
+    assert_eq!(
+        step.commands,
+        [
+            closes(1, CloseReason::RouteChanged),
+            opens(2, OpenPath::Veil)
+        ]
+    );
+}
+
+#[test]
+fn a_failed_veil_start_leaves_the_open_direct_stream_in_place() {
+    let mut link = open(at(0));
+    let out = reduce(
+        &State::Direct {
+            fails: 1,
+            stream_fails: 0,
+        },
+        &transport_route::Event::RpcFailed {
+            failure: RpcFailure::StreamTimeout,
+            via: Via::Direct,
+            foreground: true,
+            lane: Lane::Auth,
+        },
+        Mode::Auto,
+        Config::default(),
+        15_000,
+    );
+    assert_eq!(out.state, State::VeilProbing);
+    assert_eq!(out.effects, [Effect::RequestProxyStart]);
+    assert!(
+        link.step(route(1, 1, out.state), at(15_000))
+            .commands
+            .is_empty()
+    );
+    let step = link.step(
+        route(1, 1, State::VeilCooldown { until_ms: 48_400 }),
+        at(18_400),
+    );
+    assert!(step.commands.is_empty());
+    assert_eq!(step.standing, Standing::Open);
+    let cooldown = reduce(
+        &State::VeilCooldown { until_ms: 48_400 },
+        &transport_route::Event::CooldownElapsed,
+        Mode::Auto,
+        Config::default(),
+        48_400,
+    );
+    assert!(cooldown.effects.is_empty());
+    assert!(
+        link.step(route(1, 1, cooldown.state), at(48_400))
+            .commands
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_kept_direct_stream_still_closes_on_network_loss_or_veil_on() {
+    let mut link = open(at(0));
+    let probing = route(1, 1, State::VeilProbing);
+    link.step(probing.clone(), at(15_000));
+    let out = reduce(
+        &State::VeilProbing,
+        &transport_route::Event::VeilModeChanged,
+        Mode::On,
+        Config::default(),
+        15_010,
+    );
+    assert_eq!(out.effects, [Effect::InvalidateGrpcClient]);
+
+    let mut no_network = link.clone();
+    assert_eq!(
+        no_network
+            .step(route(2, 2, State::Offline), at(15_010))
+            .commands,
+        [closes(1, CloseReason::RouteChanged)]
+    );
+    let mut another_network = link.clone();
+    assert_eq!(
+        another_network
+            .step(route(2, 1, State::VeilProbing), at(15_010))
+            .commands,
+        [closes(1, CloseReason::RouteChanged)]
+    );
+    let on = Now {
+        mode: Mode::On,
+        ..at(15_010)
+    };
+    assert_eq!(
+        link.step(probing, on).commands,
+        [closes(1, CloseReason::RouteChanged)]
+    );
 }
 
 #[test]
@@ -794,6 +902,7 @@ impl<'a> Phone<'a> {
                     self.tell_route();
                 }
                 Command::Close { why, .. } => self.log.push((self.ms, format!("close {why:?}"))),
+                Command::Probe { .. } => self.log.push((self.ms, "probe".into())),
                 other => panic!("{other:?}"),
             }
         }
@@ -899,7 +1008,7 @@ fn where_a_filter_holds_the_direct_path_veil_carries_the_stream_in_about_three_s
 
 /// The other habit of that filter: the handshake and the first frames pass, then nothing does.
 #[test]
-fn a_stream_frozen_once_it_opened_is_left_for_veil_after_its_minute() {
+fn a_stream_frozen_once_it_opened_is_left_for_veil_after_a_probe() {
     let fate = |_, over| Fate::Opens {
         after: 100,
         lives: if over == OpenPath::Veil { FOR_EVER } else { 0 },
@@ -912,9 +1021,10 @@ fn a_stream_frozen_once_it_opened_is_left_for_veil_after_its_minute() {
         [
             (0, "open Direct"),
             (100, "opened"),
-            (60_100, "close Silent"),
-            (60_500, "open Veil"),
-            (60_600, "opened"),
+            (45_100, "probe"),
+            (53_100, "close Silent"),
+            (53_500, "open Veil"),
+            (53_600, "opened"),
         ]
     );
 }

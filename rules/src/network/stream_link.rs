@@ -16,9 +16,10 @@
 use super::stream_open::{self, OpenEvent, OpenMemory, OpenPath};
 use super::transport_route::{self, Lane, Mode, RpcFailure, State, StreamFailure, Via};
 
-/// The longest an open stream may say nothing. The server sends a frame about every 30 s.
-pub const SILENCE_MS: i64 = 60_000;
-/// What a stream asked to prove itself gets ([`Event::Check`]).
+/// Ask an idle stream to answer after the server's 20–40 s heartbeat interval and some room
+/// for delivery. See construct-docs task 444 for measured gaps.
+const PROBE_AFTER_MS: i64 = 45_000;
+/// What a stream asked to prove itself gets.
 pub const PROBE_MS: i64 = 8_000;
 /// A stream still opening after this gets the page of missed messages beside it: where a stream
 /// does not pass at all, a short call does, and with nowhere to go an attempt lasts 20 s.
@@ -170,7 +171,7 @@ pub struct Step {
 enum Way {
     /// No network, or VEIL is On and not up.
     Closed,
-    /// VEIL is coming up: its outcome always comes, and no direct attempt runs beside it.
+    /// VEIL is coming up. No new direct attempt starts while waiting for its outcome.
     Coming,
     Direct,
     Veil {
@@ -374,6 +375,9 @@ impl Link {
         let before = self.route.as_ref();
         let another_network = before.is_none_or(|b| b.network != network);
         let another_way = before.is_none_or(|b| b.way != route.way);
+        let direct = route.way == Way::Direct;
+        let coming = route.way == Way::Coming;
+        let was_coming = before.is_some_and(|b| b.way == Way::Coming);
         self.route = Some(route);
         if another_network {
             self.memory = self.memory.after(OpenEvent::NetworkChanged);
@@ -393,10 +397,18 @@ impl Link {
             self.begin_way();
         }
         match &mut self.phase {
+            // While Auto prepares VEIL, an established direct stream can still deliver on
+            // this network. If the start fails, the same stream can keep serving.
+            Phase::Open { attempt, .. }
+                if now.mode == Mode::Auto
+                    && !another_network
+                    && attempt.over != OpenPath::Veil
+                    && (coming || (was_coming && direct))
+                    && (attempt.over == OpenPath::FastUdp || attempt.channel == channel) => {}
             // It may still be held: QUIC knows a connection by its number, not by its address.
             Phase::Open {
                 attempt, migrating, ..
-            } if attempt.over == OpenPath::FastUdp && !another_way => {
+            } if attempt.over == OpenPath::FastUdp && direct && !another_way => {
                 if another_network {
                     *migrating = true;
                     out.push(Command::Migrate {
@@ -406,7 +418,8 @@ impl Link {
             }
             Phase::Opening { attempt, .. } | Phase::Open { attempt, .. } => {
                 let replaced = attempt.over != OpenPath::FastUdp && attempt.channel != channel;
-                if anew || replaced {
+                let forbidden = now.mode == Mode::On && attempt.over != OpenPath::Veil;
+                if anew || replaced || forbidden {
                     self.close(CloseReason::RouteChanged, out);
                     self.open(now, out);
                 }
@@ -630,7 +643,12 @@ impl Link {
                     self.fetch_page(out);
                 }
             }
-            Phase::Open { .. } => {
+            Phase::Open {
+                probed_ms: None, ..
+            } => self.check(now, out),
+            Phase::Open {
+                probed_ms: Some(_), ..
+            } => {
                 self.give_up(
                     CloseReason::Silent,
                     StreamFailure::MidSessionTimeout,
@@ -733,10 +751,7 @@ impl Link {
                 last_frame_ms,
                 probed_ms,
                 ..
-            } => {
-                let silent = last_frame_ms + SILENCE_MS;
-                Some(probed_ms.map_or(silent, |at| silent.min(at + PROBE_MS)))
-            }
+            } => Some(probed_ms.map_or(*last_frame_ms + PROBE_AFTER_MS, |at| at + PROBE_MS)),
             Phase::Asked { until_ms, .. }
             | Phase::Renewing { until_ms, .. }
             | Phase::Paused { until_ms } => Some(*until_ms),

@@ -150,6 +150,9 @@ pub enum State {
         soft_fails: SoftFails,
         /// Dials to this front that failed in a row, with none that succeeded between.
         front_fails: u32,
+        /// A live stream stopped answering and neither a new stream nor a fresh dial has
+        /// proved this front since.
+        recovering_silent_stream: bool,
     },
     VeilCooldown {
         until_ms: i64,
@@ -200,11 +203,13 @@ pub enum Event {
     /// A new connection to this front came up: handshake and pin.
     FrontDialed {
         relay: String,
+        port: u16,
     },
     /// A new connection to this front did not come up. One per dial, whatever it tried inside;
     /// a dial we stopped ourselves is not one. Of any front but the current one it says nothing.
     FrontDialFailed {
         relay: String,
+        port: u16,
     },
     CooldownElapsed,
     ManualReset,
@@ -360,7 +365,7 @@ fn reduce_inner(state: &State, event: &Event, mode: Mode, config: Config, now_ms
         State::VeilActive { .. } => active(state, event, config),
         State::VeilCooldown { .. } => {
             if *event == Event::CooldownElapsed {
-                outcome(State::DIRECT, vec![Effect::InvalidateGrpcClient])
+                outcome(State::DIRECT, vec![])
             } else {
                 outcome(state.clone(), vec![])
             }
@@ -376,8 +381,10 @@ fn mode_changed(state: &State, mode: Mode) -> Outcome {
     match mode {
         Mode::Off => outcome(State::DIRECT, teardown()),
         Mode::On => {
-            if matches!(state, State::VeilActive { .. } | State::VeilProbing) {
+            if matches!(state, State::VeilActive { .. }) {
                 outcome(state.clone(), vec![])
+            } else if *state == State::VeilProbing {
+                outcome(state.clone(), vec![Effect::InvalidateGrpcClient])
             } else {
                 // What is open on the direct path goes before the tunnel exists.
                 outcome(
@@ -406,10 +413,13 @@ fn direct(fails: u32, stream_fails: u32, event: &Event, config: Config) -> Outco
         };
         let enough = fails + of_call + of_stream >= config.direct_fail_threshold;
         if config.allow_direct_to_veil_escalation && enough {
-            return outcome(
-                State::VeilProbing,
-                vec![Effect::RequestProxyStart, Effect::InvalidateGrpcClient],
-            );
+            let mut effects = vec![Effect::RequestProxyStart];
+            // A call failure can leave a live stream on these channels. Replace them now only
+            // when the stream itself failed; otherwise they can drain when VEIL is ready.
+            if of_stream > 0 {
+                effects.push(Effect::InvalidateGrpcClient);
+            }
+            return outcome(State::VeilProbing, effects);
         }
         outcome(next, vec![])
     };
@@ -464,6 +474,7 @@ fn probing(event: &Event, config: Config, now_ms: i64) -> Outcome {
                     since_ms: now_ms,
                     soft_fails: SoftFails::default(),
                     front_fails: 0,
+                    recovering_silent_stream: false,
                 },
                 effects,
             )
@@ -490,16 +501,18 @@ fn active(state: &State, event: &Event, config: Config) -> Outcome {
         since_ms,
         soft_fails,
         front_fails,
+        recovering_silent_stream,
     } = state
     else {
         unreachable!("only called for VeilActive");
     };
-    let with = |soft_fails, front_fails| State::VeilActive {
+    let with = |soft_fails, front_fails, recovering_silent_stream| State::VeilActive {
         relay: relay.clone(),
         port: *port,
         since_ms: *since_ms,
         soft_fails,
         front_fails,
+        recovering_silent_stream,
     };
     let leave = |blamed: bool| {
         let mut effects = Vec::new();
@@ -525,7 +538,11 @@ fn active(state: &State, event: &Event, config: Config) -> Outcome {
                 leave(failure.blames_front())
             } else {
                 outcome(
-                    with(soft_fails.with(*lane, fails), *front_fails),
+                    with(
+                        soft_fails.with(*lane, fails),
+                        *front_fails,
+                        *recovering_silent_stream,
+                    ),
                     vec![Effect::InvalidateGrpcClient],
                 )
             }
@@ -534,24 +551,46 @@ fn active(state: &State, event: &Event, config: Config) -> Outcome {
         Event::RpcSucceeded {
             via: Via::Veil,
             lane,
-        } => outcome(with(soft_fails.with(*lane, 0), *front_fails), vec![]),
+        } => outcome(
+            with(
+                soft_fails.with(*lane, 0),
+                *front_fails,
+                *recovering_silent_stream,
+            ),
+            vec![],
+        ),
         // A stream death alone does not prove the relay is burned.
-        Event::StreamFailed { via: Via::Veil, .. } => {
-            outcome(state.clone(), vec![Effect::InvalidateGrpcClient])
+        Event::StreamFailed {
+            via: Via::Veil,
+            failure,
+        } => outcome(
+            with(
+                *soft_fails,
+                *front_fails,
+                *recovering_silent_stream || *failure == StreamFailure::MidSessionTimeout,
+            ),
+            vec![Effect::InvalidateGrpcClient],
+        ),
+        Event::StreamOpened { via: Via::Veil } => {
+            outcome(with(*soft_fails, *front_fails, false), vec![])
         }
         // A call over a connection that already stands does not clear this: it says nothing about
         // the front taking a new one.
-        Event::FrontDialFailed { relay: dialed } if dialed == relay => {
+        Event::FrontDialFailed {
+            relay: dialed,
+            port: listener,
+        } if dialed == relay && listener == port => {
             let fails = front_fails + 1;
-            if fails >= config.front_dial_fail_threshold {
+            if *recovering_silent_stream || fails >= config.front_dial_fail_threshold {
                 leave(true)
             } else {
-                outcome(with(*soft_fails, fails), vec![])
+                outcome(with(*soft_fails, fails, false), vec![])
             }
         }
-        Event::FrontDialed { relay: dialed } if dialed == relay => {
-            outcome(with(*soft_fails, 0), vec![])
-        }
+        Event::FrontDialed {
+            relay: dialed,
+            port: listener,
+        } if dialed == relay && listener == port => outcome(with(*soft_fails, 0, false), vec![]),
         _ => outcome(state.clone(), vec![]),
     }
 }

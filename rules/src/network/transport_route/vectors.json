@@ -98,9 +98,6 @@
    "expect_effects": [
     {
      "kind": "request_proxy_start"
-    },
-    {
-     "kind": "invalidate_grpc_client"
     }
    ]
   },
@@ -693,11 +690,7 @@
     "kind": "direct",
     "fails": 0
    },
-   "expect_effects": [
-    {
-     "kind": "invalidate_grpc_client"
-    }
-   ]
+   "expect_effects": []
   },
   {
    "name": "cooldown_swallows_failures",
@@ -1220,7 +1213,8 @@
     "soft_fails": {
      "auth": 2,
      "sealed": 0
-    }
+    },
+    "recovering_silent_stream": true
    },
    "expect_effects": [
     {
@@ -1257,7 +1251,8 @@
     "soft_fails": {
      "auth": 0,
      "sealed": 0
-    }
+    },
+    "recovering_silent_stream": true
    },
    "expect_effects": [
     {
@@ -1635,9 +1630,6 @@
     "kind": "veil_probing"
    },
    "expect_effects": [
-    {
-     "kind": "invalidate_grpc_client"
-    },
     {
      "kind": "request_proxy_start"
     }
