@@ -21,6 +21,7 @@ pub enum RouteState {
         since_ms: i64,
         soft_fails: RouteSoftFails,
         front_fails: u32,
+        recovering_silent_stream: bool,
     },
     VeilCooldown {
         until_ms: i64,
@@ -60,9 +61,11 @@ pub enum RouteEvent {
     ProxyStartFailed,
     FrontDialed {
         relay: String,
+        port: u16,
     },
     FrontDialFailed {
         relay: String,
+        port: u16,
     },
     CooldownElapsed,
     ManualReset,
@@ -103,12 +106,14 @@ impl From<transport_route::State> for RouteState {
                 since_ms,
                 soft_fails,
                 front_fails,
+                recovering_silent_stream,
             } => Self::VeilActive {
                 relay,
                 port,
                 since_ms,
                 soft_fails,
                 front_fails,
+                recovering_silent_stream,
             },
             S::VeilCooldown { until_ms } => Self::VeilCooldown { until_ms },
         }
@@ -134,12 +139,14 @@ impl From<RouteState> for transport_route::State {
                 since_ms,
                 soft_fails,
                 front_fails,
+                recovering_silent_stream,
             } => Self::VeilActive {
                 relay,
                 port,
                 since_ms,
                 soft_fails,
                 front_fails,
+                recovering_silent_stream,
             },
             S::VeilCooldown { until_ms } => Self::VeilCooldown { until_ms },
         }
@@ -178,8 +185,8 @@ impl From<RouteEvent> for transport_route::Event {
                 restarted,
             },
             E::ProxyStartFailed => Self::ProxyStartFailed,
-            E::FrontDialed { relay } => Self::FrontDialed { relay },
-            E::FrontDialFailed { relay } => Self::FrontDialFailed { relay },
+            E::FrontDialed { relay, port } => Self::FrontDialed { relay, port },
+            E::FrontDialFailed { relay, port } => Self::FrontDialFailed { relay, port },
             E::CooldownElapsed => Self::CooldownElapsed,
             E::ManualReset => Self::ManualReset,
         }
@@ -218,8 +225,8 @@ impl From<transport_route::Event> for RouteEvent {
                 restarted,
             },
             E::ProxyStartFailed => Self::ProxyStartFailed,
-            E::FrontDialed { relay } => Self::FrontDialed { relay },
-            E::FrontDialFailed { relay } => Self::FrontDialFailed { relay },
+            E::FrontDialed { relay, port } => Self::FrontDialed { relay, port },
+            E::FrontDialFailed { relay, port } => Self::FrontDialFailed { relay, port },
             E::CooldownElapsed => Self::CooldownElapsed,
             E::ManualReset => Self::ManualReset,
         }

@@ -80,6 +80,7 @@ fn state(v: &Value) -> State {
                 sealed: v["soft_fails"]["sealed"].as_u64().unwrap() as u32,
             },
             front_fails: 0,
+            recovering_silent_stream: v["recovering_silent_stream"].as_bool().unwrap_or(false),
         },
         "veil_cooldown" => State::VeilCooldown {
             until_ms: v["until_ms"].as_i64().unwrap(),
@@ -208,18 +209,21 @@ fn active(soft_fails: SoftFails, front_fails: u32) -> State {
         since_ms: 1,
         soft_fails,
         front_fails,
+        recovering_silent_stream: false,
     }
 }
 
 fn dial_failed(relay: &str) -> Event {
     Event::FrontDialFailed {
         relay: relay.into(),
+        port: 49_262,
     }
 }
 
 fn dialed(relay: &str) -> Event {
     Event::FrontDialed {
         relay: relay.into(),
+        port: 49_262,
     }
 }
 
@@ -235,6 +239,62 @@ fn run(mut state: State, events: &[Event], mode: Mode) -> Outcome {
 
 fn up(front_fails: u32) -> State {
     active(SoftFails::default(), front_fails)
+}
+
+#[test]
+fn the_first_failed_dial_after_a_silent_stream_restarts_the_front_race() {
+    let silent = Event::StreamFailed {
+        failure: StreamFailure::MidSessionTimeout,
+        via: Via::Veil,
+    };
+    let failed = dial_failed(RELAY);
+    let waiting = run(
+        up(0),
+        &[
+            silent.clone(),
+            dial_failed("other.example:443"),
+            Event::FrontDialFailed {
+                relay: RELAY.into(),
+                port: 49_263,
+            },
+        ],
+        Mode::Auto,
+    );
+    assert!(matches!(waiting.state, State::VeilActive { .. }));
+    assert!(
+        waiting.effects.is_empty(),
+        "a failure on another front has no effect"
+    );
+
+    let out = run(waiting.state, std::slice::from_ref(&failed), Mode::Auto);
+    assert_eq!(out.state, State::VeilProbing);
+    assert_eq!(
+        out.effects,
+        [
+            Effect::DemoteRelay {
+                relay: RELAY.into()
+            },
+            Effect::RequestProxyStop,
+            Effect::SetVeilPort { port: None },
+            Effect::RequestProxyStart,
+            Effect::InvalidateGrpcClient,
+        ]
+    );
+
+    for recovered in [dialed(RELAY), Event::StreamOpened { via: Via::Veil }] {
+        let out = run(
+            up(0),
+            &[silent.clone(), recovered, failed.clone()],
+            Mode::Auto,
+        );
+        assert_eq!(out.state, up(1));
+    }
+
+    let closed = Event::StreamFailed {
+        failure: StreamFailure::MidSessionUnknown,
+        via: Via::Veil,
+    };
+    assert_eq!(run(up(0), &[closed, failed], Mode::Auto).state, up(1));
 }
 
 /// The third dial in a row that fails leaves the front, for its fault, in either mode that has
@@ -347,6 +407,7 @@ fn a_new_front_starts_at_zero() {
         out.state,
         State::VeilActive {
             front_fails: 0,
+            recovering_silent_stream: false,
             since_ms: 1_000_000,
             ..
         }
@@ -400,10 +461,7 @@ fn a_direct_connection_that_answered_and_went_silent_is_left_at_once() {
             Mode::Auto,
         );
         assert_eq!(out.state, State::VeilProbing);
-        assert_eq!(
-            out.effects,
-            [Effect::RequestProxyStart, Effect::InvalidateGrpcClient]
-        );
+        assert_eq!(out.effects, [Effect::RequestProxyStart]);
     }
 }
 
