@@ -1,7 +1,6 @@
 use super::*;
 
 use crate::crypto::client_api::ClassicClient;
-use crate::crypto::suites::classic::ClassicSuiteProvider;
 
 // ── What a decrypted message becomes (TODO 94) ─────────────────────────────
 
@@ -251,7 +250,7 @@ fn a_part_of_a_silent_frame_is_dropped_not_handed_over() {
 }
 
 fn make_orchestrator(user_id: &str) -> Orchestrator {
-    let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+    let client = ClassicClient::new().unwrap();
     Orchestrator::new(client, user_id.to_string())
 }
 
@@ -545,29 +544,13 @@ fn an_unread_message_with_no_error_to_send_is_not_recorded() {
 /// Mutation: import only the top state as current in `import_session_cfe` — this reddens.
 #[test]
 fn the_platform_restore_keeps_previous_states_and_the_retire() {
-    use crate::crypto::handshake::x3dh::X3DHPublicKeyBundle;
-
     let mut o = make_orchestrator("alice");
-    let peer = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
-    let bundle = peer.get_registration_bundle().unwrap();
-    let identity = peer.key_manager().identity_public_key().unwrap().clone();
+    let peer = ClassicClient::new().unwrap();
+    let bundle = peer.export_x3dh_registration_bundle().unwrap();
     let device = crate::device_id::derive_device_id(&bundle.identity_public);
-    let x3dh = X3DHPublicKeyBundle {
-        identity_public: bundle.identity_public.clone(),
-        signed_prekey_public: bundle.signed_prekey_public.clone(),
-        signature: bundle.signature.clone(),
-        verifying_key: bundle.verifying_key.clone(),
-        suite_id: bundle.suite_id,
-        one_time_prekey_public: None,
-        one_time_prekey_id: None,
-        spk_uploaded_at: 0,
-        spk_rotation_epoch: 0,
-        kyber_spk_uploaded_at: 0,
-        kyber_spk_rotation_epoch: 0,
-    };
     o.lifecycle
         .client
-        .init_session(&device, &x3dh, &identity, 0)
+        .init_session(&device, &bundle, 0)
         .unwrap();
     assert!(o.lifecycle.retire_current(&device));
     let saved = o.export_session_cfe(&device).unwrap();

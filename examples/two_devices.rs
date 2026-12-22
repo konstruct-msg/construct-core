@@ -37,7 +37,6 @@ use std::collections::HashMap;
 use construct_core::crypto::client_api::ClassicClient;
 use construct_core::crypto::handshake::x3dh::X3DHPublicKeyBundle;
 use construct_core::crypto::sealed_sender::{SenderCertificate, build_cert_sign_payload};
-use construct_core::crypto::suites::classic::ClassicSuiteProvider;
 use construct_core::knst;
 use construct_core::orchestration::orchestrator::{KyberBundleKeys, Orchestrator, SessionBundle};
 use construct_core::orchestration::{Action, IncomingEvent, SecureStoreSlot};
@@ -98,10 +97,10 @@ struct Device {
 impl Device {
     /// Регистрация устройства — то, что приложение делает один раз при первом запуске.
     fn new(label: &'static str) -> Self {
-        // `ClassicClient::<ClassicSuiteProvider>` — менеджер ключей и сессий на X25519 / Ed25519
+        // `ClassicClient` — менеджер ключей и сессий на X25519 / Ed25519
         // / ChaCha20-Poly1305. Постквантовая часть (ML-KEM, ML-DSA) добавляется поверх него
         // ядром, а не заменой провайдера — см. AGENTS.md, «Crypto-Agility».
-        let client = ClassicClient::<ClassicSuiteProvider>::new().expect("key generation");
+        let client = ClassicClient::new().expect("key generation");
         // Имя пока неизвестно: id выводится из identity-ключа, который только что родился.
         let mut core = Orchestrator::new(client, "pending".to_string());
 
@@ -181,8 +180,7 @@ impl Device {
             construct_core::cfe::CfeMessageType::PrivateKeys,
         )
         .expect("key record");
-        let client =
-            ClassicClient::<ClassicSuiteProvider>::from_private_keys_cfe(record).expect("keys");
+        let client = ClassicClient::from_private_keys_cfe(record).expect("keys");
         let mut core = Orchestrator::new(client, id.clone());
         println!(
             "    {label}: ключи восстановлены, id тот же: {}",

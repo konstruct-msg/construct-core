@@ -17,7 +17,7 @@ use crate::crypto::handshake::{PqxdhInput, x3dh::X3DHPublicKeyBundle};
 use crate::crypto::keys::OtpkImport;
 use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
 use crate::crypto::messaging::double_ratchet::{
-    DrHealthSnapshot, EncryptedRatchetMessage, PrekeyHeader,
+    DoubleRatchetSession, DrHealthSnapshot, EncryptedRatchetMessage, PrekeyHeader,
 };
 use crate::crypto::pq_x3dh::MLKEMEncapsulation;
 use crate::crypto::sealed_sender::first_flight::{self, FiledFirstFlightKey, FirstFlightKey};
@@ -45,7 +45,7 @@ pub const MAX_PREVIOUS_STATES: usize = 3;
 pub const PREVIOUS_STATE_TTL_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 /// The client's session type: one Double Ratchet state with one device.
-type HeldSession = crate::crypto::session_api::ClassicSession<ClassicSuiteProvider>;
+type HeldSession = DoubleRatchetSession<ClassicSuiteProvider>;
 
 /// A state a newer one replaced with the same device, kept to decrypt what is still in flight on
 /// it (`decisions/sessions-renew-by-sending.md`).
@@ -84,7 +84,7 @@ pub struct DecryptResult {
 
 pub struct SessionLifecycleManager {
     // Only the orchestrator's test fixtures still access this field directly.
-    pub(super) client: ClassicClient<ClassicSuiteProvider>,
+    pub(super) client: ClassicClient,
     /// Device → the states its current one replaced, newest first. Part of the device's session
     /// record: saved and loaded with the current state (`export_session_bytes_for`).
     previous: HashMap<String, Vec<PreviousState>>,
@@ -118,12 +118,12 @@ impl SessionLifecycleManager {
     ///
     /// The client holds `my_user_id`, the local device ID that new sessions bind into
     /// their associated data.
-    pub fn new(client: ClassicClient<ClassicSuiteProvider>, my_user_id: String) -> Self {
+    pub fn new(client: ClassicClient, my_user_id: String) -> Self {
         Self::new_with_clock(client, my_user_id, system_clock())
     }
 
     pub fn new_with_clock(
-        mut client: ClassicClient<ClassicSuiteProvider>,
+        mut client: ClassicClient,
         my_user_id: String,
         clock: Arc<dyn Clock>,
     ) -> Self {
@@ -565,7 +565,6 @@ impl SessionLifecycleManager {
             .init_session_with_pq(
                 contact_id,
                 bundle,
-                &bundle.identity_public,
                 one_time_prekey_id,
                 allow_stale,
                 Some(pq),
@@ -602,11 +601,9 @@ impl SessionLifecycleManager {
         pq: &PqxdhInput<'_>,
     ) -> Result<Vec<u8>, String> {
         let remote_identity = remote_identity.to_vec();
-        let remote_ephemeral = first_message.dh_public_key.to_vec();
-        let (_, plaintext) = self.client.init_receiving_session_with_ephemeral(
+        let (_, plaintext) = self.client.init_receiving_session(
             contact_id,
             &remote_identity,
-            &remote_ephemeral,
             first_message,
             one_time_prekey_id,
             Some(pq),
@@ -629,7 +626,7 @@ impl SessionLifecycleManager {
             .get_session_mut(contact_id)
             .ok_or_else(|| "responder init left no session".to_string())
             .and_then(|session| {
-                session.messaging_session_mut().answer_initiator_identity(
+                session.answer_initiator_identity(
                     answer.shared_secret.expose(),
                     answer.ciphertext.clone(),
                 )
@@ -650,9 +647,7 @@ impl SessionLifecycleManager {
         if kyber_prekey_id != 0
             && let Some(session) = self.client.get_session_mut(contact_id)
         {
-            session
-                .messaging_session_mut()
-                .mark_pqxdh_v2(crate::crypto::kyber_prekey_auth::PqAuthentication::Received);
+            session.mark_pqxdh_v2(crate::crypto::kyber_prekey_auth::PqAuthentication::Received);
         }
         // Later first flights open with this key, even if they name the prekey just burned.
         let clock = &self.clock;
@@ -890,14 +885,14 @@ impl SessionLifecycleManager {
     /// Whose sending key `key` is among the states held with `contact_id`.
     pub fn ratchet_key_owner(&self, contact_id: &str, key: &[u8]) -> RatchetKeyOwner {
         if let Some(current) = self.client.get_session(contact_id)
-            && current.messaging_session().sending_ratchet_key() == key
+            && current.sending_ratchet_key() == key
         {
             return RatchetKeyOwner::Current;
         }
         let previous = self.previous.get(contact_id).is_some_and(|states| {
             states
                 .iter()
-                .any(|s| s.session.messaging_session().sending_ratchet_key() == key)
+                .any(|s| s.session.sending_ratchet_key() == key)
         });
         if previous {
             RatchetKeyOwner::Previous
@@ -1035,12 +1030,12 @@ impl SessionLifecycleManager {
         // No current state: the newest previous one stands at the top of the record, marked
         // retired, so a record the peer's decryption error emptied survives a restart.
         let (mut cfe_state, rest) = match self.client.get_session(contact_id) {
-            Some(session) => (session.messaging_session().to_record()?, previous),
+            Some(session) => (session.to_record()?, previous),
             None => {
                 let (newest, rest) = previous
                     .split_first()
                     .ok_or_else(|| format!("Session not found: {}", contact_id))?;
-                let mut top = newest.session.messaging_session().to_record()?;
+                let mut top = newest.session.to_record()?;
                 top.retired = Some(crate::cfe::CfeRetiredMarkV1 {
                     retired_at: newest.retired_at,
                     held_back: newest.held_back,
@@ -1051,7 +1046,7 @@ impl SessionLifecycleManager {
         for state in rest {
             cfe_state.previous.push(crate::cfe::CfePreviousStateV1 {
                 retired_at: state.retired_at,
-                state: state.session.messaging_session().to_record()?,
+                state: state.session.to_record()?,
                 held_back: state.held_back,
             });
         }
@@ -1062,9 +1057,6 @@ impl SessionLifecycleManager {
     /// Import a session from CFE binary bytes.
     pub fn import_session_bytes(&mut self, contact_id: &str, data: &[u8]) -> Result<(), String> {
         use crate::cfe::{CfeMessageType, decode_as};
-        use crate::crypto::messaging::SecureMessaging;
-        use crate::crypto::messaging::double_ratchet::DoubleRatchetSession;
-
         let mut record =
             decode_as::<crate::cfe::CfeSessionStateV1>(data, CfeMessageType::SessionState)
                 .map_err(|e| format!("decode_as: {}", e))?;
@@ -1101,7 +1093,7 @@ impl SessionLifecycleManager {
                 continue;
             }
             states.push(PreviousState {
-                session: HeldSession::from_messaging_session(contact_id.to_string(), ratchet),
+                session: ratchet,
                 retired_at: entry.retired_at,
                 held_back: entry.held_back,
             });
@@ -1131,10 +1123,7 @@ impl SessionLifecycleManager {
                 states.insert(
                     0,
                     PreviousState {
-                        session: HeldSession::from_messaging_session(
-                            contact_id.to_string(),
-                            ratchet,
-                        ),
+                        session: ratchet,
                         retired_at: mark.retired_at,
                         held_back: mark.held_back,
                     },
@@ -1162,7 +1151,6 @@ impl SessionLifecycleManager {
 mod tests {
     use super::*;
     use crate::crypto::client_api::ClassicClient;
-    use crate::crypto::suites::classic::ClassicSuiteProvider;
 
     /// What the platform does before restoring any session: load the orchestrator state, which
     /// carries the envelope book. A session restored without it is refused
@@ -1174,7 +1162,7 @@ mod tests {
 
     #[test]
     fn test_new_manager_has_no_sessions() {
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mgr = SessionLifecycleManager::new(client, "alice".to_string());
         assert!(!mgr.has_active_session("bob"));
         assert_eq!(mgr.my_user_id(), "alice");
@@ -1182,7 +1170,7 @@ mod tests {
 
     #[test]
     fn forget_contact_state_clears_pq_state() {
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
         mgr.pin_hybrid_identity("bob", [7; 32]);
 
@@ -1199,48 +1187,28 @@ mod tests {
         String,
         String,
     ) {
-        use crate::crypto::handshake::x3dh::X3DHPublicKeyBundle;
         use crate::device_id::derive_device_id;
 
-        let alice_client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let alice_client = ClassicClient::new().unwrap();
         let mut alice = SessionLifecycleManager::new(alice_client, "alice".to_string());
 
-        let bob_client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let bob_client = ClassicClient::new().unwrap();
         let mut bob = SessionLifecycleManager::new(bob_client, "bob".to_string());
 
         // Exchange registration bundles.
-        let bob_bundle = bob.client.get_registration_bundle().unwrap();
-        let bob_identity = bob
-            .client
-            .key_manager()
-            .identity_public_key()
-            .unwrap()
-            .clone();
+        let bob_bundle = bob.client.export_x3dh_registration_bundle().unwrap();
         let bob_device_id = derive_device_id(&bob_bundle.identity_public);
 
-        let alice_bundle = alice.client.get_registration_bundle().unwrap();
+        let alice_bundle = alice.client.export_x3dh_registration_bundle().unwrap();
         let alice_device_id = derive_device_id(&alice_bundle.identity_public);
 
         alice.set_my_user_id(alice_device_id.clone());
         bob.set_my_user_id(bob_device_id.clone());
 
         // Alice → Bob: X3DH init.
-        let bob_x3dh = X3DHPublicKeyBundle {
-            identity_public: bob_bundle.identity_public.clone(),
-            signed_prekey_public: bob_bundle.signed_prekey_public.clone(),
-            signature: bob_bundle.signature.clone(),
-            verifying_key: bob_bundle.verifying_key.clone(),
-            suite_id: bob_bundle.suite_id,
-            one_time_prekey_public: None,
-            one_time_prekey_id: None,
-            spk_uploaded_at: 0,
-            spk_rotation_epoch: 0,
-            kyber_spk_uploaded_at: 0,
-            kyber_spk_rotation_epoch: 0,
-        };
         alice
             .client
-            .init_session(&bob_device_id, &bob_x3dh, &bob_identity, 0)
+            .init_session(&bob_device_id, &bob_bundle, 0)
             .unwrap();
 
         // Alice encrypts first message.
@@ -1251,7 +1219,13 @@ mod tests {
 
         // Bob initialises receiving session.
         bob.client
-            .init_receiving_session(&alice_device_id, &alice_bundle, &first_msg)
+            .init_receiving_session(
+                &alice_device_id,
+                &alice_bundle.identity_public,
+                &first_msg,
+                0,
+                None,
+            )
             .unwrap();
 
         (alice, bob, alice_device_id, bob_device_id)
@@ -1272,43 +1246,15 @@ mod tests {
         alice_id: &str,
         bob_id: &str,
     ) {
-        use crate::crypto::handshake::x3dh::X3DHPublicKeyBundle;
-
-        let bob_bundle = bob.client.get_registration_bundle().unwrap();
-        let bob_identity = bob
-            .client
-            .key_manager()
-            .identity_public_key()
-            .unwrap()
-            .clone();
-        let alice_bundle = alice.client.get_registration_bundle().unwrap();
+        let bob_bundle = bob.client.export_x3dh_registration_bundle().unwrap();
+        let alice_bundle = alice.client.export_x3dh_registration_bundle().unwrap();
         let old = alice.client.take_session(bob_id).unwrap();
         alice.retire(bob_id, old);
-        alice
-            .client
-            .init_session(
-                bob_id,
-                &X3DHPublicKeyBundle {
-                    identity_public: bob_bundle.identity_public.clone(),
-                    signed_prekey_public: bob_bundle.signed_prekey_public.clone(),
-                    signature: bob_bundle.signature.clone(),
-                    verifying_key: bob_bundle.verifying_key.clone(),
-                    suite_id: bob_bundle.suite_id,
-                    one_time_prekey_public: None,
-                    one_time_prekey_id: None,
-                    spk_uploaded_at: 0,
-                    spk_rotation_epoch: 0,
-                    kyber_spk_uploaded_at: 0,
-                    kyber_spk_rotation_epoch: 0,
-                },
-                &bob_identity,
-                0,
-            )
-            .unwrap();
+        alice.client.init_session(bob_id, &bob_bundle, 0).unwrap();
         let first = alice.client.encrypt_message(bob_id, b"new state").unwrap();
         let old = bob.client.take_session(alice_id).unwrap();
         bob.client
-            .init_receiving_session(alice_id, &alice_bundle, &first)
+            .init_receiving_session(alice_id, &alice_bundle.identity_public, &first, 0, None)
             .unwrap();
         bob.retire(alice_id, old);
     }
@@ -1463,7 +1409,7 @@ mod tests {
         reopen(&mut alice, &mut bob, &alice_id, &bob_id);
 
         let saved = bob.export_session_bytes_for(&alice_id).unwrap();
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mut restored = SessionLifecycleManager::new(client, bob_id.clone());
         carry_orchestrator_state(&bob, &mut restored);
         restored.import_session_bytes(&alice_id, &saved).unwrap();
@@ -1501,7 +1447,7 @@ mod tests {
         let coordination =
             Zeroizing::new(encode(CfeMessageType::OrchestratorState, &record).unwrap());
 
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mut restored = SessionLifecycleManager::new(client, bob_id);
         restored
             .import_orchestrator_state_cfe(&coordination)
@@ -1603,7 +1549,7 @@ mod tests {
             })
             .unwrap()
         };
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
 
         let err = mgr.decrypt_wire_payload("bob", &wire(11)).unwrap_err();
@@ -1619,13 +1565,13 @@ mod tests {
     /// reddens.
     #[test]
     fn a_stored_spk_epoch_of_zero_is_not_loaded() {
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
         mgr.spk_epochs.insert("bob".to_string(), 0);
         mgr.spk_epochs.insert("carol".to_string(), 4);
         let bytes = mgr.export_orchestrator_state_cfe().unwrap();
 
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mut restored = SessionLifecycleManager::new(client, "alice".to_string());
         restored.import_orchestrator_state_cfe(&bytes).unwrap();
         assert_eq!(restored.known_spk_epoch("bob"), None);
@@ -1655,7 +1601,6 @@ mod tests {
         mgr.client
             .get_session(peer)
             .unwrap()
-            .messaging_session()
             .sending_ratchet_key()
             .to_vec()
     }
@@ -1753,7 +1698,7 @@ mod tests {
         let (alice, _bob, alice_id, bob_device_id) = make_session_pair();
         let bytes = alice.export_session_bytes_for(&bob_device_id).unwrap();
 
-        let alice_client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let alice_client = ClassicClient::new().unwrap();
         let mut restored = SessionLifecycleManager::new(alice_client, alice_id);
         carry_orchestrator_state(&alice, &mut restored);
         restored
@@ -1771,7 +1716,7 @@ mod tests {
     fn a_session_with_no_envelope_keys_is_refused() {
         let (alice, _bob, alice_id, bob_device_id) = make_session_pair();
         let bytes = alice.export_session_bytes_for(&bob_device_id).unwrap();
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mut restored = SessionLifecycleManager::new(client, alice_id);
         let err = restored
             .import_session_bytes(&bob_device_id, &bytes)
@@ -1794,7 +1739,7 @@ mod tests {
         let (alice, _bob, alice_id, bob_device_id) = make_session_pair();
         let bytes = alice.export_session_bytes_for(&bob_device_id).unwrap();
 
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mut restored = SessionLifecycleManager::new(client, alice_id);
         let stranger = "0".repeat(32);
 
@@ -1818,7 +1763,7 @@ mod tests {
         let (alice, _bob, _alice_id, bob_device_id) = make_session_pair();
         let bytes = alice.export_session_bytes_for(&bob_device_id).unwrap();
 
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mut restored = SessionLifecycleManager::new(client, "1".repeat(32));
 
         let err = restored
@@ -1871,7 +1816,7 @@ mod tests {
         let (alice, _bob, alice_id, bob_device_id) = make_session_pair();
         let bytes = alice.export_session_bytes_for(&bob_device_id).unwrap();
 
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mut restored = SessionLifecycleManager::new(client, alice_id.clone());
         let err = restored
             .import_session_bytes(&"0".repeat(32), &bytes)
@@ -1897,7 +1842,7 @@ mod tests {
         let (alice, _bob, _alice_id, bob_device_id) = make_session_pair();
         let bytes = alice.export_session_bytes_for(&bob_device_id).unwrap();
 
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mut restored = SessionLifecycleManager::new(client, String::new());
         carry_orchestrator_state(&alice, &mut restored);
 
@@ -1921,7 +1866,7 @@ mod tests {
         record.local_uid.clear();
         let bytes = encode(CfeMessageType::SessionState, &record).unwrap();
 
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mut restored = SessionLifecycleManager::new(client, alice_id);
         carry_orchestrator_state(&alice, &mut restored);
         restored
@@ -1949,7 +1894,7 @@ mod tests {
         let clock = Arc::new(MockClock::new(now * 1_000));
         let fresh = || {
             SessionLifecycleManager::new_with_clock(
-                ClassicClient::<ClassicSuiteProvider>::new().unwrap(),
+                ClassicClient::new().unwrap(),
                 "alice".to_owned(),
                 clock.clone(),
             )
@@ -2044,7 +1989,7 @@ mod tests {
     #[test]
     fn an_orchestrator_state_blob_of_a_later_version_is_refused_not_misread() {
         use crate::cfe::{CfeMessageType, CfeOrchestratorStateV1};
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
         let bytes = mgr.export_orchestrator_state_cfe().unwrap();
         let mut state = crate::cfe::decode_as::<CfeOrchestratorStateV1>(
@@ -2086,7 +2031,7 @@ mod tests {
             }],
         };
         let bytes = crate::cfe::encode(CfeMessageType::OrchestratorState, &old).unwrap();
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
         mgr.import_orchestrator_state_cfe(&bytes).unwrap();
         assert_eq!(mgr.known_spk_epoch("bob"), Some(3));

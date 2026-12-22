@@ -194,12 +194,8 @@ pub(in crate::uniffi_bindings) fn kyber_keys_of(
     }
 }
 
-/// Check SPK freshness from raw bundle JSON bytes.
-///
-/// Returns `Err(CryptoError::PeerSpkStale { age_secs })` if the SPK or Kyber SPK is stale
-/// (older than `client_api::SPK_MAX_AGE_SECS`, 30 days — the same constant the inner X3DH gate
-/// applies, so the two cannot drift). Returns `Ok(())` if fresh, absent (legacy server), or
-/// unparseable.
+/// `PeerSpkStale` with the age when a signed prekey is past its limit: the rule is
+/// `stale_prekey_age_secs`, which the client applies again on open.
 pub(in crate::uniffi_bindings) fn check_bundle_freshness(
     bundle: &BinaryKeyBundle,
 ) -> Result<(), CryptoError> {
@@ -211,20 +207,12 @@ pub(in crate::uniffi_bindings) fn check_bundle_freshness_at(
     bundle: &BinaryKeyBundle,
     now: u64,
 ) -> Result<(), CryptoError> {
-    use crate::crypto::client_api::SPK_MAX_AGE_SECS;
-
-    if bundle.spk_uploaded_at > 0 {
-        let age = now.saturating_sub(bundle.spk_uploaded_at);
-        if age > SPK_MAX_AGE_SECS {
-            return Err(CryptoError::PeerSpkStale { age_secs: age });
-        }
-    }
-
-    if bundle.kyber_spk_uploaded_at > 0 {
-        let age = now.saturating_sub(bundle.kyber_spk_uploaded_at);
-        if age > SPK_MAX_AGE_SECS {
-            return Err(CryptoError::PeerSpkStale { age_secs: age });
-        }
+    if let Some(age_secs) = crate::crypto::handshake::x3dh::stale_prekey_age_secs(
+        bundle.spk_uploaded_at,
+        bundle.kyber_spk_uploaded_at,
+        now,
+    ) {
+        return Err(CryptoError::PeerSpkStale { age_secs });
     }
 
     // PQ_HYBRID bundles (suite_id == 2) require a non-zero Kyber SPK rotation epoch.

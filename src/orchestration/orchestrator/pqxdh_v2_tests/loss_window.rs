@@ -81,8 +81,7 @@ fn a_message_survives_the_app_dying_at_any_point() {
         rows: Vec::new(),
     };
     let started_from = |disk: &Disk| {
-        let client =
-            ClassicClient::<ClassicSuiteProvider>::from_private_keys_cfe(keys.clone()).unwrap();
+        let client = ClassicClient::from_private_keys_cfe(keys.clone()).unwrap();
         let mut app = Orchestrator::new(client, "bob".to_string());
         app.import_orchestrator_state_cfe(&disk.state).unwrap();
         app.import_session_cfe("alice", &disk.session).unwrap();

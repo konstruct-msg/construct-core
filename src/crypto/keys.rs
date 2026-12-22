@@ -383,13 +383,7 @@ impl<P: CryptoProvider> KeyManager<P> {
         });
     }
 
-    /// Экспорт регистрационного bundle
-    ///
-    /// Возвращает конкретный `X3DHPublicKeyBundle`, а не `H::RegistrationBundle`:
-    /// `KeyManager` параметризован только провайдером, а не протоколом рукопожатия.
-    /// Пока реализация `KeyAgreement` одна (`X3DHProtocol`, он же PQXDH v2), это не
-    /// расхождение. Если появится вторая, bundle должен строить протокол
-    /// (`KeyManager<P, H>`), а не этот метод.
+    /// Our public keys, as a peer takes them to open a session with us.
     pub fn export_registration_bundle(
         &self,
     ) -> Result<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle> {
@@ -409,33 +403,6 @@ impl<P: CryptoProvider> KeyManager<P> {
             spk_rotation_epoch: 0,
             kyber_spk_uploaded_at: 0,
             kyber_spk_rotation_epoch: 0,
-        })
-    }
-
-    /// Экспорт device registration bundle для device-based регистрации
-    ///
-    /// Возвращает X3DHRegistrationBundle, содержащий ТОЛЬКО публичные данные
-    /// для безопасного обмена ключами между устройствами.
-    ///
-    /// # Безопасность
-    ///
-    /// Этот метод гарантирует, что:
-    /// - Возвращаются только публичные ключи
-    /// - Приватные ключи никогда не покидают KeyManager
-    /// - Bundle можно безопасно отправлять по сети
-    pub fn export_device_registration_bundle(
-        &self,
-    ) -> Result<crate::crypto::handshake::x3dh::X3DHRegistrationBundle> {
-        let identity_public = self.identity_public_key()?.as_ref().to_vec();
-        let verifying_key = self.verifying_key()?.as_ref().to_vec();
-        let prekey = self.current_signed_prekey()?;
-
-        Ok(crate::crypto::handshake::x3dh::X3DHRegistrationBundle {
-            identity_public,
-            signed_prekey_public: prekey.key_pair.1.as_ref().to_vec(),
-            signature: prekey.signature.clone(),
-            verifying_key,
-            suite_id: SuiteID::from_u16_unchecked(P::suite_id()),
         })
     }
 
@@ -1002,7 +969,7 @@ impl<P: CryptoProvider> KeyManager<P> {
 
     /// Iterate over all prekey private keys: current first, then old ones.
     ///
-    /// Used by `init_receiving_session_with_ephemeral` to try all available
+    /// Used by `init_receiving_session` to try all available
     /// prekeys when the current one fails (e.g. sender used a prekey from
     /// before a rotation).
     pub fn all_prekey_private_keys(&self) -> Vec<P::KemPrivateKey> {

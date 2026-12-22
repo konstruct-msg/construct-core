@@ -1480,20 +1480,9 @@ fn test_encrypt_without_session_fails() {
 /// Simple test using Client API directly (bypassing UniFFI)
 #[test]
 fn test_direct_client_api_e2e() {
-    use crate::crypto::client_api::Client;
-    use crate::crypto::handshake::x3dh::X3DHProtocol;
-    use crate::crypto::messaging::double_ratchet::DoubleRatchetSession;
-    use crate::crypto::suites::classic::ClassicSuiteProvider;
-
-    type TestClient = Client<
-        ClassicSuiteProvider,
-        X3DHProtocol<ClassicSuiteProvider>,
-        DoubleRatchetSession<ClassicSuiteProvider>,
-    >;
-
     // Create Alice and Bob
-    let mut alice = TestClient::new().unwrap();
-    let mut bob = TestClient::new().unwrap();
+    let mut alice = ClassicClient::new().unwrap();
+    let mut bob = ClassicClient::new().unwrap();
     alice.set_local_user_id("alice".to_string());
     bob.set_local_user_id("bob".to_string());
 
@@ -1513,14 +1502,7 @@ fn test_direct_client_api_e2e() {
     );
 
     // Alice creates session with Bob
-    let alice_identity_pub =
-        ClassicSuiteProvider::kem_public_key_from_bytes(alice_bundle.identity_public.clone());
-    let bob_identity_pub =
-        ClassicSuiteProvider::kem_public_key_from_bytes(bob_bundle.identity_public.clone());
-
-    alice
-        .init_session("bob", &bob_bundle, &bob_identity_pub, 0)
-        .unwrap();
+    alice.init_session("bob", &bob_bundle, 0).unwrap();
     eprintln!("[DIRECT TEST] Alice created session with Bob");
 
     // Alice encrypts message
@@ -1532,18 +1514,8 @@ fn test_direct_client_api_e2e() {
     );
 
     // Bob creates receiving session
-    let alice_ephemeral_pub =
-        ClassicSuiteProvider::kem_public_key_from_bytes(encrypted1.dh_public_key.to_vec());
-
     let (_session_id, decrypted1) = bob
-        .init_receiving_session_with_ephemeral(
-            "alice",
-            &alice_identity_pub,
-            &alice_ephemeral_pub,
-            &encrypted1,
-            0,
-            None,
-        )
+        .init_receiving_session("alice", &alice_bundle.identity_public, &encrypted1, 0, None)
         .unwrap();
 
     eprintln!("[DIRECT TEST] Bob received and decrypted!");
@@ -1623,7 +1595,7 @@ fn generate_private_keys_makes_new_keys_and_bad_records_are_rejected() {
 /// Mutation: pass `vec![]` for `old_spks` in `from_private_keys_cfe` — this reddens.
 #[test]
 fn restoring_from_the_key_record_keeps_old_spks() {
-    let mut client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+    let mut client = ClassicClient::new().unwrap();
     client.ensure_hybrid_signature_key().unwrap();
     client.rotate_prekey().unwrap();
     client.rotate_prekey().unwrap();

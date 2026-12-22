@@ -2,16 +2,13 @@ use super::ad::{AdHeader, associated_data};
 use super::*;
 use crate::crypto::SuiteID;
 use crate::crypto::handshake::InitiatorState;
-use crate::crypto::messaging::SecureMessaging;
 use crate::crypto::provider::CryptoProvider;
 use crate::limits;
 use crate::utils::diagnostics::id_prefix;
 use std::collections::HashMap;
 use zeroize::Zeroize;
 
-impl<P: CryptoProvider> SecureMessaging<P> for DoubleRatchetSession<P> {
-    type EncryptedMessage = EncryptedRatchetMessage;
-
+impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// Создать сессию как инициатор (Alice)
     ///
     /// Alice вызывает это после X3DH handshake.
@@ -25,7 +22,7 @@ impl<P: CryptoProvider> SecureMessaging<P> for DoubleRatchetSession<P> {
     /// 1. Извлечь ephemeral_public из первого сообщения
     /// 2. Выполнить X3DH с этим ключом
     /// 3. Получить тот же root_key
-    fn new_initiator_session(
+    pub fn new_initiator_session(
         root_key: &[u8],
         initiator_state: InitiatorState<P>,
         remote_identity: &P::KemPublicKey,
@@ -128,10 +125,10 @@ impl<P: CryptoProvider> SecureMessaging<P> for DoubleRatchetSession<P> {
     /// 3. Генерирует новую DH пару для отправки
     /// 4. Выполняет второй DH ratchet для sending_chain
     /// 5. **Расшифровывает первое сообщение**
-    fn new_responder_session(
+    pub fn new_responder_session(
         root_key: &[u8],
         local_identity: &P::KemPrivateKey,
-        first_message: &Self::EncryptedMessage,
+        first_message: &EncryptedRatchetMessage,
         contact_id: String,
         local_user_id: String,
     ) -> Result<(Self, Vec<u8>), String> {
@@ -260,7 +257,7 @@ impl<P: CryptoProvider> SecureMessaging<P> for DoubleRatchetSession<P> {
     /// 2. Increment sending_chain_length
     /// 3. Encrypt: ciphertext = AEAD(msg_key, nonce, plaintext)
     /// 4. Return EncryptedMessage with current DH public key
-    fn encrypt(&mut self, plaintext: &[u8]) -> Result<Self::EncryptedMessage, String> {
+    pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<EncryptedRatchetMessage, String> {
         use tracing::trace;
 
         trace!(
@@ -438,13 +435,16 @@ impl<P: CryptoProvider> SecureMessaging<P> for DoubleRatchetSession<P> {
     /// - At most `max_skipped_messages` skipped keys are kept; a full store drops its oldest keys
     ///   and never refuses a message (memory bound, as libsignal's `MAX_MESSAGE_KEYS`).
     /// - Keys older than `max_skipped_message_age_seconds` are cleaned up.
-    fn decrypt(&mut self, encrypted: &Self::EncryptedMessage) -> Result<Vec<u8>, String> {
+    pub fn decrypt(&mut self, encrypted: &EncryptedRatchetMessage) -> Result<Vec<u8>, String> {
         self.decrypt_with_identity_secret(encrypted, None)
     }
 
-    fn decrypt_with_identity_secret(
+    /// `decrypt`, with the secret the responder encapsulated to our KEM identity key when the
+    /// message carried its ciphertext (decisions/responder-authenticates-initiator-by-kem.md).
+    /// Decapsulating needs the device's key manager, which the ratchet does not hold.
+    pub fn decrypt_with_identity_secret(
         &mut self,
-        encrypted: &Self::EncryptedMessage,
+        encrypted: &EncryptedRatchetMessage,
         identity_secret: Option<&[u8]>,
     ) -> Result<Vec<u8>, String> {
         let result = self.decrypt_message(encrypted, identity_secret);
@@ -455,22 +455,11 @@ impl<P: CryptoProvider> SecureMessaging<P> for DoubleRatchetSession<P> {
         }
         result
     }
-    fn session_id(&self) -> &str {
+
+    pub fn session_id(&self) -> &str {
         &self.session_id
     }
 
-    fn cleanup_old_skipped_keys(&mut self, max_age_seconds: i64) {
-        self.evict_skipped_keys_older_than(max_age_seconds);
-    }
-
-    fn health_snapshot(&self) -> DrHealthSnapshot {
-        DoubleRatchetSession::health_snapshot(self)
-    }
-}
-
-// Internal implementation details
-
-impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// Encrypt and return the handshake header the resulting state still carries.
     pub(crate) fn encrypt_with_prekey_header(
         &mut self,
@@ -486,7 +475,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         self.dh_ratchet_public.as_ref()
     }
 
-    /// The ratchet's decrypt; `SecureMessaging::decrypt` wraps it. `identity_secret`: see
+    /// The ratchet's decrypt; `decrypt` wraps it. `identity_secret`: see
     /// `perform_dh_ratchet`.
     fn decrypt_message(
         &mut self,
@@ -500,7 +489,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         if self.receiving_chain_length.is_multiple_of(100)
             && !(self.skipped_message_keys.is_empty() && self.pq_skipped_keys.is_empty())
         {
-            self.cleanup_old_skipped_keys(limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS);
+            self.evict_skipped_keys_older_than(limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS);
         }
 
         debug!(

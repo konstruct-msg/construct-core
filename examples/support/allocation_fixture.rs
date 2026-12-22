@@ -22,7 +22,7 @@ pub struct Pair {
 }
 
 fn device() -> (Orchestrator, String) {
-    let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+    let client = ClassicClient::new().unwrap();
     let mut core = Orchestrator::new(client, "pending".into());
     core.ensure_hybrid_signature_key().unwrap();
     core.begin_kyber_spk_rotation().unwrap();
@@ -258,7 +258,7 @@ impl ReaderSnapshot {
 
     pub fn restore(&self) -> Orchestrator {
         let keys = cfe::decode_as(&self.keys, CfeMessageType::PrivateKeys).unwrap();
-        let client = ClassicClient::<ClassicSuiteProvider>::from_private_keys_cfe(keys).unwrap();
+        let client = ClassicClient::from_private_keys_cfe(keys).unwrap();
         let mut core = Orchestrator::new(client, self.local.clone());
         core.import_kyber_prekeys_cfe(&self.kyber).unwrap();
         core.import_orchestrator_state_cfe(&self.coordination)

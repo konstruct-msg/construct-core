@@ -2,9 +2,8 @@ use super::PqRatchetWireField;
 use super::{
     AD_VERSION_HEADER, AD_VERSION_LEGACY, DoubleRatchetSession, EncryptedRatchetMessage, SuiteID,
 };
-use crate::crypto::handshake::{KeyAgreement, x3dh::X3DHProtocol};
+use crate::crypto::handshake::x3dh::X3DHProtocol;
 use crate::crypto::keys::build_prologue;
-use crate::crypto::messaging::SecureMessaging;
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::limits;
@@ -3523,7 +3522,7 @@ fn test_pq_skipped_key_past_the_age_bound_is_dropped() {
     slots.sort();
     bob.pq_skipped_key_timestamps
         .insert(slots[0], now - max_age as u64 - 10);
-    bob.cleanup_old_skipped_keys(max_age);
+    bob.evict_skipped_keys_older_than(max_age);
 
     assert!(
         !bob.pq_skipped_keys.contains_key(&slots[0]),

@@ -393,12 +393,11 @@ impl Default for MessageRouter {
 mod tests {
     use super::*;
     use crate::crypto::client_api::ClassicClient;
-    use crate::crypto::suites::classic::ClassicSuiteProvider;
     use crate::orchestration::clock::Clock;
     use crate::orchestration::session_lifecycle::SessionLifecycleManager;
 
     fn make_lifecycle(user_id: &str) -> SessionLifecycleManager {
-        let client = ClassicClient::<ClassicSuiteProvider>::new().unwrap();
+        let client = ClassicClient::new().unwrap();
         SessionLifecycleManager::new(client, user_id.to_string())
     }
 

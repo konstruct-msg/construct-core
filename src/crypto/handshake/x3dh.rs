@@ -61,7 +61,7 @@
 
 use super::signing::build_prologue;
 use crate::crypto::SuiteID;
-use crate::crypto::handshake::{InitiatorState, KeyAgreement};
+use crate::crypto::handshake::InitiatorState;
 use crate::crypto::log_fingerprint::{public_prefix, secret_fingerprint};
 use crate::crypto::provider::CryptoProvider;
 use serde::{Deserialize, Serialize};
@@ -120,25 +120,18 @@ pub struct X3DHPublicKeyBundle {
     // could drop was the downgrade. Serialized bundles that still carry it are read as before.
 }
 
-/// Регистрационные данные для отправки на сервер
-///
-/// Пользователь генерирует этот bundle при регистрации и отправляет на сервер.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct X3DHRegistrationBundle {
-    /// User's Identity Public Key (IK_pub)
-    pub identity_public: Vec<u8>,
-
-    /// User's Signed Prekey Public Key (SPK_pub)
-    pub signed_prekey_public: Vec<u8>,
-
-    /// Signature over signed_prekey_public (Sig(SPK))
-    pub signature: Vec<u8>,
-
-    /// User's Verifying Key
-    pub verifying_key: Vec<u8>,
-
-    /// Crypto suite ID
-    pub suite_id: SuiteID,
+/// The age of the older-than-allowed signed prekey of a bundle, classical first, or `None` when
+/// both are within `SPK_MAX_AGE_SECS`. An upload time of 0 is a server that did not report one.
+pub fn stale_prekey_age_secs(
+    spk_uploaded_at: u64,
+    kyber_spk_uploaded_at: u64,
+    now_secs: u64,
+) -> Option<u64> {
+    [spk_uploaded_at, kyber_spk_uploaded_at]
+        .into_iter()
+        .filter(|&uploaded_at| uploaded_at > 0)
+        .map(|uploaded_at| now_secs.saturating_sub(uploaded_at))
+        .find(|&age| age > crate::limits::SPK_MAX_AGE_SECS)
 }
 
 /// X3DH Protocol Implementation
@@ -182,63 +175,15 @@ pub fn derive_root_key<P: CryptoProvider>(
     P::hkdf_derive_key(&salt, &ikm, &info, 32).map_err(|e| format!("HKDF derivation failed: {e}"))
 }
 
-impl<P: CryptoProvider> KeyAgreement<P> for X3DHProtocol<P> {
-    type RegistrationBundle = X3DHRegistrationBundle;
-    type PublicKeyBundle = X3DHPublicKeyBundle;
-    type SharedSecret = Vec<u8>; // 32 bytes root key
-
-    fn generate_registration_bundle() -> Result<Self::RegistrationBundle, String> {
-        use tracing::debug;
-
-        debug!(target: "crypto::x3dh", "Generating registration bundle");
-
-        // Генерируем ключи через CryptoProvider
-        let (_identity_private, identity_public) =
-            P::generate_kem_keys().map_err(|e| e.to_string())?;
-        let (_signed_prekey_private, signed_prekey_public) =
-            P::generate_kem_keys().map_err(|e| e.to_string())?;
-        let (signing_key, verifying_key) =
-            P::generate_signature_keys().map_err(|e| e.to_string())?;
-
-        debug!(
-            target: "crypto::x3dh",
-            identity_pk_len = %identity_public.as_ref().len(),
-            signed_prekey_pk_len = %signed_prekey_public.as_ref().len(),
-            verifying_key_len = %verifying_key.as_ref().len(),
-            "Generated keys"
-        );
-
-        // Подписываем signed prekey с prologue (как в Noise Protocol)
-        // Prologue включает протокол и suite ID для предотвращения key substitution attacks
-        debug!(target: "crypto::x3dh", "Signing signed prekey with prologue");
-        let suite_id = SuiteID::from_u16_unchecked(P::suite_id()); // Provider гарантирует валидный suite_id
-        let prologue = build_prologue(suite_id);
-        let signed_prekey_bytes: &[u8] = signed_prekey_public.as_ref();
-        let mut message_to_sign = Vec::with_capacity(prologue.len() + signed_prekey_bytes.len());
-        message_to_sign.extend_from_slice(&prologue);
-        message_to_sign.extend_from_slice(signed_prekey_bytes);
-        let signature = P::sign(&signing_key, &message_to_sign).map_err(|e| e.to_string())?;
-
-        debug!(
-            target: "crypto::x3dh",
-            signature_len = %signature.len(),
-            "Registration bundle created successfully"
-        );
-
-        Ok(X3DHRegistrationBundle {
-            identity_public: identity_public.as_ref().to_vec(),
-            signed_prekey_public: signed_prekey_public.as_ref().to_vec(),
-            signature,
-            verifying_key: verifying_key.as_ref().to_vec(),
-            suite_id: SuiteID::from_u16_unchecked(P::suite_id()), // Provider гарантирует валидный suite_id
-        })
-    }
-
-    fn perform_as_initiator(
+impl<P: CryptoProvider> X3DHProtocol<P> {
+    /// The initiator's side. Checks the signature on the bundle's signed prekey first. The
+    /// ephemeral key comes back in `InitiatorState`: it is the first ratchet key, not to be
+    /// generated again.
+    pub fn perform_as_initiator(
         local_identity: &P::KemPrivateKey,
-        remote_bundle: &Self::PublicKeyBundle,
+        remote_bundle: &X3DHPublicKeyBundle,
         pq: Option<&super::PqxdhInput<'_>>,
-    ) -> Result<(Self::SharedSecret, InitiatorState<P>), String> {
+    ) -> Result<(Vec<u8>, InitiatorState<P>), String> {
         use tracing::{debug, error, trace};
 
         debug!(target: "crypto::x3dh", "Starting X3DH as initiator (Alice)");
@@ -465,14 +410,15 @@ impl<P: CryptoProvider> KeyAgreement<P> for X3DHProtocol<P> {
         Ok((root_key, initiator_state))
     }
 
-    fn perform_as_responder(
+    /// The responder's side: the same root key, from the initiator's ephemeral key.
+    pub fn perform_as_responder(
         local_identity: &P::KemPrivateKey,
         local_signed_prekey: &P::KemPrivateKey,
         remote_identity: &P::KemPublicKey,
         remote_ephemeral: &P::KemPublicKey,
         local_one_time_prekey: Option<&P::KemPrivateKey>,
         pq: Option<&super::PqxdhInput<'_>>,
-    ) -> Result<Self::SharedSecret, String> {
+    ) -> Result<Vec<u8>, String> {
         use tracing::{debug, trace};
 
         debug!(target: "crypto::x3dh", "Starting X3DH as responder (Bob)");
@@ -683,13 +629,6 @@ mod tests {
 
     #[test]
     fn test_x3dh_alice_bob_get_same_root_key() {
-        // Bob регистрируется
-        let _bob_bundle =
-            X3DHProtocol::<ClassicSuiteProvider>::generate_registration_bundle().unwrap();
-
-        // В реальности Bob сохраняет private keys, а public bundle идёт на сервер
-        // Для теста мы эмулируем это через повторную генерацию с теми же ключами
-
         // Alice генерирует свои ключи
         let (alice_identity_priv, alice_identity_pub) =
             ClassicSuiteProvider::generate_kem_keys().unwrap();
