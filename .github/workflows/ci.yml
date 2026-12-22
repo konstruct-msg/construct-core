@@ -175,7 +175,11 @@ jobs:
 
   # Builds do not consume the Linux test job's outputs. Run them alongside it;
   # publication below waits for both tests and every required artifact.
-  # ── 2. iOS cross-compilation + Swift bindings (macOS) ────────────────────
+  # ── 2. Everything that needs a Mac ───────────────────────────────────────
+  # One job on purpose. The release waits for every build here, and GitHub runs short of macOS
+  # machines: a job no machine picks up in 15 minutes is cancelled (actions/runner-images#15291;
+  # 0.117.1 came out on the third attempt, 2026-12-22, held up by the Android host library alone).
+  # Two jobs need two machines, one needs one.
   build-ios:
     name: iOS Cross-compile + Swift bindings
     runs-on: macos-15 # Apple Silicon runner — faster Rust compilation
@@ -221,6 +225,11 @@ jobs:
       - name: Check mac target (aarch64-apple-darwin)
         working-directory: construct-core
         run: cargo check --features mac
+
+      - name: Check Android host library (aarch64-apple-darwin)
+        if: github.event_name == 'pull_request'
+        working-directory: construct-core
+        run: cargo check --features android --target aarch64-apple-darwin
 
       # ── Apple libraries: what an Apple checkout links ─────────────────────────
       # So nobody needs Rust to build the app: construct-apple's `construct-core.lock` names a
@@ -308,6 +317,41 @@ jobs:
         with:
           name: apple-libs-${{ github.sha }}
           path: apple-out/
+          retention-days: 7
+
+      # The Android archive's `host/darwin-aarch64/`: what Android's unit tests load on a
+      # developer's Mac. Built with the Android features, so it is the library the app ships for
+      # another CPU, not the iOS/mac flavour. Built only where a release follows, like the Apple
+      # libraries; a pull request keeps the check above.
+      - name: Build Android host library (darwin-aarch64)
+        if: github.event_name != 'pull_request'
+        working-directory: construct-core
+        run: |
+          cargo build --release --features android --target aarch64-apple-darwin
+          mkdir -p ../host-out/darwin-aarch64
+          cp target/aarch64-apple-darwin/release/libconstruct_core.dylib ../host-out/darwin-aarch64/
+
+      - name: The host library carries the same stamp
+        if: github.event_name != 'pull_request'
+        run: |
+          version=$(grep -m1 '^version' construct-core/Cargo.toml | cut -d'"' -f2)
+          expected="CONSTRUCT_CORE_VERSION=${version}+$(echo "$GITHUB_SHA" | cut -c1-12)"
+          stamp=$(strings -a host-out/darwin-aarch64/libconstruct_core.dylib \
+                  | grep -o -m1 'CONSTRUCT_CORE_VERSION=.*') || true
+          if [ "$stamp" != "$expected" ]; then
+            echo "::error::darwin-aarch64 host library stamp is not the build that produced it"
+            echo "  expected: $expected"
+            echo "  got:      $stamp"
+            exit 1
+          fi
+          echo "darwin-aarch64: $stamp"
+
+      - name: Upload host library
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-darwin-${{ github.sha }}
+          path: host-out/
           retention-days: 7
 
       # UDL gate: generate Swift bindings and detect drift.
@@ -529,63 +573,6 @@ jobs:
           path: android-out/
           retention-days: 7
 
-  # ── 3b. Host library for macOS (Apple Silicon) JVM unit tests ─────────────
-  # The Android archive's `host/darwin-aarch64/` — what Android's unit tests
-  # load on a developer's Mac. Built with the Android features, so it is the
-  # library the app ships for another CPU, not the iOS/mac flavour.
-  build-host-mac:
-    name: Host library (darwin-aarch64)
-    runs-on: macos-15
-    steps:
-      - name: Checkout construct-core
-        uses: actions/checkout@v4
-        with:
-          path: construct-core
-
-      - name: Install pinned Rust toolchain
-        working-directory: construct-core
-        run: rustup show
-
-      # Swatinem/rust-cache, as construct-server's CI (2026-12-07). actions/cache keyed on
-      # Cargo.lock missed on every version bump — nearly every PR — and saved the whole target/
-      # again: 3.5 GB, 88 s to restore and 84 s to save in a 7-minute job (run 50349886483).
-      # rust-cache keeps dependencies only (not this crate's own artifacts, not incremental
-      # state), and only `main` writes it: a PR reads the cache its base left.
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: construct-core -> target
-          shared-key: macos-host
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Build host library
-        working-directory: construct-core
-        run: |
-          cargo build --release --features android --target aarch64-apple-darwin
-          mkdir -p ../host-out/darwin-aarch64
-          cp target/aarch64-apple-darwin/release/libconstruct_core.dylib ../host-out/darwin-aarch64/
-
-      - name: The host library carries the same stamp
-        run: |
-          version=$(grep -m1 '^version' construct-core/Cargo.toml | cut -d'"' -f2)
-          expected="CONSTRUCT_CORE_VERSION=${version}+$(echo "$GITHUB_SHA" | cut -c1-12)"
-          stamp=$(strings -a host-out/darwin-aarch64/libconstruct_core.dylib \
-                  | grep -o -m1 'CONSTRUCT_CORE_VERSION=.*') || true
-          if [ "$stamp" != "$expected" ]; then
-            echo "::error::darwin-aarch64 host library stamp is not the build that produced it"
-            echo "  expected: $expected"
-            echo "  got:      $stamp"
-            exit 1
-          fi
-          echo "darwin-aarch64: $stamp"
-
-      - name: Upload host library
-        uses: actions/upload-artifact@v4
-        with:
-          name: host-darwin-${{ github.sha }}
-          path: host-out/
-          retention-days: 7
-
   # ── 4. Release ────────────────────────────────────────────────────────────
   # Publishes three kinds of releases:
   #   * Tagged release (`release` event)   — versioned (e.g. `v0.9.1`), full release.
@@ -599,7 +586,7 @@ jobs:
   release:
     name: Upload Release Assets
     runs-on: ubuntu-latest
-    needs: [test, build-ios, build-android, build-host-mac]
+    needs: [test, build-ios, build-android]
     if: |
       github.event_name == 'release' ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
