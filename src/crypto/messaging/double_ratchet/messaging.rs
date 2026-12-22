@@ -447,13 +447,17 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         encrypted: &EncryptedRatchetMessage,
         identity_secret: Option<&[u8]>,
     ) -> Result<Vec<u8>, String> {
-        let result = self.decrypt_message(encrypted, identity_secret);
+        // The ratchet moves on a copy, which replaces the session only once the message has been
+        // read, as in libsignal (`try_decrypt_with_all_sessions`). A refused message — tampered
+        // with, forged, meant for another state — therefore changes nothing, whatever the ratchet
+        // had done by then.
+        let mut next = self.clone();
+        let plaintext = next.decrypt_message(encrypted, identity_secret)?;
         // The peer answered: the responder has the session, the handshake header is done.
         // (A first-flight message never decrypts at the initiator — it is the initiator's own.)
-        if result.is_ok() {
-            self.prekey_header = None;
-        }
-        result
+        next.prekey_header = None;
+        *self = next;
+        Ok(plaintext)
     }
 
     pub fn session_id(&self) -> &str {
@@ -475,24 +479,21 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         self.dh_ratchet_public.as_ref()
     }
 
-    /// The ratchet's decrypt; `decrypt` wraps it. `identity_secret`: see
-    /// `perform_dh_ratchet`.
+    /// The ratchet's decrypt, on the copy `decrypt` made: after an error `self` is not used again.
+    /// `identity_secret`: see `perform_dh_ratchet`.
     fn decrypt_message(
         &mut self,
         encrypted: &EncryptedRatchetMessage,
         identity_secret: Option<&[u8]>,
     ) -> Result<Vec<u8>, String> {
-        use tracing::{debug, trace};
-
-        // Periodically evict stale skipped-message keys to bound memory usage.
-        // Running every 100 received messages is cheap and avoids a 7-day accumulation.
+        // Evicting every 100 received messages is cheap and keeps no expired key for long.
         if self.receiving_chain_length.is_multiple_of(100)
             && !(self.skipped_message_keys.is_empty() && self.pq_skipped_keys.is_empty())
         {
             self.evict_skipped_keys_older_than(limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS);
         }
 
-        debug!(
+        tracing::debug!(
             target: "crypto::double_ratchet",
             msg_num = %encrypted.message_number,
             current_recv_chain_len = %self.receiving_chain_length,
@@ -500,241 +501,121 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             "Decrypting message"
         );
 
-        // Convert DH public key from message
-        let remote_dh_public = Self::bytes_to_kem_public_key(&encrypted.dh_public_key)?;
-
-        // Check if we need to perform DH ratchet
-        let needs_ratchet = match &self.remote_dh_public {
-            Some(current_remote) => {
-                // Compare byte representation
-                current_remote.as_ref() != remote_dh_public.as_ref()
-            }
-            None => true,
-        };
-
-        // Snapshot mutable state before any mutations so we can roll back
-        // if AEAD decryption ultimately fails — prevents permanent session corruption.
-        // This covers both DH ratchet steps AND symmetric chain advances:
-        // without this, a tampered message_number (same DH key) permanently
-        // consumes a chain key slot and makes the real message undecryptable.
-        let snapshot = Some(DecryptSnapshot {
-            root_key: self.root_key.clone(),
-            sending_chain_key: self.sending_chain_key.clone(),
-            sending_chain_length: self.sending_chain_length,
-            receiving_chain_key: self.receiving_chain_key.clone(),
-            receiving_chain_length: self.receiving_chain_length,
-            dh_ratchet_private: self.dh_ratchet_private.clone(),
-            dh_ratchet_public: self.dh_ratchet_public.clone(),
-            remote_dh_public: self.remote_dh_public.clone(),
-            previous_sending_length: self.previous_sending_length,
-            skipped_message_keys: self.skipped_message_keys.clone(),
-            skipped_key_timestamps: self.skipped_key_timestamps.clone(),
-            left_receiving_chains: self.left_receiving_chains.clone(),
-            pq_turns_since_mix: self.pq_turns_since_mix,
-            current_pq_epoch: self.current_pq_epoch,
-            pq_chains: self.pq_chains.clone(),
-            pq_skipped_keys: self.pq_skipped_keys.clone(),
-            pq_skipped_key_timestamps: self.pq_skipped_key_timestamps.clone(),
-            pending_pq_exchange: self.pending_pq_exchange.clone(),
-            pending_pq_ciphertext: self.pending_pq_ciphertext.clone(),
-            pq_pending_since: self.pq_pending_since,
-            identity_proof: self.identity_proof.clone(),
-            pq_authentication: self.pq_authentication,
-        });
-
         // 1. TrySkippedMessageKeys (Signal DR spec §3.5) — before any step. A message from a chain
         // the ratchet has already moved past still names that chain's DH key, so it also reads as
         // "needs a ratchet": stepping on it from the current root would overwrite the live state
         // with keys the peer never derived, and the stored key would then decrypt the message, so
         // the corruption would be committed. Until 2026-10-20 the step came first, and any
         // reordering across a DH turn ended the session (TODO 189).
-        let skipped_slot = (encrypted.dh_public_key.to_vec(), encrypted.message_number);
-        if let Some(key) = self.skipped_message_keys.remove(&skipped_slot) {
-            self.skipped_key_timestamps.remove(&skipped_slot);
-            trace!(
-                target: "crypto::double_ratchet",
-                msg_num = %encrypted.message_number,
-                "Found skipped message key"
-            );
-            let recv_len_before = self.receiving_chain_length;
-            let plaintext = self.decrypt_with_key(&key, encrypted).inspect_err(|_e| {
-                self.restore_snapshot(snapshot);
-            })?;
-            // Counter invariant: an out-of-order message decrypted from a stored skipped key must
-            // NOT advance the live receiving chain — that key belongs to an earlier position.
-            debug_assert_eq!(
-                self.receiving_chain_length, recv_len_before,
-                "decrypting a skipped (out-of-order) message must not advance the receiving chain"
-            );
+        if let Some(key) = self.take_skipped_key(&encrypted.dh_public_key, encrypted.message_number)
+        {
+            let plaintext = self.decrypt_with_key(&key, encrypted)?;
             self.commit_pq_post_decrypt(encrypted);
             return Ok(plaintext);
         }
 
-        // 1b. A second copy from a chain this ratchet has left: the position was read (or its key
-        // kept above) and nothing is left to open it with. Stepping on it would fail the AEAD and
-        // read as a sender whose state forked; libsignal answers `DuplicatedMessage` here
-        // (`consume_message_key`, with the receiver chain it keeps). Nothing has changed yet.
-        if needs_ratchet
-            && let Some(left) = self
-                .left_receiving_chains
+        let needs_ratchet = self
+            .remote_dh_public
+            .as_ref()
+            .is_none_or(|current| current.as_ref() != encrypted.dh_public_key);
+        self.refuse_consumed_position(encrypted, needs_ratchet)?;
+        Self::refuse_long_jump(self.receiving_chain_length, encrypted, needs_ratchet)?;
+
+        // 2. SkipMessageKeys, then the DH step. No bound on what is kept from the old chain: the
+        // store is brought back to `max_skipped_messages` below, by dropping its oldest keys
+        // (`make_room_for_skipped`), and `refuse_long_jump` bounds what is added meanwhile.
+        if needs_ratchet {
+            if let Some(old_remote) = &self.remote_dh_public {
+                let old_chain = old_remote.as_ref().to_vec();
+                self.skip_receiving_keys(&old_chain, encrypted.previous_chain_length, 0)?;
+                self.remember_left_chain(old_chain);
+            }
+            let remote_dh_public = Self::bytes_to_kem_public_key(&encrypted.dh_public_key)?;
+            self.perform_dh_ratchet(&remote_dh_public, identity_secret)?;
+        }
+
+        // 3. Up to the message's own key. A full store drops its oldest keys — including any just
+        // stored past the bound — and only the newest `max_skipped_messages` of this gap are kept.
+        let number = encrypted.message_number;
+        self.make_room_for_skipped(number.saturating_sub(self.receiving_chain_length));
+        let keep_from = number.saturating_sub(Self::max_skipped());
+        self.skip_receiving_keys(&encrypted.dh_public_key, number, keep_from)?;
+        let key = self.next_receiving_key()?;
+
+        let plaintext = self.decrypt_with_key(&key, encrypted)?;
+        self.commit_pq_post_decrypt(encrypted);
+        if needs_ratchet {
+            self.complete_identity_proof();
+        }
+        Ok(plaintext)
+    }
+
+    /// A second copy of a message already read, or one whose skipped key expired: its position is
+    /// behind the chain and no skipped key was found for it. Named (`MESSAGE_KEY_CONSUMED`), as
+    /// libsignal answers `DuplicatedMessage` for the current chain and for the ones it keeps
+    /// (`consume_message_key`): stepping on a repeat from a chain already left would fail the AEAD
+    /// and read as a sender whose state forked.
+    fn refuse_consumed_position(
+        &self,
+        encrypted: &EncryptedRatchetMessage,
+        needs_ratchet: bool,
+    ) -> Result<(), String> {
+        let reached = if needs_ratchet {
+            self.left_receiving_chains
                 .iter()
                 .find(|c| c.remote_dh_public == encrypted.dh_public_key)
-            && encrypted.message_number < left.reached
-        {
-            return Err(format!(
-                "{}: message {} of a receiving chain left at {} has no key left",
-                super::MESSAGE_KEY_CONSUMED,
-                encrypted.message_number,
-                left.reached
-            ));
+                .map_or(0, |left| left.reached)
+        } else {
+            self.receiving_chain_length
+        };
+        if encrypted.message_number >= reached {
+            return Ok(());
         }
-
-        // 2. CPU DoS guards: reject a message whose numbers would make the chain-advance loops
-        // below do more than `max_message_jump` HKDF steps before the skipped-key memory limit
-        // stops them. Without this an attacker sends msg_num = 1_000_000 for O(N) work.
-        let max_jump = limits::MAX_MESSAGE_JUMP;
-        if needs_ratchet {
-            // After the step the receiving chain restarts at 0: the jump is the number itself.
-            if encrypted.message_number > max_jump {
-                return Err(format!(
-                    "Message number jump too large after DH step: {} (limit {})",
-                    encrypted.message_number, max_jump
-                ));
-            }
-            // The skip loop walks the old chain from where it stands up to PN. The bound belongs
-            // here only: PN is constant for the sender's whole chain, so checked on every message
-            // against a chain that had restarted at 0 it refused everything after a chain longer
-            // than `max_jump` (TODO 190, 2026-10-20).
-            if encrypted.previous_chain_length
-                > self.receiving_chain_length.saturating_add(max_jump)
-            {
-                return Err(format!(
-                    "Previous chain length jump too large: {} -> {} (limit +{})",
-                    self.receiving_chain_length, encrypted.previous_chain_length, max_jump
-                ));
-            }
-        } else if encrypted.message_number > self.receiving_chain_length.saturating_add(max_jump) {
-            return Err(format!(
-                "Message number jump too large: {} -> {} (limit +{})",
-                self.receiving_chain_length, encrypted.message_number, max_jump
-            ));
-        }
-
-        if needs_ratchet {
-            // SkipMessageKeys (Signal DR spec §3.5): save remaining keys from the
-            // current receiving chain so out-of-order messages from the old DH epoch
-            // can still be decrypted after the ratchet overwrites the chain.
-            if let Some(old_remote_dh) = &self.remote_dh_public {
-                let old_chain_key_bytes = old_remote_dh.as_ref().to_vec();
-                let pn = encrypted.previous_chain_length;
-                // No bound here: the store is brought back to `max_skipped_messages` before the
-                // new chain's loop below, by dropping its oldest keys (`make_room_for_skipped`).
-                // `max_message_jump` above bounds what this loop can add meanwhile.
-                while self.receiving_chain_length < pn {
-                    let (msg_key, next_chain) =
-                        P::kdf_ck(&self.receiving_chain_key).map_err(|e| {
-                            self.restore_snapshot(snapshot.clone());
-                            format!("KDF_CK failed: {}", e)
-                        })?;
-                    let timestamp = time::now();
-                    self.skipped_message_keys.insert(
-                        (old_chain_key_bytes.clone(), self.receiving_chain_length),
-                        msg_key,
-                    );
-                    self.skipped_key_timestamps.insert(
-                        (old_chain_key_bytes.clone(), self.receiving_chain_length),
-                        timestamp,
-                    );
-                    self.receiving_chain_key = next_chain;
-                    self.receiving_chain_length = match self.receiving_chain_length.checked_add(1) {
-                        Some(v) => v,
-                        None => {
-                            self.restore_snapshot(snapshot.clone());
-                            return Err("receiving_chain_length overflow".to_string());
-                        }
-                    };
-                }
-                self.remember_left_chain(old_chain_key_bytes);
-            }
-            debug!(target: "crypto::double_ratchet", "Performing DH ratchet");
-            self.perform_dh_ratchet(&remote_dh_public, identity_secret)
-                .inspect_err(|_e| {
-                    self.restore_snapshot(snapshot.clone());
-                })?;
-        }
-
-        // Derive keys until we reach the message number. A full store drops its oldest keys —
-        // including any the PN loop above just stored past the bound — and only the newest
-        // `max_skipped_messages` of this gap are kept.
-        let keep_from = encrypted.message_number.saturating_sub(Self::max_skipped());
-        self.make_room_for_skipped(
-            encrypted
-                .message_number
-                .saturating_sub(self.receiving_chain_length),
-        );
-        while self.receiving_chain_length <= encrypted.message_number {
-            let (msg_key, next_chain) = P::kdf_ck(&self.receiving_chain_key).map_err(|e| {
-                self.restore_snapshot(snapshot.clone());
-                format!("KDF_CK failed: {}", e)
-            })?;
-
-            if self.receiving_chain_length == encrypted.message_number {
-                self.receiving_chain_key = next_chain;
-                self.receiving_chain_length = match self.receiving_chain_length.checked_add(1) {
-                    Some(v) => v,
-                    None => {
-                        self.restore_snapshot(snapshot.clone());
-                        return Err("receiving_chain_length overflow".to_string());
-                    }
-                };
-                // Counter invariant: consuming the in-order message N leaves the receiving chain
-                // at exactly N+1. A mismatch means a message key was derived at the wrong chain
-                // position → the AEAD/AD would not match → desync.
-                debug_assert_eq!(
-                    self.receiving_chain_length,
-                    encrypted.message_number + 1,
-                    "in-order decrypt must leave the receiving chain one past the consumed message"
-                );
-                let plaintext = self
-                    .decrypt_with_key(&msg_key, encrypted)
-                    .inspect_err(|_e| {
-                        self.restore_snapshot(snapshot);
-                    })?;
-                self.commit_pq_post_decrypt(encrypted);
-                if needs_ratchet {
-                    self.complete_identity_proof();
-                }
-                return Ok(plaintext);
-            } else {
-                // Store skipped key keyed by (remote_dh_chain, msg_number)
-                // so keys from different DH chains never collide.
-                if self.receiving_chain_length >= keep_from {
-                    let timestamp = time::now();
-                    let chain_key = encrypted.dh_public_key.to_vec();
-                    self.skipped_message_keys
-                        .insert((chain_key.clone(), self.receiving_chain_length), msg_key);
-                    self.skipped_key_timestamps
-                        .insert((chain_key, self.receiving_chain_length), timestamp);
-                }
-                self.receiving_chain_key = next_chain;
-                self.receiving_chain_length = match self.receiving_chain_length.checked_add(1) {
-                    Some(v) => v,
-                    None => {
-                        self.restore_snapshot(snapshot.clone());
-                        return Err("receiving_chain_length overflow".to_string());
-                    }
-                };
-            }
-        }
-
-        // Reached only without a DH ratchet step (after one the chain restarts at 0, and the loop
-        // above returns) and with `message_number` below the chain: a position already consumed.
-        self.restore_snapshot(snapshot);
         Err(format!(
-            "{}: message {} on the current receiving chain (now at {}) has no key left",
+            "{}: message {} on {} receiving chain (at {reached}) has no key left",
             super::MESSAGE_KEY_CONSUMED,
             encrypted.message_number,
-            self.receiving_chain_length
+            if needs_ratchet {
+                "a left"
+            } else {
+                "the current"
+            },
         ))
+    }
+
+    /// CPU bound: no message makes the chains take more than `MAX_MESSAGE_JUMP` HKDF steps each.
+    /// Without it one forged number asks for a million of them.
+    fn refuse_long_jump(
+        chain_length: u32,
+        encrypted: &EncryptedRatchetMessage,
+        needs_ratchet: bool,
+    ) -> Result<(), String> {
+        let max_jump = limits::MAX_MESSAGE_JUMP;
+        let refuse = |what: &str, from: u32, to: u32| {
+            if to > from.saturating_add(max_jump) {
+                return Err(format!(
+                    "{what} jump too large: {from} -> {to} (limit +{max_jump})"
+                ));
+            }
+            Ok(())
+        };
+        if !needs_ratchet {
+            return refuse("Message number", chain_length, encrypted.message_number);
+        }
+        // After the step the receiving chain restarts at 0: the jump is the number itself. The old
+        // chain is walked from where it stands up to PN, and PN is checked here only: it is
+        // constant for the sender's whole chain, so checked on every message against a chain that
+        // had restarted at 0 it refused everything after a chain longer than the limit (TODO 190,
+        // 2026-10-20).
+        refuse(
+            "Message number after a DH step",
+            0,
+            encrypted.message_number,
+        )?;
+        refuse(
+            "Previous chain length",
+            chain_length,
+            encrypted.previous_chain_length,
+        )
     }
 }

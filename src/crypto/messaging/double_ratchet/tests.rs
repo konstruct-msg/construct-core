@@ -1577,7 +1577,7 @@ fn test_full_skipped_store_drops_its_oldest_key_for_a_new_gap() {
 /// The room is made before the AEAD check, so a message that does not decrypt must evict
 /// nothing: a forged header with a gap cannot empty the store.
 ///
-/// Mutation: skip the snapshot restore on the AEAD failure — `sent[0]` is gone and this reddens.
+/// Mutation: decrypt on the session instead of a copy — `sent[0]` is gone and this reddens.
 #[test]
 fn test_message_that_does_not_decrypt_evicts_no_skipped_key() {
     let (mut alice, mut bob) = make_session_pair(
@@ -2573,8 +2573,7 @@ fn freed_secret_scan_sees_a_copy_freed_unwiped() {
     assert_eq!(wiped, 0, "a SecretBytes copy is wiped before it is freed");
 }
 
-/// Every decrypt snapshots the session and drops the snapshot (on success) or the live state it
-/// replaces (on rollback). Until 2026-11-21 the PQ skipped keys were plain `Vec<u8>` in both, so
+/// Every decrypt copies the session and drops the old one (on success) or the copy (on a refusal). Until 2026-11-21 the PQ skipped keys were plain `Vec<u8>` in both, so
 /// either drop handed copies of live message keys back to the allocator unwiped.
 #[test]
 fn decrypt_frees_no_pq_skipped_key_unwiped() {
@@ -3294,7 +3293,7 @@ fn test_initiator_identity_is_answered_once_and_only_before_sending() {
     );
 }
 
-/// Each PQ secret holder wipes what it holds on `zeroize` — the snapshot copies and the values
+/// Each PQ secret holder wipes what it holds on `zeroize` — the copies `decrypt` makes and the values
 /// `take()` moves out rely on it through `Drop` (TODO 198). `Drop` itself cannot be observed
 /// from a test; `zeroize` can.
 ///
@@ -3872,7 +3871,7 @@ fn test_five_left_chains_are_kept() {
 
 /// A step that then fails the AEAD remembers nothing: a forged ratchet key must not push a real
 /// chain out of the record, nor record the current one as left.
-/// Mutations that redden it: the record left out of the snapshot or of its restore.
+/// Mutation: decrypt on the session instead of a copy.
 #[test]
 fn test_a_failed_step_remembers_no_left_chain() {
     let (mut alice, mut bob) = make_session_pair(
@@ -3895,4 +3894,86 @@ fn test_a_failed_step_remembers_no_left_chain() {
             .unwrap_err()
             .starts_with(super::MESSAGE_KEY_CONSUMED)
     );
+}
+
+/// Everything of a session that is kept, in an order that does not depend on the hash maps.
+fn whole_state(session: &Dr) -> crate::cfe::CfeSessionStateV1 {
+    let mut record = session.to_record().unwrap();
+    record
+        .skipped
+        .sort_by_key(|k| (k.dh_pub.to_vec(), k.msg_number));
+    record
+}
+
+/// A refused message leaves the session exactly as it was, whichever check refused it and however
+/// far the ratchet had moved by then. The whole record is compared, so a new field is covered
+/// without being named here: until 0.120.1 `last_ratchet_at` moved with a forged ratchet key.
+///
+/// Mutation: decrypt on the session instead of a copy.
+#[test]
+fn a_refused_message_changes_nothing() {
+    let (mut alice, mut bob) = pq_pair_at_epoch(1, 0x7a);
+    let old = leave_a_chain(&mut alice, &mut bob);
+    let late = alice.encrypt(b"late").unwrap();
+    let ahead = alice.encrypt(b"ahead").unwrap();
+    bob.decrypt(&ahead).unwrap();
+    // A turn Bob has not seen, with a gap on both sides of it.
+    alice.decrypt(&bob.encrypt(b"reply").unwrap()).unwrap();
+    let _lost = alice.encrypt(b"lost after the turn").unwrap();
+    let turned = alice.encrypt(b"turned").unwrap();
+    bob.last_ratchet_at = 1;
+    let before = whole_state(&bob);
+    assert!(!before.skipped.is_empty() && !before.left_chains.is_empty());
+
+    // Just past the bound: without the bound the test fails instead of walking the chain for hours.
+    const FAR: u32 = limits::MAX_MESSAGE_JUMP + 100;
+    let broken = |message: &EncryptedRatchetMessage, change: fn(&mut EncryptedRatchetMessage)| {
+        let mut message = message.clone();
+        change(&mut message);
+        message
+    };
+    let refused = [
+        (
+            "tampered after a turn",
+            broken(&turned, |m| m.ciphertext[0] ^= 1),
+        ),
+        (
+            "forged ratchet key",
+            broken(&turned, |m| m.dh_public_key = [0x42; 32]),
+        ),
+        (
+            "unknown PQ epoch",
+            broken(&turned, |m| m.pq_message_epoch += 5),
+        ),
+        (
+            "PQ index far ahead",
+            broken(&turned, |m| m.pq_key_index = FAR),
+        ),
+        (
+            "number far ahead",
+            broken(&turned, |m| m.message_number = FAR),
+        ),
+        (
+            "chain length far ahead",
+            broken(&turned, |m| m.previous_chain_length = FAR),
+        ),
+        (
+            "tampered on a skipped key",
+            broken(&late, |m| m.ciphertext[0] ^= 1),
+        ),
+        ("a repeat on the current chain", ahead.clone()),
+        ("a repeat on a left chain", old),
+    ];
+    for (what, message) in &refused {
+        assert!(bob.decrypt(message).is_err(), "{what}: was read");
+        assert_eq!(whole_state(&bob), before, "{what}: left a trace");
+    }
+    assert_eq!(bob.decrypt(&late).unwrap(), b"late");
+    assert_eq!(
+        bob.skipped_key_timestamps.len(),
+        bob.skipped_message_keys.len(),
+        "a kept key takes its time with it"
+    );
+    assert_eq!(bob.decrypt(&turned).unwrap(), b"turned");
+    assert!(bob.last_ratchet_at > 1, "a message that is read moves it");
 }

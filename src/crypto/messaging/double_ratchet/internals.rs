@@ -18,8 +18,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// past `MAX_MESSAGE_KEYS`: a full store costs the oldest lost message, never the one that
     /// arrived. Until 2026-11-12 ours refused the arriving message instead ("Too many skipped
     /// messages"), and every later message with a gap on that state too, until the week-long
-    /// age-out (TODO 302). Called before the AEAD check: a message that does not decrypt
-    /// restores the snapshot, so a forged header cannot evict anything.
+    /// age-out (TODO 302). Called before the AEAD check: `decrypt` drops its copy when
+    /// the message does not open, so a forged header cannot evict anything.
     pub(super) fn make_room_for_skipped(&mut self, incoming: u32) {
         let max = Self::max_skipped() as usize;
         let excess =
@@ -211,6 +211,45 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         self.pq_authentication
     }
 
+    /// The kept key of a message that was passed over, taken out of the store.
+    pub(super) fn take_skipped_key(&mut self, chain: &[u8], number: u32) -> Option<P::AeadKey> {
+        let slot = (chain.to_vec(), number);
+        self.skipped_key_timestamps.remove(&slot);
+        self.skipped_message_keys.remove(&slot)
+    }
+
+    /// Move the receiving chain, named by the peer's ratchet key `chain`, up to `until`, keeping
+    /// the keys it passes from `keep_from` on.
+    pub(super) fn skip_receiving_keys(
+        &mut self,
+        chain: &[u8],
+        until: u32,
+        keep_from: u32,
+    ) -> Result<(), String> {
+        let now = time::now();
+        while self.receiving_chain_length < until {
+            let slot = (chain.to_vec(), self.receiving_chain_length);
+            let key = self.next_receiving_key()?;
+            if slot.1 >= keep_from {
+                self.skipped_key_timestamps.insert(slot.clone(), now);
+                self.skipped_message_keys.insert(slot, key);
+            }
+        }
+        Ok(())
+    }
+
+    /// The key at the receiving chain's position; the chain moves one past it.
+    pub(super) fn next_receiving_key(&mut self) -> Result<P::AeadKey, String> {
+        let (key, next_chain) =
+            P::kdf_ck(&self.receiving_chain_key).map_err(|e| format!("KDF_CK failed: {}", e))?;
+        self.receiving_chain_length = self
+            .receiving_chain_length
+            .checked_add(1)
+            .ok_or("receiving_chain_length overflow")?;
+        self.receiving_chain_key = next_chain;
+        Ok(key)
+    }
+
     /// Record the receiving chain a DH step is about to leave, at the position it reached, and
     /// forget the oldest past `MAX_LEFT_RECEIVING_CHAINS`.
     pub(super) fn remember_left_chain(&mut self, remote_dh_public: Vec<u8>) {
@@ -223,34 +262,6 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             .len()
             .saturating_sub(MAX_LEFT_RECEIVING_CHAINS);
         self.left_receiving_chains.drain(..excess);
-    }
-
-    /// Restore session state from a snapshot taken before a failed decrypt attempt.
-    pub(super) fn restore_snapshot(&mut self, snapshot: Option<DecryptSnapshot<P>>) {
-        if let Some(s) = snapshot {
-            self.root_key = s.root_key;
-            self.sending_chain_key = s.sending_chain_key;
-            self.sending_chain_length = s.sending_chain_length;
-            self.receiving_chain_key = s.receiving_chain_key;
-            self.receiving_chain_length = s.receiving_chain_length;
-            self.dh_ratchet_private = s.dh_ratchet_private;
-            self.dh_ratchet_public = s.dh_ratchet_public;
-            self.remote_dh_public = s.remote_dh_public;
-            self.previous_sending_length = s.previous_sending_length;
-            self.skipped_message_keys = s.skipped_message_keys;
-            self.skipped_key_timestamps = s.skipped_key_timestamps;
-            self.left_receiving_chains = s.left_receiving_chains;
-            self.pq_turns_since_mix = s.pq_turns_since_mix;
-            self.current_pq_epoch = s.current_pq_epoch;
-            self.pq_chains = s.pq_chains;
-            self.pq_skipped_keys = s.pq_skipped_keys;
-            self.pq_skipped_key_timestamps = s.pq_skipped_key_timestamps;
-            self.pending_pq_exchange = s.pending_pq_exchange;
-            self.pending_pq_ciphertext = s.pending_pq_ciphertext;
-            self.pq_pending_since = s.pq_pending_since;
-            self.identity_proof = s.identity_proof;
-            self.pq_authentication = s.pq_authentication;
-        }
     }
 
     /// INITIATOR: this session's first receiving ratchet step will mix the answer to our KEM
@@ -749,8 +760,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
 
     /// The key a received message names by `(epoch, index)`: a skipped key if one was kept,
     /// otherwise the epoch's receive chain moved up to `index` — keeping the keys it passes, up
-    /// to the skipped-key bound. Mutates the chains; `decrypt` restores its snapshot if the
-    /// message then fails, so a forged index cannot consume a slot.
+    /// to the skipped-key bound. Mutates the chains; `decrypt` drops its copy if the message then
+    /// fails, so a forged index cannot consume a slot.
     ///
     /// An epoch without chains is a hard error — silently skipping the mix would be a downgrade.
     pub(super) fn pq_receive_key(
