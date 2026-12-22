@@ -55,14 +55,6 @@ impl<'a> PreparedPow<'a> {
     }
 }
 
-/// PoW challenge from server
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PowChallenge {
-    pub challenge: String,
-    pub difficulty: u32,
-    pub expires_at: i64,
-}
-
 /// PoW solution computed by client
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PowSolution {

@@ -214,19 +214,6 @@ impl ClassicCryptoCore {
         client.remove_session(&contact_id)
     }
 
-    /// Returns the total number of available prekeys (current + archived).
-    ///
-    /// The Swift layer should call `uploadPreKeys` when this drops below a
-    /// threshold (e.g. < 5) to ensure incoming sessions can always be
-    /// established.
-    pub fn prekeys_available_count(&self) -> u32 {
-        let client = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        client.signed_prekey_count() as u32
-    }
-
     /// Generate `count` fresh one-time prekeys and return (key_id, public_key_bytes) pairs.
     /// Caller MUST upload these to the server via KeyService.uploadPreKeys.
     pub fn generate_one_time_prekeys(&self, count: u32) -> Result<Vec<OtpkPair>, CryptoError> {

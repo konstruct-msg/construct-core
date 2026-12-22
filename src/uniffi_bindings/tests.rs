@@ -7,9 +7,7 @@ use crate::crypto::client_api::ClassicClient;
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 
-use super::protocol::{
-    check_bundle_freshness_at, parse_fetched_bundle, pq_field_from_bytes, pq_field_to_bytes,
-};
+use super::protocol::{check_bundle_freshness_at, parse_fetched_bundle};
 use super::*;
 
 mod history_file_import;
@@ -294,10 +292,10 @@ fn the_history_file_channel_key_is_the_one_the_sender_derives() {
     let eph_pub = x25519_dalek::PublicKey::from(&eph).to_bytes().to_vec();
     let peer: [u8; 32] = identity.try_into().unwrap();
     let dh = eph.diffie_hellman(&x25519_dalek::PublicKey::from(peer));
-    let enc = mlkem1024_encapsulate(spk.public_key.clone()).unwrap();
+    let enc = crate::crypto::pq_x3dh::mlkem1024_encapsulate(&spk.public_key).unwrap();
     let snapshot = vec![7u8; 16];
     let mut ikm = dh.as_bytes().to_vec();
-    ikm.extend_from_slice(&enc.shared_secret);
+    ikm.extend_from_slice(enc.shared_secret.expose());
     let mut expected = [0u8; 32];
     Hkdf::<Sha256>::new(Some(b"construct_history_file_v1"), &ikm)
         .expand(&snapshot, &mut expected)
@@ -854,7 +852,7 @@ fn hybrid_signing_requires_an_explicit_key_and_keeps_it_across_restore() {
         assert_eq!(signer.hybrid_signature_public_key().as_ref(), Some(&public));
         let signature = signer.sign_hybrid(message.clone()).unwrap();
         assert!(
-            hybrid_verify(public.clone(), message.clone(), signature).unwrap(),
+            crate::crypto::hybrid_signature::verify(&public, &message, &signature).is_ok(),
             "the hybrid signature must verify over the original bytes"
         );
     }
@@ -939,9 +937,9 @@ fn kyber_prekeys_survive_export_and_restore() {
     ] {
         let enc = crate::crypto::pq_x3dh::mlkem1024_encapsulate(public).unwrap();
         let ss = restored
-            .kyber_prekey_decapsulate(id, enc.ciphertext.clone())
+            .with_test_orchestrator(|o| o.kyber_prekey_decapsulate(id, &enc.ciphertext))
             .unwrap();
-        assert_eq!(ss, enc.shared_secret.expose(), "key {id}");
+        assert_eq!(ss.expose(), enc.shared_secret.expose(), "key {id}");
     }
 
     let again = restored.current_kyber_spk_upload().unwrap().unwrap();
@@ -965,7 +963,7 @@ fn kyber_prekeys_survive_export_and_restore() {
     assert_eq!(restored.kyber_one_time_prekey_count(), 1);
     assert!(
         restored
-            .kyber_prekey_decapsulate(otpks[0].key_id, vec![0; 1568])
+            .with_test_orchestrator(|o| o.kyber_prekey_decapsulate(otpks[0].key_id, &[0; 1568]))
             .is_err(),
         "a pruned key is gone"
     );
@@ -1191,7 +1189,7 @@ fn test_reopen_session_replaces_only_once_the_new_one_exists() {
     bundle.kyber_spk_rotation_epoch = 5;
     let bob_id = || "bob_user_id".to_string();
     let kyber_prekey_in_use = || {
-        wire_payload_unpack(alice.encrypt_to_wire(bob_id(), b"x".to_vec()).unwrap())
+        crate::wire_payload::unpack(&alice.encrypt_to_wire(bob_id(), b"x".to_vec()).unwrap())
             .unwrap()
             .kyber_otpk_id
     };
@@ -1273,7 +1271,7 @@ fn test_pqxdh_v2_through_the_exported_api() {
     let wire = alice
         .encrypt_to_wire(bob_id.clone(), b"hello".to_vec())
         .unwrap();
-    let header = wire_payload_unpack(wire.clone()).unwrap();
+    let header = crate::wire_payload::unpack(&wire).unwrap();
     assert_eq!(header.kyber_otpk_id, kyber_otpk.key_id);
     assert_eq!(header.kem_ciphertext.map(|c| c.len()), Some(1568));
     assert_eq!(header.one_time_prekey_id, bob_otpk.key_id);
@@ -1377,83 +1375,6 @@ fn test_pq_ratchet_first_message_survives_uniffi_wire() {
         .expect("Bob must establish a receiving session from a PQ-ratchet first message");
 
     assert_eq!(bob_result.decrypted_message, plaintext);
-}
-
-/// Variant-2 guard: every field must survive the core's packer → `wire_payload_unpack`, the
-/// one reader the platforms call, instead of each SDK re-implementing the byte layout (the
-/// original wire-drop). If the reader ever loses a field, this fails.
-#[test]
-fn test_wire_payload_pack_roundtrip_pq_ratchet() {
-    use crate::crypto::messaging::double_ratchet::PqRatchetWireField;
-
-    let field = PqRatchetWireField::PublicKey {
-        epoch: 9,
-        key: vec![0x5A; 1184],
-    };
-    let original = WirePayload {
-        dh_public_key: vec![0x11; 32],
-        message_number: 7,
-        one_time_prekey_id: 42,
-        kyber_otpk_id: 3,
-        previous_chain_length: 5,
-        suite_id: 4,
-        kem_ciphertext: Some(vec![0x22; 1088]),
-        sealed_box: vec![0x33; 60],
-        pq_message_epoch: 9,
-        pq_ratchet_field: pq_field_to_bytes(&Some(field.clone())),
-        pqxdh_v2: true,
-        kem_identity: Some(vec![0x44; 1568]),
-        identity_proof_ciphertext: Some(vec![0x55; 1568]),
-        pq_key_index: 300,
-    };
-
-    let bytes = crate::wire_payload::pack(&crate::wire_payload::WireMessage {
-        dh_public_key: [0x11; 32],
-        message_number: original.message_number,
-        one_time_prekey_id: original.one_time_prekey_id,
-        kyber_otpk_id: original.kyber_otpk_id,
-        previous_chain_length: original.previous_chain_length,
-        suite_id: original.suite_id,
-        kem_ciphertext: original.kem_ciphertext.clone(),
-        kem_identity: original.kem_identity.clone(),
-        identity_proof_ciphertext: original.identity_proof_ciphertext.clone(),
-        sealed_box: original.sealed_box.clone(),
-        pq_message_epoch: original.pq_message_epoch,
-        pq_key_index: original.pq_key_index,
-        pq_ratchet_field: Some(field.clone()),
-        ..Default::default()
-    })
-    .expect("pack must succeed");
-    let decoded = wire_payload_unpack(bytes).expect("unpack must succeed");
-    assert_eq!(decoded.kem_identity, original.kem_identity);
-    assert_eq!(
-        decoded.identity_proof_ciphertext,
-        original.identity_proof_ciphertext
-    );
-    assert!(decoded.pqxdh_v2);
-
-    assert_eq!(decoded.suite_id, 4, "suite_id must survive the wire");
-    assert_eq!(
-        decoded.pq_key_index, 300,
-        "a two-byte key index must survive the wire"
-    );
-    assert_eq!(
-        decoded.pq_message_epoch, 9,
-        "pq_message_epoch must survive the wire"
-    );
-    assert_eq!(decoded.dh_public_key, original.dh_public_key);
-    assert_eq!(decoded.message_number, 7);
-    assert_eq!(decoded.one_time_prekey_id, 42);
-    assert_eq!(decoded.kyber_otpk_id, 3);
-    assert_eq!(decoded.previous_chain_length, 5);
-    assert_eq!(decoded.kem_ciphertext, original.kem_ciphertext);
-    assert_eq!(decoded.sealed_box, original.sealed_box);
-    // The opaque field bytes must round-trip back to the same enum.
-    assert_eq!(
-        pq_field_from_bytes(&decoded.pq_ratchet_field),
-        Some(field),
-        "pq_ratchet_field must survive the wire intact"
-    );
 }
 
 /// Test that encryption fails with proper error when session doesn't exist
@@ -1825,29 +1746,6 @@ fn x25519_spk_rotation_returns_the_new_upload_in_both_apis() {
             &rotated.public_key,
         );
         ClassicSuiteProvider::verify(&verifying_key, &message, &rotated.signature).unwrap();
-    }
-}
-
-/// Both cores count the current signed prekey and every archived one: 1 fresh, 2 after
-/// one rotation, 3 after two.
-#[test]
-fn the_prekey_count_is_the_current_one_plus_the_archived() {
-    let classic = create_crypto_core().unwrap();
-    assert_eq!(
-        classic.prekeys_available_count(),
-        1,
-        "a fresh core archives nothing"
-    );
-    for expected in 2..=3 {
-        classic.rotate_signed_prekey().unwrap();
-        assert_eq!(classic.prekeys_available_count(), expected, "classic");
-    }
-
-    let (orch, _) = named_core();
-    assert_eq!(orch.prekeys_available_count(), 1, "orchestrator, fresh");
-    for expected in 2..=3 {
-        orch.rotate_signed_prekey().unwrap();
-        assert_eq!(orch.prekeys_available_count(), expected, "orchestrator");
     }
 }
 

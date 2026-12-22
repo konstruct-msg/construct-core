@@ -179,60 +179,6 @@ use crate::crypto::ct_eq as constant_time_eq;
 // UniFFI wrappers (called from Swift via construct_core.udl)
 // ──────────────────────────────────────────────────────────────────────────────
 
-/// Blind a nonce for OPRF issuance.
-///
-/// Returns packed 64 bytes: blinded_point[0..32] || blind_factor[32..64].
-pub fn pp_blind_token(nonce: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
-    let nonce_arr: [u8; 32] = nonce.try_into().map_err(|_| {
-        CryptoError::InvalidInputError("pp_blind_token: nonce must be 32 bytes".into())
-    })?;
-    let (blinded, factor) = blind(&nonce_arr);
-    let mut out = Vec::with_capacity(64);
-    out.extend_from_slice(&blinded);
-    out.extend_from_slice(&factor);
-    Ok(out)
-}
-
-/// Finalize a blind token after server evaluation.
-///
-/// Returns 32-byte token bytes.
-pub fn pp_finalize_token(
-    evaluated_bytes: Vec<u8>,
-    blind_factor_bytes: Vec<u8>,
-    nonce: Vec<u8>,
-) -> Result<Vec<u8>, CryptoError> {
-    let ev: [u8; 32] = evaluated_bytes.try_into().map_err(|_| {
-        CryptoError::InvalidInputError("pp_finalize: evaluated must be 32 bytes".into())
-    })?;
-    let bf: [u8; 32] = blind_factor_bytes.try_into().map_err(|_| {
-        CryptoError::InvalidInputError("pp_finalize: blind_factor must be 32 bytes".into())
-    })?;
-    let n: [u8; 32] = nonce.try_into().map_err(|_| {
-        CryptoError::InvalidInputError("pp_finalize: nonce must be 32 bytes".into())
-    })?;
-    Ok(finalize(&ev, &bf, &n)?.to_vec())
-}
-
-/// Client-side sanity check: verify the evaluated point is on the Ristretto curve.
-///
-/// `server_pubkey_bytes` is accepted for future DLEQ proof verification.
-/// Currently verifies only curve membership (sufficient for our threat model —
-/// the pubkey in well-known is signed by bundle_signing_key).
-pub fn pp_verify_client(
-    evaluated_bytes: Vec<u8>,
-    _nonce: Vec<u8>,
-    _server_pubkey_bytes: Vec<u8>,
-) -> bool {
-    let ev_arr: [u8; 32] = match evaluated_bytes.try_into() {
-        Ok(b) => b,
-        Err(_) => return false,
-    };
-    CompressedRistretto::from_slice(&ev_arr)
-        .ok()
-        .and_then(|c| c.decompress())
-        .is_some()
-}
-
 // ──────────────────────────────────────────────────────────────────────────────
 // Batched DLEQ proof verification (Phase C — verifiable VOPRF)
 //
@@ -485,24 +431,6 @@ mod tests {
         let token = finalize(&evaluated, &factor, &nonce).unwrap();
 
         assert!(!server_verify(&token, &nonce, &k2).unwrap());
-    }
-
-    #[test]
-    fn uniffi_wrappers_round_trip() {
-        let k = random_scalar_bytes();
-        let nonce = random_nonce();
-
-        let packed = pp_blind_token(nonce.to_vec()).unwrap();
-        assert_eq!(packed.len(), 64);
-
-        let blinded = packed[..32].to_vec();
-        let factor = packed[32..].to_vec();
-
-        let evaluated = evaluate(&k, &blinded.clone().try_into().unwrap()).unwrap();
-        let token = pp_finalize_token(evaluated.to_vec(), factor, nonce.to_vec()).unwrap();
-        assert_eq!(token.len(), 32);
-
-        assert!(server_verify(&token.try_into().unwrap(), &nonce, &k).unwrap());
     }
 
     #[test]

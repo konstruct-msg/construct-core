@@ -1041,27 +1041,6 @@ fn tickets_and_the_stream_wait_cross_the_bridge() {
         },
     ];
     assert_eq!(next_front_ask(both, 0), FrontAsk::NoneDue);
-
-    use StreamOpenPath as P;
-    let memory = stream_open_after(
-        StreamOpenMemory::default(),
-        StreamOpenEvent::DirectStreamFailed,
-    );
-    let wait = |path, mode, may_escalate, memory, now_s| {
-        stream_open_deadline_ms(path, mode, may_escalate, memory, vec![front.clone()], now_s)
-    };
-    assert_eq!(wait(P::Direct, RouteMode::Auto, true, memory, 0), 800);
-    let fresh = StreamOpenMemory::default();
-    assert_eq!(wait(P::Direct, RouteMode::Auto, true, fresh, 0), 2_000);
-    assert_eq!(wait(P::Direct, RouteMode::Off, true, memory, 0), 20_000);
-    assert_eq!(wait(P::Direct, RouteMode::Auto, false, memory, 0), 20_000);
-    let ended = 60 * DAY;
-    assert_eq!(
-        wait(P::Direct, RouteMode::Auto, true, memory, ended),
-        20_000
-    );
-    assert_eq!(wait(P::FastUdp, RouteMode::Off, true, memory, 0), 1_500);
-    assert_eq!(wait(P::Veil, RouteMode::Auto, true, memory, 0), 20_000);
 }
 
 /// The reaction exports carry every field and arm through. Mutations that redden it: drop the

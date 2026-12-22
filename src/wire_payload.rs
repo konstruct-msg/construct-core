@@ -690,6 +690,34 @@ mod tests {
         assert_eq!(decoded.sealed_box, sealed);
     }
 
+    /// Every field survives the wire, each with its own value. The message is written out in full,
+    /// without `..Default::default()`: a new field does not compile until it is here.
+    /// Mutation: `unpack` leaves any one field at its default.
+    #[test]
+    fn every_field_survives_the_wire() {
+        let message = WireMessage {
+            dh_public_key: [0x11; 32],
+            message_number: 7,
+            one_time_prekey_id: 42,
+            kyber_otpk_id: 3,
+            previous_chain_length: 5,
+            suite_id: 4,
+            kem_ciphertext: Some(vec![0x22; 1568]),
+            kem_identity: Some(vec![0x44; 1568]),
+            identity_proof_ciphertext: Some(vec![0x55; 1568]),
+            sealed_box: make_sealed_box(0x33),
+            pq_message_epoch: 9,
+            // Two LEB128 bytes.
+            pq_key_index: 300,
+            pq_ratchet_field: Some(PqRatchetWireField::PublicKey {
+                epoch: 10,
+                key: vec![0x5A; 1184],
+            }),
+            ad_version: 4,
+        };
+        assert_eq!(unpack(&pack(&message).unwrap()).unwrap(), message);
+    }
+
     #[test]
     fn pq_ratchet_truncated_section_errors() {
         let dh_key = [0x11; 32];

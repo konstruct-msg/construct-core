@@ -751,6 +751,7 @@ impl<P: CryptoProvider> KeyManager<P> {
     // Non-pq stubs (no-op / None) so call sites in export/import don't need per-cfg.
 
     /// Count the initialized device's current X25519 signed prekey and its archived ones.
+    #[cfg(test)]
     pub(crate) fn signed_prekey_count(&self) -> usize {
         self.old_prekeys_count() + 1
     }

@@ -4,7 +4,6 @@ use super::super::device::{
 };
 use super::super::error::{CryptoError, serialization_failed};
 use super::super::keys::{KyberPrekeyUpload, OtpkPair, RegistrationBundleFields, RotatedSpkBundle};
-use super::super::sealed::{CertificateVerdict, SenderCertificate};
 
 use super::OrchestratorCore;
 use crate::invite::{Invite, InviteError, InviteUse};
@@ -183,12 +182,6 @@ impl OrchestratorCore {
         orch.admit_server_delegations(delegations)
     }
 
-    /// The label for a sender certificate. See `SenderCertificate::verdict`.
-    pub fn certificate_verdict(&self, certificate: SenderCertificate) -> CertificateVerdict {
-        let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        orch.certificate_verdict(&certificate)
-    }
-
     /// Judge a bundle's KT proofs. See `Orchestrator::verify_kt_proofs`. A hybrid key without its
     /// proof, or the reverse, judges the identity proof alone.
     pub fn verify_kt_proofs(
@@ -210,11 +203,6 @@ impl OrchestratorCore {
             tree_head.as_ref(),
         );
         KtVerdicts { identity, hybrid }
-    }
-
-    pub fn prekeys_available_count(&self) -> u32 {
-        let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        orch.prekeys_available()
     }
 
     pub fn generate_one_time_prekeys(&self, count: u32) -> Result<Vec<OtpkPair>, CryptoError> {
@@ -302,20 +290,6 @@ impl OrchestratorCore {
             .map_err(|e| {
                 tracing::error!(target: "crypto::uniffi", error = %e, "current_kyber_spk_upload failed");
                 CryptoError::InitializationFailed
-            })
-    }
-
-    pub fn kyber_prekey_decapsulate(
-        &self,
-        key_id: u32,
-        ciphertext: Vec<u8>,
-    ) -> Result<Vec<u8>, CryptoError> {
-        let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        orch.kyber_prekey_decapsulate(key_id, &ciphertext)
-            .map(crate::crypto::SecretBytes::into_vec)
-            .map_err(|e| {
-                tracing::warn!(target: "crypto::uniffi", key_id, error = %e, "kyber_prekey_decapsulate failed");
-                CryptoError::DecryptionFailed { detail: e.to_string() }
             })
     }
 

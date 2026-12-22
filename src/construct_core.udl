@@ -21,13 +21,9 @@ namespace construct_core {
     // `supports_pq_ratchet()` was here: suite 3 is mandatory in every platform build, and the
     // unsigned bundle flag it fed was the downgrade (PQXDH v2 cutover).
 
-    // Wire payload framing is the core's (wire_payload.rs). A platform reads routing fields with
-    // this and nothing else; it never packs a payload, and never decrypts one from components —
-    // `OrchestratorCore.encrypt_to_wire` / `decrypt_wire_payload` take and give whole payloads.
-    // `wire_payload_pack` was here: rebuilding a payload from components is how suite-3 tags and
-    // the PN field went missing, and it had no caller left.
-    [Throws=CryptoError]
-    WirePayload wire_payload_unpack(bytes data);
+    // Wire payload framing is the core's (wire_payload.rs): a platform neither packs a payload nor
+    // takes one apart. `OrchestratorCore.encrypt_to_wire` / `decrypt_wire_payload` give and take
+    // whole ones.
 
     /// What a received payload is, for routing: its message number and whether it can open a
     /// receiving session. One parse, in the core, from the bytes as they arrived — a platform
@@ -1277,24 +1273,6 @@ enum StreamOpenPath {
     "Veil",
 };
 
-/// What this process has seen on this network; a fresh process starts from `false`, `false`.
-/// Never written down.
-[Remote]
-dictionary StreamOpenMemory {
-    boolean direct_failed;
-    boolean veil_failed;
-};
-
-[Remote]
-enum StreamOpenEvent {
-    /// A stream failed on the direct path, over QUIC or H2.
-    "DirectStreamFailed",
-    "VeilStarted",
-    /// Every front was tried. A start the client stopped itself is not one.
-    "VeilStartFailed",
-    "NetworkChanged",
-};
-
 /// What an outgoing message is after its send failed.
 enum MessageAfterSendFailure {
     /// Waits for a path, or for the limit to pass; the same ciphertext is sent again.
@@ -1314,32 +1292,9 @@ dictionary SealedMedia {
     bytes sha256;
 };
 
-dictionary WirePayload {
-    bytes dh_public_key;        // 32-byte X25519 ephemeral public key
-    u32 message_number;
-    u32 one_time_prekey_id;            // 0 = fallback 3-DH / not a first message
-    u32 kyber_otpk_id;                 // the responder's Kyber prekey (SPK ids from 1, one-time from 1 000 000); 0 = none
-    u32 previous_chain_length;         // Double Ratchet PN field
-    u16 suite_id;                      // ratchet suite (1 classic, 4 PQ ratchet); the PQXDH v2 bit is stripped / set by the core
-    bytes? kem_ciphertext;      // ML-KEM-1024 ciphertext on the initiator's first flight
-    bytes sealed_box;           // nonce || ciphertext || auth_tag
-    u32 pq_message_epoch;              // PQ-ratchet epoch tag (0 otherwise)
-    bytes pq_ratchet_field;     // PQ-ratchet sparse field, serialized (empty = none)
-    boolean pqxdh_v2 = false;          // the wire carried the PQXDH v2 flag
-    bytes? kem_identity = null;               // the initiator's ML-KEM-1024 identity key (first flight)
-    bytes? identity_proof_ciphertext = null;  // the responder's answer to it, until the initiator proves itself
-    u32 pq_key_index = 0;              // the key's index in the sender's chain of pq_message_epoch
-};
-
 // ============================================================================
 // Device-Based Authentication
 // ============================================================================
-
-dictionary PowChallenge {
-    string challenge;
-    u32 difficulty;
-    i64 expires_at;
-};
 
 dictionary PowSolution {
     u64 nonce;
@@ -1398,7 +1353,7 @@ enum CertificateVerdict {
 
 // A sealed delivery opened by `OrchestratorCore.open_sealed`: the route `SealedInner` names and
 // its answer, so no platform reads `SealedInner` fields or branches on them again
-// (construct-docs TODO 140). `trust` is the core's `certificate_verdict`; a platform that keeps a
+// (construct-docs TODO 140). `trust` is `SenderCertificate::verdict`; a platform that keeps a
 // KT-verified key per contact composes its own trust label on top of it.
 /// What a session envelope's body is (first byte inside its ciphertext; the server never sees it).
 enum EnvelopeKind {
@@ -1452,17 +1407,16 @@ dictionary KtVerdicts {
 
 // What `open_receiving` did. On success `opened_device` and `opener_message_id` are set and
 // `actions` carries the rest (the opener's own decrypt answer, the save, the drain, the notice). On
-// failure they are null, `tried_message_ids` lists every carrier proven unopenable,
-// `dropped_message_ids` the rest of the queue, `last_error` the last refusal, and `actions` a
-// `SendDecryptionError` for each message given up whose writer the server vouches for.
+// failure they are null, `tried_message_ids` lists the messages given up, each proven unopenable,
+// `last_error` the last refusal, and `actions` a `SendDecryptionError` for each one whose writer the
+// server vouches for.
 // `awaiting_server_key`: a carrier could not be checked because no server key was set — nothing
-// was tried or dropped, and the same open can succeed after `set_trusted_server_keys`.
+// was given up, and the same open can succeed after `set_trusted_server_keys`.
 dictionary ReceivingOpenResult {
     string? opened_device;
     string? opener_message_id;
     sequence<CfeAction> actions;
     sequence<string> tried_message_ids;
-    sequence<string> dropped_message_ids;
     string? last_error;
     bytes? kyber_prekeys;
     boolean awaiting_server_key;
@@ -1542,24 +1496,6 @@ dictionary SessionHealthReport {
     string session_id;
     PqAuthentication pq_authentication;
     PqHandshake pq_handshake;
-};
-
-/// A session envelope opened by `OrchestratorCore.open_envelope`
-/// (construct-docs decisions/sealed-envelope-keyed-by-the-session.md).
-dictionary EnvelopeOpened {
-    string contact_id;   // the device whose pair matched: who wrote it
-    string session_id;   // pass on as MessageReceived.envelope_session
-    EnvelopeKind kind;
-    bytes body;
-    boolean retired;     // its ratchet state is gone here; a ratchet body will not decrypt
-};
-
-/// A session's first flight opened by `OrchestratorCore.open_first_flight`
-/// (construct-docs decisions/first-flight-sealed-whole.md): handled as before — the
-/// certificate names the writer, the wire payload goes to MessageReceived.
-dictionary FirstFlightOpened {
-    bytes certificate;
-    bytes wire_payload;
 };
 
 /// What one sealed copy is called, known before it is sent. See `sealed_copy_name`.
@@ -1680,8 +1616,6 @@ interface ClassicCryptoCore {
 
     boolean remove_session(string contact_id);
 
-    u32 prekeys_available_count();
-
     [Throws=CryptoError]
     sequence<OtpkPair> generate_one_time_prekeys(u32 count);
 
@@ -1717,35 +1651,6 @@ dictionary RecoverySigned {
     bytes signature;
 };
 
-// ── Post-Quantum Cryptography (ML-KEM) ───────────────────────────────────────
-
-/// Result of an ML-KEM-1024 encapsulation (history transfer to a peer's Kyber SPK).
-dictionary MLKEMEncapsulation {
-    bytes ciphertext;
-    bytes shared_secret;
-};
-
-// ── Post-Quantum Signatures (ML-DSA-65) ─────────────────────────────────────
-
-/// Generated ML-DSA-65 keypair for post-quantum identity signatures.
-dictionary MLDSAKeyPair {
-    /// Secret key: 32-byte signing seed (RustCrypto ml-dsa; expanded key re-derived on sign)
-    bytes secret_key;
-    /// Public key: 1952 bytes
-    bytes public_key;
-};
-
-/// Hybrid signature keypair (Ed25519 + ML-DSA-65).
-/// Used for post-quantum identity key bundles.
-dictionary HybridSignatureKeyPair {
-    /// Hybrid private key: 2016 bytes
-    /// [ed25519_seed (32)] [mldsa65_seed (32)] [mldsa65_pk (1952)]
-    bytes private_key;
-    /// Hybrid public key: 1984 bytes
-    /// [ed25519_pk (32)] [mldsa65_pk (1952)]
-    bytes public_key;
-};
-
 namespace construct_core {
     /// Which path the next call takes: one rule for every client. `route_step` is pure — the
     /// client keeps the state, applies the effects in order, and posts what it sees.
@@ -1779,13 +1684,6 @@ namespace construct_core {
     /// Which front to ask the server by now, and for which ticket. `fronts`: newest first. How
     /// often to ask is the client's.
     FrontAsk next_front_ask(sequence<HeldFront> fronts, i64 now_s);
-
-    /// What is remembered after an event, for `stream_open_deadline_ms`.
-    StreamOpenMemory stream_open_after(StreamOpenMemory memory, StreamOpenEvent event);
-    /// How long a message stream may take to open. Short only when the next attempt takes another
-    /// way: VEIL is in Auto, `may_escalate` (no VPN), a front has a live ticket, and the last
-    /// start of VEIL did not fail on every one.
-    u32 stream_open_deadline_ms(StreamOpenPath path, RouteMode mode, boolean may_escalate, StreamOpenMemory memory, sequence<HeldFront> fronts, i64 now_s);
 
     [Throws=CryptoError]
     ClassicCryptoCore create_crypto_core();
@@ -1839,47 +1737,6 @@ namespace construct_core {
     /// The recovery key handing its account to the device these keys name.
     [Throws=CryptoError]
     RecoverySigned sign_recovery_claim(string mnemonic, i64 timestamp, string device_id, bytes verifying_key, bytes identity_public);
-
-    // ── Post-Quantum KEM (ML-KEM-1024) ───────────────────────────────────────
-    // The handshake runs ML-KEM inside the core; nothing on the platform calls it for sessions.
-    // History transfer encapsulates to a peer's Kyber SPK with this, and the receiving side
-    // decapsulates with `OrchestratorCore.kyber_prekey_decapsulate` (the seed never leaves the core).
-
-    /// Encapsulate to an ML-KEM-1024 public key (1568 bytes).
-    [Throws=CryptoError]
-    MLKEMEncapsulation mlkem1024_encapsulate(bytes public_key);
-
-    // ── Post-Quantum Signatures (ML-DSA-65 + Hybrid) ────────────────────────
-
-    /// Generate an ML-DSA-65 keypair (post-quantum signature scheme, NIST FIPS 204).
-    [Throws=CryptoError]
-    MLDSAKeyPair mldsa65_keygen();
-
-    /// Sign a message with an ML-DSA-65 secret key. Returns a detached signature (3309 bytes).
-    [Throws=CryptoError]
-    bytes mldsa65_sign(bytes secret_key, bytes message);
-
-    /// Verify an ML-DSA-65 detached signature. Returns true if valid.
-    [Throws=CryptoError]
-    boolean mldsa65_verify(bytes public_key, bytes message, bytes signature);
-
-    /// Generate a hybrid signature keypair (Ed25519 + ML-DSA-65).
-    /// Both signatures must verify for the hybrid signature to be valid.
-    [Throws=CryptoError]
-    HybridSignatureKeyPair hybrid_signature_keygen();
-
-    /// Sign a message with a hybrid private key (Ed25519 + ML-DSA-65).
-    /// Returns a hybrid signature: [ed25519_sig (64)] [mldsa65_sig (3309)] = 3373 bytes.
-    [Throws=CryptoError]
-    bytes hybrid_sign(bytes private_key, bytes message);
-
-    /// Verify a hybrid signature. Both Ed25519 and ML-DSA-65 signatures must be valid.
-    [Throws=CryptoError]
-    boolean hybrid_verify(bytes public_key, bytes message, bytes signature);
-
-    /// Derive the hybrid public key from a hybrid private key.
-    [Throws=CryptoError]
-    bytes hybrid_public_key_from_private(bytes private_key);
 
     // ── Orchestration (Phase 0) ───────────────────────────────────────────────
 
@@ -1995,7 +1852,7 @@ dictionary MessagePart {
 [Enum]
 interface CfeIncomingEvent {
     /// The message's type is read from its frame after decryption, never from the envelope.
-    /// `envelope_session`: the session whose envelope the message came in (`open_envelope`),
+    /// `envelope_session`: the session whose envelope the message came in (`open_sealed`),
     /// set instead of `sender_certificate`.
     MessageReceived(string message_id, string from, bytes data, SenderCertificate? sender_certificate, string? envelope_session, EnvelopeFacts envelope);
     /// `plaintext` and `proto_bytes` are whole KNST frames (`knst_encode_chunks`, `knst_frame_whole`):
@@ -2019,8 +1876,6 @@ interface CfeIncomingEvent {
     NetworkReconnected();
     AppLaunched();
     TimerFired(string timer_id);
-    /// A heartbeat message was received from the peer.
-    HeartbeatReceived(string contact_id, string message_id, bytes data);
     /// A DECRYPTION_ERROR (content type 28) arrived from `contact_id` — the device its sender
     /// certificate names; `payload` is the envelope's sealed box. Answered with `SessionRetired` +
     /// `ResendMessage`, `ResendMessage` alone, or nothing when the error is stale.
@@ -2638,9 +2493,6 @@ interface OrchestratorCore {
     /// must go with a certificate (first flight, or a session made before the envelope).
     bytes? seal_envelope(string contact_id, bytes wire_payload);
 
-    /// Who wrote `envelope`, by its tag, and its opened body; null when no pair matches.
-    EnvelopeOpened? open_envelope(bytes envelope);
-
     /// Seal a first flight — a wire payload written on a session the peer has not answered yet —
     /// with the sender certificate, to `recipient_identity` (the X25519 key the session was opened
     /// to; it must derive to `contact_id`). Goes in `SealedInner.first_flight`. Null when the
@@ -2648,11 +2500,6 @@ interface OrchestratorCore {
     /// first flight that cannot be sealed: never send that one any other way.
     [Throws=CryptoError]
     bytes? seal_first_flight(string contact_id, bytes recipient_identity, bytes wire_payload, bytes certificate);
-
-    /// Open a `SealedInner.first_flight` sealed to this device. Throws when it does not open — a
-    /// Kyber prekey no longer held (`FIRST_FLIGHT_KEY_UNAVAILABLE`), or not ours.
-    [Throws=CryptoError]
-    FirstFlightOpened open_first_flight(bytes sealed);
 
     /// Open a sealed delivery (`SealedInner`) and return who wrote it and what it carries. The
     /// route is decided here, not by the platform. Changes nothing — the platform then opens the
@@ -2696,9 +2543,6 @@ interface OrchestratorCore {
     // the platform's cache of them. Each is kept only if a root this build pins signed it; returns
     // how many were. Like the keys above, handed over at every launch.
     u32 admit_server_delegations(sequence<bytes> delegations);
-
-    // The label for a sender certificate — signature, device and age, judged as an open would.
-    CertificateVerdict certificate_verdict(SenderCertificate certificate);
 
     // Judge a bundle's KT proofs. `hybrid_identity_key` and `hybrid_proof` go together.
     KtVerdicts verify_kt_proofs(string device_id, bytes identity_key, KtInclusionProof identity_proof, bytes? hybrid_identity_key, KtInclusionProof? hybrid_proof, KtSignedTreeHead? tree_head);
@@ -2752,8 +2596,6 @@ interface OrchestratorCore {
     [Throws=CryptoError]
     sequence<CfeAction> retire_session(string contact_id);
 
-    u32 prekeys_available_count();
-
     [Throws=CryptoError]
     sequence<OtpkPair> generate_one_time_prekeys(u32 count);
 
@@ -2793,11 +2635,6 @@ interface OrchestratorCore {
     /// The current Kyber SPK's upload record again, or null before the first commit.
     [Throws=CryptoError]
     KyberPrekeyUpload? current_kyber_spk_upload();
-
-    /// Decapsulate with our Kyber prekey `key_id` (0 = current SPK). For history transfer; the
-    /// handshake decapsulates inside the core.
-    [Throws=CryptoError]
-    bytes kyber_prekey_decapsulate(u32 key_id, bytes ciphertext);
 
     [Throws=CryptoError]
     bytes export_kyber_prekeys();
@@ -3075,46 +2912,6 @@ enum DeviceCertError {
 
 
 namespace construct_core {
-    /// Blind a 32-byte nonce for OPRF token issuance.
-    /// Returns packed 64 bytes: blinded_point[0..32] || blind_factor[32..64].
-    /// blinded_point is sent to server; blind_factor is kept secret until finalize().
-    [Throws=CryptoError]
-    bytes pp_blind_token(bytes nonce);
-
-    /// Finalize a blind token after server evaluation.
-    /// evaluated_bytes  — 32-byte Ristretto point returned by server (Z = k * blinded)
-    /// blind_factor     — the second 32 bytes from pp_blind_token output
-    /// nonce            — original 32-byte nonce passed to pp_blind_token
-    /// Returns 32-byte token to store in the wallet.
-    [Throws=CryptoError]
-    bytes pp_finalize_token(
-        bytes evaluated_bytes,
-        bytes blind_factor_bytes,
-        bytes nonce
-    );
-
-    /// Verify the evaluated point is a valid Ristretto255 curve point.
-    /// server_pubkey_bytes is reserved for future DLEQ batch proof verification.
-    /// Returns false if evaluated_bytes cannot be decompressed.
-    boolean pp_verify_client(
-        bytes evaluated_bytes,
-        bytes nonce,
-        bytes server_pubkey_bytes
-    );
-
-    /// Verify a batched DLEQ proof (IssueTokensResponse.dleq_proof) against the
-    /// client-pinned issuer public key K. Returns true iff the same k links
-    /// K = k*G and every evaluated[i] = k*blinded[i] — closes malicious-issuer
-    /// key-tagging (Phase C). blinded/evaluated are the batch of 32-byte points
-    /// (blinded as sent to IssueTokens, evaluated as returned); proof is 64 bytes;
-    /// issuer_public is the pinned 32-byte K. False on any malformed input.
-    boolean pp_verify_dleq(
-        sequence<bytes> blinded,
-        sequence<bytes> evaluated,
-        bytes proof,
-        bytes issuer_public
-    );
-
     /// Seal a finalized 32-byte token to the server's X25519 token-encryption
     /// key (token_encryption_key from /.well-known/construct-server) so relay
     /// operators cannot read spent tokens. Returns
@@ -3182,21 +2979,7 @@ namespace construct_core {
         bytes device_identity_public
     );
 
-    /// Verify the server Ed25519 signature over a SenderCertificate's fields
-    /// (variant-0 payload: user_id || domain || identity_key || device_id ||
-    /// BE64(issued_at) || BE64(expires_at) — no separators).
-    /// server_verifying_key is the 32-byte bundle verification key from
-    /// /.well-known/construct-server. Returns false on any malformed input.
-    boolean sealed_verify_sender_cert(
-        string user_id,
-        string domain,
-        bytes identity_key,
-        string device_id,
-        i64 issued_at,
-        i64 expires_at,
-        bytes signature,
-        bytes server_verifying_key
-    );
+
 
     // ── Per-device copy tag ───────────────────────────────────────────────────
     //

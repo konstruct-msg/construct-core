@@ -334,7 +334,7 @@ pub enum IncomingEvent {
         #[serde(default)]
         sender_certificate: Option<Box<crate::crypto::sealed_sender::SenderCertificate>>,
         /// The session envelope the message arrived in: the session its tag matched
-        /// (`OrchestratorCore::open_envelope`). Set instead of a certificate — the pair names the
+        /// (`OrchestratorCore::open_sealed`). Set instead of a certificate — the pair names the
         /// writer — and what a DECRYPTION_ERROR is sealed back along.
         #[serde(default)]
         envelope_session: Option<String>,
@@ -343,7 +343,7 @@ pub enum IncomingEvent {
     },
     /// Platform-side outgoing regular message.
     /// Rust orchestrator encrypts `plaintext` bytes with the Double Ratchet session,
-    /// packs a WirePayload (including PQXDH KEM ciphertext for msgNum=0, sourced
+    /// packs a wire payload (including PQXDH KEM ciphertext for msgNum=0, sourced
     /// internally from `pq_manager`), and returns `Action::SendEncryptedMessage`.
     OutgoingMessage {
         /// Contact (peer) user ID.
@@ -358,7 +358,7 @@ pub enum IncomingEvent {
     },
     /// Platform-side outgoing call signal.
     /// Rust orchestrator encrypts `proto_bytes` with the Double Ratchet session,
-    /// packs a WirePayload, and returns `Action::SendEncryptedMessage`.
+    /// packs a wire payload, and returns `Action::SendEncryptedMessage`.
     OutgoingCallSignal {
         /// Contact (peer) user ID.
         contact_id: String,
@@ -421,16 +421,6 @@ pub enum IncomingEvent {
         /// `payload` came out of a session envelope and is the error itself, not a box to open.
         #[serde(default)]
         opened: bool,
-    },
-    /// The platform received a heartbeat message from `contact_id`.
-    /// The orchestrator should attempt to decrypt it — if nothing held decrypts it,
-    /// the answer is the one any message gets (a receiving open or a decryption error).
-    HeartbeatReceived {
-        contact_id: String,
-        message_id: String,
-        /// Encrypted heartbeat payload (wire format, same as regular DR message). The message
-        /// number is read from it, as for `MessageReceived`.
-        data: Vec<u8>,
     },
 }
 
