@@ -131,8 +131,9 @@ namespace construct_core {
     /// asked about for this recipient. The set is the address, not a timer.
     boolean device_set_should_ask(sequence<string> named, sequence<string>? already_asked);
 
-    /// What an outgoing message is after its send failed: queued when no answer came or the
-    /// status says the path failed (CANCELLED, DEADLINE_EXCEEDED, UNAVAILABLE), failed otherwise.
+    /// What an outgoing message is after its send failed: queued when no answer came, the status
+    /// says the path failed (CANCELLED, DEADLINE_EXCEEDED, UNAVAILABLE) or the address is over its
+    /// limit (RESOURCE_EXHAUSTED), failed otherwise.
     MessageAfterSendFailure after_send_failure(SendFailureKind failure);
 
     /// Block sync (construct-rules `block_sync`): a wish whose send failed is kept when no answer
@@ -1296,7 +1297,7 @@ enum StreamOpenEvent {
 
 /// What an outgoing message is after its send failed.
 enum MessageAfterSendFailure {
-    /// Waits for a path; the same ciphertext is sent again.
+    /// Waits for a path, or for the limit to pass; the same ciphertext is sent again.
     "Queued",
     /// Refused; the person sees it did not go.
     "Failed",
