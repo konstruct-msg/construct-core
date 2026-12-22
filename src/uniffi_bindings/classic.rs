@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 
 use crate::crypto::client_api::ClassicClient;
-use crate::crypto::provider::CryptoProvider;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 
 use super::error::{CryptoError, serialization_failed};
@@ -12,7 +11,7 @@ use super::protocol::{BinaryKeyBundle, SessionHealthReport, binary_bundle_to_x3d
 // Note: We use UDL definition, not derive macro
 // UniFFI wraps this in Arc automatically, so we only need Mutex here
 pub struct ClassicCryptoCore {
-    inner: Mutex<ClassicClient<ClassicSuiteProvider>>,
+    inner: Mutex<ClassicClient>,
 }
 
 // UniFFI interface implementation (exported via UDL, not proc-macros)
@@ -84,7 +83,6 @@ impl ClassicCryptoCore {
             .get_session(&contact_id)
             .ok_or(CryptoError::SessionNotFound)?;
         let record = session
-            .messaging_session()
             .to_record()
             .map_err(|e| serialization_failed("classic export_session/to_record", e))?;
 
@@ -160,9 +158,6 @@ impl ClassicCryptoCore {
         recipient_bundle: BinaryKeyBundle,
     ) -> Result<String, CryptoError> {
         let public_bundle = binary_bundle_to_x3dh(&recipient_bundle)?;
-        let remote_identity = ClassicSuiteProvider::kem_public_key_from_bytes(
-            recipient_bundle.identity_public.clone(),
-        );
         let one_time_prekey_id = recipient_bundle.one_time_prekey_id.unwrap_or(0);
 
         tracing::debug!(
@@ -194,12 +189,7 @@ impl ClassicCryptoCore {
         );
 
         client
-            .init_session(
-                &contact_id,
-                &public_bundle,
-                &remote_identity,
-                one_time_prekey_id,
-            )
+            .init_session(&contact_id, &public_bundle, one_time_prekey_id)
             .map_err(|e| {
                 tracing::error!(
                     target: "crypto::uniffi",
@@ -335,8 +325,7 @@ impl ClassicCryptoCore {
 /// Create a new CryptoCore instance (exported via UDL)
 /// UniFFI uses a shared `Arc<ClassicCryptoCore>` handle.
 pub fn create_crypto_core() -> Result<Arc<ClassicCryptoCore>, CryptoError> {
-    let client = ClassicClient::<ClassicSuiteProvider>::new()
-        .map_err(|_| CryptoError::InitializationFailed)?;
+    let client = ClassicClient::new().map_err(|_| CryptoError::InitializationFailed)?;
 
     Ok(Arc::new(ClassicCryptoCore {
         inner: Mutex::new(client),

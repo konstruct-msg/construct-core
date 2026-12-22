@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::client_api::ClassicClient;
-use crate::crypto::suites::classic::ClassicSuiteProvider;
 
 use super::error::{CryptoError, serialization_failed};
 
@@ -79,21 +78,19 @@ impl From<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle> for RegistrationB
 pub(super) fn client_from_key_record(
     keys: &[u8],
     context: &str,
-) -> Result<ClassicClient<ClassicSuiteProvider>, CryptoError> {
+) -> Result<ClassicClient, CryptoError> {
     let decoded = crate::cfe::decode_as::<crate::cfe::CfePrivateKeysV1>(
         keys,
         crate::cfe::CfeMessageType::PrivateKeys,
     )
     .map_err(|e| serialization_failed(context, e))?;
-    ClassicClient::<ClassicSuiteProvider>::from_private_keys_cfe(decoded)
-        .map_err(|_| CryptoError::InitializationFailed)
+    ClassicClient::from_private_keys_cfe(decoded).map_err(|_| CryptoError::InitializationFailed)
 }
 
 /// Fresh device keys — identity, signing, a signed prekey — as a key record.
 /// Equivalent to `create_crypto_core()` followed by `export_private_keys()`.
 pub fn generate_private_keys() -> Result<Vec<u8>, CryptoError> {
-    let client = ClassicClient::<ClassicSuiteProvider>::new()
-        .map_err(|_| CryptoError::InitializationFailed)?;
+    let client = ClassicClient::new().map_err(|_| CryptoError::InitializationFailed)?;
     let record = client
         .to_private_keys_cfe()
         .map_err(|_| CryptoError::InvalidKeyData)?;

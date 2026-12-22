@@ -15,7 +15,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::crypto::client_api::ClassicClient;
-use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::orchestration::actions::{Action, SecureStoreSlot};
 #[cfg(test)]
 use crate::orchestration::actions::{IncomingEvent, MessagePart};
@@ -209,12 +208,12 @@ impl Orchestrator {
     /// Create a new orchestrator for the given local user.
     ///
     /// `client` is a freshly constructed (or key-restored) `ClassicClient`.
-    pub fn new(client: ClassicClient<ClassicSuiteProvider>, my_user_id: String) -> Self {
+    pub fn new(client: ClassicClient, my_user_id: String) -> Self {
         Self::new_with_clock(client, my_user_id, system_clock())
     }
 
     pub fn new_with_clock(
-        client: ClassicClient<ClassicSuiteProvider>,
+        client: ClassicClient,
         my_user_id: String,
         clock: Arc<dyn Clock>,
     ) -> Self {
@@ -725,8 +724,7 @@ impl Orchestrator {
             crate::cfe::CfeMessageType::PrivateKeys,
         )
         .map_err(|e| e.to_string())?;
-        let client = ClassicClient::<ClassicSuiteProvider>::from_private_keys_cfe(keys)
-            .map_err(|e| e.to_string())?;
+        let client = ClassicClient::from_private_keys_cfe(keys).map_err(|e| e.to_string())?;
         let mut peek = Self::new(client, my_user_id);
         if let Some(state) = orchestrator_state {
             peek.import_orchestrator_state_cfe(state)?;

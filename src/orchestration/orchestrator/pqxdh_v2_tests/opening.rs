@@ -230,10 +230,8 @@ fn the_kem_identity_pin_survives_a_restart() {
 fn the_kem_identity_key_is_restored_with_the_private_keys() {
     let alice = device("alice");
     let client = &alice.lifecycle.client;
-    let restored = ClassicClient::<ClassicSuiteProvider>::from_private_keys_cfe(
-        client.to_private_keys_cfe().unwrap(),
-    )
-    .unwrap();
+    let restored =
+        ClassicClient::from_private_keys_cfe(client.to_private_keys_cfe().unwrap()).unwrap();
     assert_eq!(
         restored.key_manager().kem_identity_public().unwrap(),
         client.key_manager().kem_identity_public().unwrap()
@@ -504,12 +502,7 @@ fn a_session_in_its_first_flights_without_their_key_is_refused() {
     respond(&mut bob, &alice, "alice", &msg0).unwrap();
 
     for (o, peer, initiator) in [(&mut alice, "bob", true), (&mut bob, "alice", false)] {
-        let ratchet = o
-            .lifecycle
-            .client
-            .get_session(peer)
-            .unwrap()
-            .messaging_session();
+        let ratchet = o.lifecycle.client.get_session(peer).unwrap();
         assert_eq!(ratchet.prekey_header().is_some(), initiator);
         assert_eq!(
             ratchet.pq_authentication() == PqAuthentication::Received,
@@ -561,10 +554,9 @@ fn the_header_survives_a_session_restore() {
 /// A session as a pre-cutover build left it: classical X3DH, no ML-KEM ever applied.
 fn classical(me: &mut Orchestrator, peer: &mut Orchestrator, contact_id: &str) {
     let (x3dh, _) = bundle_of(peer, false);
-    let identity = ClassicSuiteProvider::kem_public_key_from_bytes(x3dh.identity_public.clone());
     me.lifecycle
         .client
-        .init_session_with_pq(contact_id, &x3dh, &identity, 0, false, None)
+        .init_session_with_pq(contact_id, &x3dh, 0, false, None)
         .unwrap();
     assert_eq!(
         me.get_session_health(contact_id).unwrap().pq_handshake,
@@ -589,7 +581,6 @@ fn diagnostics_report_only_the_active_session() {
         .client
         .get_session("carol")
         .unwrap()
-        .messaging_session()
         .to_record()
         .unwrap();
     legacy.suite_id = SuiteID::CLASSIC.as_u16() as u8;
@@ -634,7 +625,6 @@ fn deferred_v1(me: &mut Orchestrator, peer: &mut Orchestrator, contact_id: &str)
         .client
         .get_session(contact_id)
         .unwrap()
-        .messaging_session()
         .to_record()
         .unwrap();
     record.pq_handshake = Some(PqHandshake::DeferredV1.as_u8());

@@ -66,17 +66,9 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         }
     }
 
-    /// Cleanup старых skipped message keys с дефолтным периодом (7 дней)
-    pub fn cleanup_old_skipped_keys_default(&mut self) {
-        self.evict_skipped_keys_older_than(limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS);
-    }
-
     /// Drop the skipped message keys older than `max_age_seconds`. The classical and PQ halves age
     /// out on the same clock: a message too old for its classical key cannot be read with its PQ
     /// key alone.
-    ///
-    /// The keys are this state's own, so the eviction lives here; `SecureMessaging`'s
-    /// `cleanup_old_skipped_keys` — the name the session is driven by — only delegates.
     pub(super) fn evict_skipped_keys_older_than(&mut self, max_age_seconds: i64) {
         use tracing::debug;
 

@@ -7,13 +7,11 @@ use crate::crypto::kyber_prekey_auth::{PqAuthentication, PqHandshake};
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::sealed_sender::SenderCertificate;
 use crate::crypto::sealed_sender::test_support::TestServer;
+use crate::crypto::suites::classic::ClassicSuiteProvider;
 
 /// A device with core-owned Kyber keys: hybrid identity, a committed SPK, one-time keys.
 fn device(name: &str) -> Orchestrator {
-    let mut o = Orchestrator::new(
-        ClassicClient::<ClassicSuiteProvider>::new().unwrap(),
-        name.to_string(),
-    );
+    let mut o = Orchestrator::new(ClassicClient::new().unwrap(), name.to_string());
     o.lifecycle
         .client
         .key_manager_mut()

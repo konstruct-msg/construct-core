@@ -247,7 +247,6 @@ fn sending_key(o: &Orchestrator, peer: &str) -> Vec<u8> {
         .client
         .get_session(peer)
         .expect("a current state")
-        .messaging_session()
         .sending_ratchet_key()
         .to_vec()
 }
@@ -911,7 +910,7 @@ fn a_queued_handshake_is_in_flight_only_while_fresh() {
     let clock = Arc::new(crate::orchestration::clock::MockClock::new(1_000));
     let (mut alice, alice_id) = named_device();
     let mut bob = Orchestrator::new_with_clock(
-        ClassicClient::<ClassicSuiteProvider>::new().unwrap(),
+        ClassicClient::new().unwrap(),
         "pending".to_string(),
         clock.clone(),
     );

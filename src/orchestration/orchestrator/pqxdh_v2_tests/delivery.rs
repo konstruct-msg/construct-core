@@ -496,11 +496,8 @@ fn sealing_a_first_flight_requires_the_current_handshake() {
 
 /// A device on a clock the test moves, named by its key.
 fn clocked_device(clock: Arc<crate::orchestration::clock::MockClock>) -> (Orchestrator, String) {
-    let mut o = Orchestrator::new_with_clock(
-        ClassicClient::<ClassicSuiteProvider>::new().unwrap(),
-        "pending".to_string(),
-        clock,
-    );
+    let mut o =
+        Orchestrator::new_with_clock(ClassicClient::new().unwrap(), "pending".to_string(), clock);
     o.lifecycle
         .client
         .key_manager_mut()

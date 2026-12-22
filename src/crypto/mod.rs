@@ -1,65 +1,11 @@
-//! Криптографический модуль
+//! Cryptography, from the bottom up:
 //!
-//! # Архитектура
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────┐
-//! │                        Application                          │
-//! └─────────────────────────────────────────────────────────────┘
-//!                              │
-//!                              ▼
-//! ┌─────────────────────────────────────────────────────────────┐
-//! │                    Client (High-Level API)                  │
-//! │  - Управляет множественными сессиями                        │
-//! │  - Хранит долгосрочные ключи пользователя                   │
-//! │  - Предоставляет удобный API для приложения                 │
-//! └─────────────────────────────────────────────────────────────┘
-//!                              │
-//!                              ▼
-//! ┌─────────────────────────────────────────────────────────────┐
-//! │                    Session (Mid-Level)                      │
-//! │  - Объединяет Handshake + Messaging                         │
-//! │  - Одна сессия = один контакт                               │
-//! └─────────────────────────────────────────────────────────────┘
-//!                              │
-//!                ┌─────────────┴─────────────┐
-//!                ▼                           ▼
-//! ┌───────────────────────────┐  ┌──────────────────────────┐
-//! │   KeyAgreement (X3DH)     │  │  SecureMessaging (DR)    │
-//! │  - X3DH handshake         │  │  - Double Ratchet        │
-//! │  - Ephemeral keys         │  │  - Forward secrecy       │
-//! │  - Root key derivation    │  │  - Break-in recovery     │
-//! └───────────────────────────┘  └──────────────────────────┘
-//!                │                           │
-//!                └─────────────┬─────────────┘
-//!                              ▼
-//! ┌─────────────────────────────────────────────────────────────┐
-//! │              CryptoProvider (Crypto-Agility)                │
-//! │  - KEM (X25519, ML-KEM)                                     │
-//! │  - Signatures (Ed25519, ML-DSA)                             │
-//! │  - AEAD (ChaCha20-Poly1305)                                 │
-//! │  - KDF (HKDF-SHA256)                                        │
-//! └─────────────────────────────────────────────────────────────┘
-//! ```
-//!
-//! ## Модули
-//!
-//! ### Core Traits
-//! - [`provider`]: CryptoProvider trait для crypto-agility
-//! - [`handshake`]: KeyAgreement trait для протоколов установки ключей
-//! - [`messaging`]: SecureMessaging trait для протоколов обмена сообщениями
-//!
-//! ### Implementations
-//! - [`suites`]: Реализации CryptoProvider (Classic, Hybrid)
-//! - [`handshake::x3dh`]: X3DH протокол
-//! - [`messaging::double_ratchet`]: Double Ratchet протокол
-//!
-//! ### High-Level APIs
-//! - [`session_api`]: Session API (объединяет handshake + messaging)
-//! - [`client_api`]: Client API (управляет ключами + множественными сессиями)
-//!
-//! ### Utilities
-//! - [`keys`]: KeyManager для управления долгосрочными ключами
+//! - [`provider`], [`suites`]: the primitives behind `CryptoProvider`;
+//! - [`handshake`]: X3DH and PQXDH v2, the root key;
+//! - [`messaging`]: the Double Ratchet and the sparse ML-KEM ratchet beside it;
+//! - `session_api`: a handshake and the ratchet's first step as one operation;
+//! - [`keys`]: this device's long-term keys;
+//! - [`client_api`]: those keys and one current session per peer device.
 
 // ============================================================================
 // Core Traits
@@ -85,8 +31,8 @@ pub mod suites;
 // High-Level APIs
 // ============================================================================
 
-/// Session API - объединяет handshake + messaging
-pub mod session_api;
+/// Opening a session: the handshake and the ratchet together
+pub(crate) mod session_api;
 
 /// Client API - управляет ключами + множественными сессиями
 pub mod client_api;
