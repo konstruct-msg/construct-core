@@ -19,6 +19,7 @@ impl OrchestratorCore {
 
     fn mls_signer(&self) -> Result<(Vec<u8>, Vec<u8>), MlsError> {
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        orch.mls_signer().map_err(MlsError::CryptoError)
+        orch.mls_signer()
+            .map_err(|e| MlsError::CryptoError(e.to_string()))
     }
 }
