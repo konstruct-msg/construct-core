@@ -83,11 +83,6 @@ impl Orchestrator {
             IncomingEvent::NetworkReconnected => self.handle_network_reconnected(),
             IncomingEvent::AppLaunched => self.handle_app_launched(),
             IncomingEvent::TimerFired { timer_id } => self.handle_timer_fired(timer_id),
-            IncomingEvent::HeartbeatReceived {
-                contact_id,
-                message_id,
-                data,
-            } => self.handle_heartbeat_received(contact_id, message_id, data),
             IncomingEvent::DecryptionErrorReceived {
                 contact_id,
                 payload,
@@ -337,7 +332,7 @@ impl Orchestrator {
         actions
     }
 
-    /// Encrypt a regular outgoing message and pack it into a WirePayload ready to send.
+    /// Encrypt a regular outgoing message and pack it into a wire payload ready to send.
     ///
     /// Called when Swift feeds `OutgoingMessage` — single source of truth for all outgoing
     /// E2EE text encryption. Emits `SaveToSecureStore` to persist updated DR state.
@@ -398,7 +393,7 @@ impl Orchestrator {
         actions
     }
 
-    /// Encrypt a call signal proto blob and pack it into a WirePayload ready to send.
+    /// Encrypt a call signal proto blob and pack it into a wire payload ready to send.
     ///
     /// Called when Swift feeds `OutgoingCallSignal` — no base64, no JSON, no Strings.
     /// Also emits `SaveToSecureStore` to persist the updated DR state.
@@ -686,43 +681,6 @@ impl Orchestrator {
             }
             "pq_upgrade_sweep" => self.pq_upgrade_sweep(),
             _ => vec![],
-        }
-    }
-
-    fn handle_heartbeat_received(
-        &mut self,
-        contact_id: String,
-        message_id: String,
-        data: Vec<u8>,
-    ) -> Vec<Action> {
-        let wire = match crate::wire_payload::unpack(&data) {
-            Ok(wire) => wire,
-            Err(e) => return malformed(&message_id, &contact_id, e.to_string()),
-        };
-        // Route the heartbeat through the normal decrypt path.
-        let msg = crate::orchestration::message_router::IncomingMessage {
-            sender_certificate: None,
-            // A heartbeat's envelope is not carried here: an unreadable one is not answered.
-            envelope_session: None,
-            envelope: EnvelopeFacts::default(),
-            message_id,
-            contact_id: contact_id.clone(),
-            wire,
-        };
-        let decision = self.router.route_message(&mut self.lifecycle, &msg);
-        match decision {
-            RoutingDecision::Decrypted { actions, .. } => {
-                // Read: the session is healthy and nothing is shown. The ratchet moved, though,
-                // and the id is recorded: the save and the record are the same as for
-                // any message. Until 2026-10-20 both were dropped here, so a heartbeat advanced
-                // the chain in memory only (TODO 195).
-                let mut all = actions;
-                if let Some(save) = self.orchestrator_state_action() {
-                    all.push(save);
-                }
-                all
-            }
-            other => self.decision_to_actions(other, &contact_id),
         }
     }
 

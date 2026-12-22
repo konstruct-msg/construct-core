@@ -401,9 +401,19 @@ fn the_prekey_counts_follow_the_keys() {
     );
     assert_eq!(o.generate_otpks(1).unwrap()[0].0, before.next_id);
 
-    assert_eq!(o.prekeys_available(), 1, "the current SPK alone");
-    o.rotate_spk().unwrap();
-    assert_eq!(o.prekeys_available(), 2, "the old SPK is kept");
+    assert_eq!(
+        o.lifecycle.signed_prekey_count(),
+        1,
+        "the current SPK alone"
+    );
+    for kept in 2..=3 {
+        o.rotate_spk().unwrap();
+        assert_eq!(
+            o.lifecycle.signed_prekey_count(),
+            kept,
+            "every old SPK is kept"
+        );
+    }
 }
 
 /// A rotation that did not upload is rolled back: the SPK served stays the old one and there

@@ -58,11 +58,6 @@ pub enum CfeIncomingEvent {
     TimerFired {
         timer_id: String,
     },
-    HeartbeatReceived {
-        contact_id: String,
-        message_id: String,
-        data: Vec<u8>,
-    },
     /// A DECRYPTION_ERROR (content type 28) arrived from `contact_id`; `payload` is its sealed box.
     DecryptionErrorReceived {
         contact_id: String,
@@ -131,15 +126,6 @@ impl CfeIncomingEvent {
             Self::NetworkReconnected => NetworkReconnected,
             Self::AppLaunched => AppLaunched,
             Self::TimerFired { timer_id } => TimerFired { timer_id },
-            Self::HeartbeatReceived {
-                contact_id,
-                message_id,
-                data,
-            } => HeartbeatReceived {
-                contact_id,
-                message_id,
-                data,
-            },
             Self::DecryptionErrorReceived {
                 contact_id,
                 payload,

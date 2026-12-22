@@ -300,36 +300,27 @@ fn test_message_received_no_session_fetches_bundle() {
 /// would start a receiving open or answer with a DECRYPTION_ERROR. Until 2026-09-29 the event
 /// also carried the platform's parse, and a non-zero `msg_num` there routed such a payload.
 ///
-/// Mutation: route on a default message number when the parse fails — both events here
-/// produce routing actions and this reddens.
+/// Mutation: route on a default message number when the parse fails — the event
+/// produces routing actions and this reddens.
 #[test]
 fn an_unparseable_payload_is_refused_not_routed() {
     let mut o = make_orchestrator("alice");
-    let garbage = vec![0xFFu8; 7];
-    for actions in [
-        o.handle_event(IncomingEvent::MessageReceived {
-            sender_certificate: None,
-            message_id: "m-garbage".to_string(),
-            from: "bob".to_string(),
-            data: garbage.clone(),
-            envelope_session: None,
-            envelope: Default::default(),
-        }),
-        o.handle_event(IncomingEvent::HeartbeatReceived {
-            contact_id: "bob".to_string(),
-            message_id: "hb-garbage".to_string(),
-            data: garbage.clone(),
-        }),
-    ] {
-        assert!(
-            matches!(
-                actions.as_slice(),
-                [Action::MalformedDropped { .. }, Action::NotifyError { code, .. }]
-                    if code == "MALFORMED_WIRE_PAYLOAD"
-            ),
-            "the drop verdict and its reason, nothing routed: {actions:?}"
-        );
-    }
+    let actions = o.handle_event(IncomingEvent::MessageReceived {
+        sender_certificate: None,
+        message_id: "m-garbage".to_string(),
+        from: "bob".to_string(),
+        data: vec![0xFFu8; 7],
+        envelope_session: None,
+        envelope: Default::default(),
+    });
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [Action::MalformedDropped { .. }, Action::NotifyError { code, .. }]
+                if code == "MALFORMED_WIRE_PAYLOAD"
+        ),
+        "the drop verdict and its reason, nothing routed: {actions:?}"
+    );
 }
 
 /// A message in a suite this build no longer reads can never open either. The verdict drops

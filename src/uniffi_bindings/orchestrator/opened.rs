@@ -125,9 +125,7 @@ impl Opened {
     /// Whether `event` brings a message processed before. A store that cannot say leaves the
     /// message unopened: a "no" would open it, a "yes" would drop it.
     fn processed_before(&self, event: &IncomingEvent) -> Result<Option<String>, CryptoError> {
-        let (IncomingEvent::MessageReceived { message_id, .. }
-        | IncomingEvent::HeartbeatReceived { message_id, .. }) = event
-        else {
+        let IncomingEvent::MessageReceived { message_id, .. } = event else {
             return Ok(None);
         };
         let processed = self.store()?.with(|s| s.is_processed(message_id))?;

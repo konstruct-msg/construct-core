@@ -1,26 +1,5 @@
 use super::error::CryptoError;
 
-/// A first flight opened by `OrchestratorCore::open_first_flight`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FirstFlightOpened {
-    pub certificate: Vec<u8>,
-    pub wire_payload: Vec<u8>,
-}
-
-/// A session envelope opened by `OrchestratorCore::open_envelope`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EnvelopeOpened {
-    /// The device whose pair matched — who wrote it.
-    pub contact_id: String,
-    /// The session of that pair; pass it on as `MessageReceived::envelope_session`.
-    pub session_id: String,
-    pub kind: EnvelopeKind,
-    pub body: Vec<u8>,
-    /// The pair's ratchet state is gone here: a ratchet body will not decrypt, and is answered
-    /// with a DECRYPTION_ERROR along the same pair.
-    pub retired: bool,
-}
-
 /// A sealed delivery opened by `OrchestratorCore::open_sealed` — UDL `[Enum] interface OpenedSealed`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenedSealed {
@@ -147,27 +126,4 @@ pub fn seal_to_device_key(
         .map_err(|e| CryptoError::EncryptionFailed {
             detail: e.to_string(),
         })
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn sealed_verify_sender_cert(
-    user_id: String,
-    domain: String,
-    identity_key: Vec<u8>,
-    device_id: String,
-    issued_at: i64,
-    expires_at: i64,
-    signature: Vec<u8>,
-    server_verifying_key: Vec<u8>,
-) -> bool {
-    crate::crypto::sealed_sender::verify_sender_cert(
-        &user_id,
-        &domain,
-        &identity_key,
-        &device_id,
-        issued_at,
-        expires_at,
-        &signature,
-        &server_verifying_key,
-    )
 }

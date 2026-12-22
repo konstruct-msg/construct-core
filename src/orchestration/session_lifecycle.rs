@@ -382,6 +382,7 @@ impl SessionLifecycleManager {
             .device_copy_tag_matches(tag, base_message_id, peer_identity_public)
     }
 
+    #[cfg(test)]
     pub(super) fn signed_prekey_count(&self) -> usize {
         self.client.signed_prekey_count()
     }

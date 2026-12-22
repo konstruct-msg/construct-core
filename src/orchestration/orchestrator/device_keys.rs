@@ -206,10 +206,6 @@ impl Orchestrator {
             .import_hybrid_signature_private_key(priv_bytes)
     }
 
-    pub fn prekeys_available(&self) -> u32 {
-        self.lifecycle.signed_prekey_count() as u32
-    }
-
     /// Returns `(key_id, public_key_bytes)` pairs for the new OTPKs.
     pub fn generate_otpks(&mut self, count: u32) -> Result<Vec<(u32, Vec<u8>)>, String> {
         self.lifecycle.generate_one_time_prekeys(count)
@@ -265,7 +261,7 @@ impl Orchestrator {
         self.lifecycle.current_kyber_spk_upload()
     }
 
-    pub fn kyber_prekey_decapsulate(
+    pub(crate) fn kyber_prekey_decapsulate(
         &self,
         key_id: u32,
         ciphertext: &[u8],

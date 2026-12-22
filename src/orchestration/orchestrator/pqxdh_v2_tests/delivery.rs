@@ -90,6 +90,52 @@ fn a_message_without_a_certificate_does_not_open() {
     assert!(bob.router.pending_messages(&alice_id).is_empty());
 }
 
+/// A failed open gives up the whole queue, and names every message in it: what the platform is not
+/// told of, it keeps waiting for. One message for each way a handshake can fail.
+///
+/// Mutations: drop the `tried.push` of any one way — this reddens.
+#[test]
+fn a_failed_open_names_every_message_it_gives_up() {
+    let (mut alice, alice_id) = named_device();
+    let (carol, _) = named_device();
+    let (mut bob, bob_id) = named_device();
+    let server = trusting_server(&mut bob);
+    let (x3dh, kyber) = bundle_of(&mut bob, false);
+    alice
+        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .unwrap();
+    let mut flight = || alice.encrypt_text_for(&bob_id, b"hi").unwrap();
+    let (no_certificate, forged, misfiled, mut damaged) = (flight(), flight(), flight(), flight());
+    *damaged.last_mut().unwrap() ^= 1;
+
+    deliver(&mut bob, &alice_id, "no-certificate", no_certificate);
+    for (id, cert, wire) in [
+        ("forged", certificate(&TestServer::new(), &alice), forged),
+        ("misfiled", certificate(&server, &carol), misfiled),
+        ("damaged", certificate(&server, &alice), damaged),
+    ] {
+        deliver_sealed(&mut bob, &alice_id, cert, id, wire);
+    }
+    let ids = ["no-certificate", "forged", "misfiled", "damaged"];
+    assert_eq!(bob.router.pending_messages(&alice_id).len(), ids.len());
+
+    let opened = bob.open_receiving(&alice_id);
+
+    assert!(opened.opened_device.is_none());
+    assert_eq!(opened.tried_message_ids, ids);
+    assert!(bob.router.pending_messages(&alice_id).is_empty());
+    for id in ids {
+        assert!(
+            opened
+                .actions
+                .iter()
+                .any(|a| matches!(a, Action::MarkProcessed { message_id } if message_id == id)),
+            "{id} is not recorded as processed: {:?}",
+            opened.actions
+        );
+    }
+}
+
 /// Anyone who knows Bob's public identity key can seal an envelope to him. A certificate the
 /// server did not sign would let them open a session as any account; it opens nothing.
 ///
@@ -181,7 +227,7 @@ fn a_certificate_waits_for_the_server_key() {
 
     let early = bob.open_receiving(&alice_id);
     assert!(early.awaiting_server_key);
-    assert!(early.tried_message_ids.is_empty() && early.dropped_message_ids.is_empty());
+    assert!(early.tried_message_ids.is_empty());
     assert_eq!(bob.router.pending_messages(&alice_id).len(), 1);
 
     bob.set_trusted_server_keys(vec![server.verifying_key()]);

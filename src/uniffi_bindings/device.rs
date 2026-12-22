@@ -4,7 +4,7 @@ use super::error::CryptoError;
 
 // Re-export PoW types from pow module (for UniFFI UDL)
 // Note: We use UDL definition, not derive macro
-pub use crate::pow::{PowChallenge, PowProgressCallback, PowSolution};
+pub use crate::pow::{PowProgressCallback, PowSolution};
 
 /// UDL `KtInclusionProof`, `KtSignedTreeHead`, `KtVerdict`.
 pub use crate::crypto::key_transparency::{KtInclusionProof, KtSignedTreeHead, KtVerdict};

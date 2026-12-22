@@ -121,10 +121,8 @@ pub struct ReceivingOpen {
     /// The opener's own answer, the save, the drain, the notice; on failure, a decryption error
     /// for each message given up.
     pub actions: Vec<Action>,
-    /// On failure: every carrier attempted or refused — each proven unable to open.
+    /// On failure: every message given up — each attempted or refused, and proven unable to open.
     pub tried_message_ids: Vec<String>,
-    /// On failure: the rest of the queue, dropped with it.
-    pub dropped_message_ids: Vec<String>,
     /// On failure: the last attempt's refusal, for the platform's key-repair and 3-DH hint.
     pub last_error: Option<String>,
     /// A certificate could not be checked for want of a server key: nothing was dropped, and the
@@ -361,14 +359,6 @@ impl Orchestrator {
         admitted
     }
 
-    /// What may be said about `certificate`: the checks a session opens on, as a label.
-    pub fn certificate_verdict(
-        &self,
-        certificate: &crate::crypto::sealed_sender::SenderCertificate,
-    ) -> crate::crypto::sealed_sender::CertificateVerdict {
-        certificate.verdict(&self.server_trust, self.clock.now_secs() as i64)
-    }
-
     /// Judge a bundle's KT proofs: the X25519 identity key's, the hybrid key's when the device has
     /// one, against the head they share. `crypto::key_transparency::verify_proof`.
     pub fn verify_kt_proofs(
@@ -487,7 +477,6 @@ impl Orchestrator {
                 opener_message_id: None,
                 actions: Vec::new(),
                 tried_message_ids: Vec::new(),
-                dropped_message_ids: Vec::new(),
                 last_error,
                 awaiting_server_key: true,
             };
@@ -518,17 +507,11 @@ impl Orchestrator {
             // Given up is answered: a redelivery is a duplicate, not a second open or error.
             actions.push(mark_processed(&message.message_id));
         }
-        let dropped = given_up
-            .into_iter()
-            .map(|m| m.message_id)
-            .filter(|id| !tried.contains(id))
-            .collect();
         ReceivingOpen {
             opened_device: None,
             opener_message_id: None,
             actions,
             tried_message_ids: tried,
-            dropped_message_ids: dropped,
             last_error,
             awaiting_server_key: false,
         }
@@ -566,7 +549,6 @@ impl Orchestrator {
             opener_message_id: Some(opener.message_id),
             actions,
             tried_message_ids: Vec::new(),
-            dropped_message_ids: Vec::new(),
             last_error: None,
             awaiting_server_key: false,
         }
@@ -648,7 +630,7 @@ impl Orchestrator {
     /// flight, or a sender certificate sealed to this device. Changes nothing — the platform then
     /// opens the session (`open_receiving` / `MessageReceived`) or hands the body over as before.
     ///
-    /// A certificate's `trust` is the same check a session opens on (`certificate_verdict`); a
+    /// A certificate's `trust` is the same check a session opens on (`SenderCertificate::verdict`); a
     /// platform that keeps a KT-verified key per contact composes its own label on top of it.
     pub fn open_sealed(&self, sealed_inner: &[u8]) -> Result<SealedOpen, String> {
         use crate::crypto::sealed_sender::decode_sender_certificate;
@@ -861,7 +843,7 @@ impl Orchestrator {
         crate::wire_payload::pack(&message).map_err(|e| e.to_string())
     }
 
-    /// Decrypt a WirePayload blob and return the raw plaintext bytes.
+    /// Decrypt a wire payload and return the raw plaintext bytes.
     ///
     /// Used for binary content types (e.g. CALL_SIGNAL = 12).
     pub fn decrypt_bytes_for(

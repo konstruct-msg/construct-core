@@ -1,5 +1,5 @@
 use super::super::error::CryptoError;
-use super::super::sealed::{EnvelopeOpened, FirstFlightOpened, OpenedSealed};
+use super::super::sealed::OpenedSealed;
 
 use super::OrchestratorCore;
 
@@ -54,18 +54,6 @@ impl OrchestratorCore {
         orch.seal_envelope(&contact_id, &wire_payload)
     }
 
-    /// See `Orchestrator::open_envelope`.
-    pub fn open_envelope(&self, envelope: Vec<u8>) -> Option<EnvelopeOpened> {
-        let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        orch.open_envelope(&envelope).map(|o| EnvelopeOpened {
-            contact_id: o.device,
-            session_id: o.session_id,
-            kind: o.kind,
-            body: o.body,
-            retired: o.retired,
-        })
-    }
-
     /// See `Orchestrator::seal_first_flight`.
     pub fn seal_first_flight(
         &self,
@@ -82,17 +70,6 @@ impl OrchestratorCore {
             &certificate,
         )
         .map_err(|message| CryptoError::EncryptionFailed { detail: message })
-    }
-
-    /// See `Orchestrator::open_first_flight`.
-    pub fn open_first_flight(&self, sealed: Vec<u8>) -> Result<FirstFlightOpened, CryptoError> {
-        let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        orch.open_first_flight(&sealed)
-            .map(|o| FirstFlightOpened {
-                certificate: o.certificate,
-                wire_payload: o.wire_payload,
-            })
-            .map_err(|message| CryptoError::DecryptionFailed { detail: message })
     }
 
     /// See `Orchestrator::open_sealed`.

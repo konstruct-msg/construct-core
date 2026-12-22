@@ -896,6 +896,7 @@ impl<P: CryptoProvider> Client<P> {
         id
     }
 
+    #[cfg(test)]
     pub(crate) fn signed_prekey_count(&self) -> usize {
         self.key_manager.signed_prekey_count()
     }
