@@ -171,6 +171,11 @@ impl KyberPrekeyStore {
         true
     }
 
+    /// The id of the key a rotation has offered the server and not heard back about.
+    pub(crate) fn pending_spk_id(&self) -> Option<u32> {
+        self.pending_spk.as_ref().map(|k| k.key_id)
+    }
+
     /// The upload failed: forget the pending key (the server never had it).
     pub fn rollback_spk_rotation(&mut self) {
         self.pending_spk = None;

@@ -3,7 +3,7 @@ use super::super::device::{
     KtVerdicts, OfferedPeerDevice, PeerDeviceVerdict,
 };
 use super::super::error::{CryptoError, serialization_failed};
-use super::super::keys::{KyberPrekeyUpload, OtpkPair, RegistrationBundleFields, RotatedSpkBundle};
+use super::super::keys::{KyberPrekeyUpload, OtpkPair, RegistrationBundleFields, SpkRotation};
 
 use super::OrchestratorCore;
 use crate::invite::{Invite, InviteError, InviteUse};
@@ -310,15 +310,18 @@ impl OrchestratorCore {
         orch.set_my_user_id(user_id);
     }
 
-    pub fn rotate_signed_prekey(&self) -> Result<RotatedSpkBundle, CryptoError> {
+    pub fn begin_spk_rotation(&self) -> Result<SpkRotation, CryptoError> {
         let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let (key_id, public_key, signature) = orch
-            .rotate_spk()
-            .map_err(|_| CryptoError::InitializationFailed)?;
-        Ok(RotatedSpkBundle {
-            key_id,
-            public_key,
-            signature,
-        })
+        orch.begin_spk_rotation()
+            .map(SpkRotation::from)
+            .map_err(|e| {
+                tracing::error!(target: "crypto::uniffi", error = %e, "begin_spk_rotation failed");
+                CryptoError::InitializationFailed
+            })
+    }
+
+    pub fn commit_spk_rotation(&self, classic_key_id: u32, kyber_key_id: u32) -> bool {
+        let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        orch.commit_spk_rotation(classic_key_id, kyber_key_id)
     }
 }

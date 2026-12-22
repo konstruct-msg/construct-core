@@ -387,10 +387,15 @@ impl SessionLifecycleManager {
         self.client.signed_prekey_count()
     }
 
-    pub(super) fn rotate_signed_prekey_for_upload(
+    pub(super) fn begin_spk_rotation(
         &mut self,
-    ) -> crate::utils::error::Result<(u32, Vec<u8>, Vec<u8>)> {
-        self.client.rotate_signed_prekey_for_upload()
+    ) -> crate::utils::error::Result<crate::crypto::keys::SpkRotation> {
+        self.client.begin_spk_rotation()
+    }
+
+    pub(super) fn commit_spk_rotation(&mut self, classic_key_id: u32, kyber_key_id: u32) -> bool {
+        self.client
+            .commit_spk_rotation(classic_key_id, kyber_key_id)
     }
 
     pub(super) fn generate_one_time_prekeys(

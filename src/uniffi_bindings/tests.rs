@@ -1469,8 +1469,8 @@ fn generate_private_keys_makes_new_keys_and_bad_records_are_rejected() {
 fn restoring_from_the_key_record_keeps_old_spks() {
     let mut client = ClassicClient::new().unwrap();
     client.ensure_hybrid_signature_key().unwrap();
-    client.rotate_prekey().unwrap();
-    client.rotate_prekey().unwrap();
+    client.key_manager_mut().rotate_signed_prekey().unwrap();
+    client.key_manager_mut().rotate_signed_prekey().unwrap();
     let record = client.to_private_keys_cfe().unwrap();
     assert_eq!(record.old_spks.len(), 2, "both rotations leave history");
     assert!(record.hybrid_sig_priv.is_some());
@@ -1633,24 +1633,24 @@ fn x25519_otpk_import_keeps_the_allocation_cursor() {
     assert_eq!(keys[0].key_id, next_id, "orchestrator");
 }
 
-/// A rotation hands back the new current SPK, signed by the existing device key.
+/// The two steps across the binding: begun, the bundle is the old one; committed, the new one.
 #[test]
-fn x25519_spk_rotation_returns_the_new_upload() {
+fn an_spk_rotation_is_begun_and_committed() {
     let (orch, _) = named_core();
+    orch.ensure_hybrid_signature_key().unwrap();
     let before = orch.get_registration_bundle_fields().unwrap();
-    let rotated = orch.rotate_signed_prekey().unwrap();
-    let after = orch.get_registration_bundle_fields().unwrap();
-    assert_eq!(rotated.key_id, 2);
-    assert_ne!(rotated.public_key, before.signed_prekey_public);
-    assert_eq!(rotated.public_key, after.signed_prekey_public);
-    assert_eq!(rotated.signature, after.signature);
-
-    let verifying_key = ClassicSuiteProvider::signature_public_key_from_bytes(before.verifying_key);
-    let message = crate::crypto::handshake::signing::build_x3dh_sign_message(
-        u8::try_from(before.suite_id).unwrap(),
-        &rotated.public_key,
+    let rotation = orch.begin_spk_rotation().unwrap();
+    assert_eq!(
+        orch.get_registration_bundle_fields().unwrap().signature,
+        before.signature
     );
-    ClassicSuiteProvider::verify(&verifying_key, &message, &rotated.signature).unwrap();
+    assert!(orch.commit_spk_rotation(rotation.classic.key_id, rotation.kyber.key_id));
+    let after = orch.get_registration_bundle_fields().unwrap();
+    assert_eq!(after.signed_prekey_public, rotation.classic.public_key);
+    assert_eq!(after.signature, rotation.classic.signature);
+    let kyber = orch.current_kyber_spk_upload().unwrap().unwrap();
+    assert_eq!(kyber.key_id, rotation.kyber.key_id);
+    assert!(!orch.commit_spk_rotation(rotation.classic.key_id, rotation.kyber.key_id));
 }
 
 /// A history peer without either PQ half has no hybrid key: both halves are required.

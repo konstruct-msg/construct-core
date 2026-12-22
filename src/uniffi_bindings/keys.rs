@@ -15,12 +15,22 @@ pub struct RegistrationBundleFields {
     pub suite_id: u16,
 }
 
-/// Returned by rotate_signed_prekey() — new SPK data ready for server upload.
+pub use crate::crypto::keys::SignedPrekeyUpload;
+
+/// Both signed prekeys of one rotation — mirrors the UDL `SpkRotation`.
 #[derive(Debug, Clone)]
-pub struct RotatedSpkBundle {
-    pub key_id: u32,
-    pub public_key: Vec<u8>, // raw X25519 public key bytes (32 bytes)
-    pub signature: Vec<u8>,  // raw Ed25519 signature bytes (64 bytes)
+pub struct SpkRotation {
+    pub classic: SignedPrekeyUpload,
+    pub kyber: KyberPrekeyUpload,
+}
+
+impl From<crate::crypto::keys::SpkRotation> for SpkRotation {
+    fn from(r: crate::crypto::keys::SpkRotation) -> Self {
+        Self {
+            classic: r.classic,
+            kyber: r.kyber.into(),
+        }
+    }
 }
 
 /// One ML-KEM-1024 Kyber prekey to upload — mirrors the UDL `KyberPrekeyUpload`.

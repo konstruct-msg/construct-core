@@ -286,3 +286,4 @@ mod loss_window;
 mod opening;
 mod platform_api;
 mod renewal_and_errors;
+mod spk_rotation;

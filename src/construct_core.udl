@@ -1317,11 +1317,18 @@ dictionary RegistrationBundleFields {
     u16 suite_id;
 };
 
-/// Result of a signed pre-key rotation.
-dictionary RotatedSpkBundle {
+/// What to upload for the classic signed prekey.
+dictionary SignedPrekeyUpload {
     u32 key_id;
-    bytes public_key;  // raw X25519 public key bytes (32 bytes)
-    bytes signature;   // raw Ed25519 signature bytes (64 bytes)
+    bytes public_key;        // X25519 (32 bytes)
+    bytes signature;         // Ed25519 (64 bytes)
+    bytes hybrid_signature;  // Ed25519 + ML-DSA-65, over the same message
+};
+
+/// Both signed prekeys of one rotation: they go to the server in one request.
+dictionary SpkRotation {
+    SignedPrekeyUpload classic;
+    KyberPrekeyUpload kyber;
 };
 
 // A sender certificate as the platform unsealed it: the fields the server signed and its
@@ -2560,8 +2567,9 @@ interface OrchestratorCore {
     /// After a replace-all upload of Kyber one-time keys; returns how many were removed.
     u32 prune_kyber_one_time_prekeys_below(u32 min_keep_id);
 
-    /// Start a Kyber SPK rotation (with the classic SPK): the key to upload. Calling it again
-    /// before commit/rollback returns the same key, so a retried upload uploads the same key.
+    /// The Kyber SPK alone, for its first publish; later `begin_spk_rotation` changes both.
+    /// Calling it again before commit/rollback returns the same key, so a retried upload uploads
+    /// the same key.
     [Throws=CryptoError]
     KyberPrekeyUpload begin_kyber_spk_rotation();
 
@@ -2583,8 +2591,16 @@ interface OrchestratorCore {
 
     void set_local_user_id(string user_id);
 
+    /// Start changing both signed prekeys: what to upload. Save `export_private_keys` and
+    /// `export_kyber_prekeys` before sending. Until the commit the bundle has the old keys and
+    /// both new ones already open first messages, so a failed or unanswered request needs no way
+    /// back: call this again and send the same keys.
     [Throws=CryptoError]
-    RotatedSpkBundle rotate_signed_prekey();
+    SpkRotation begin_spk_rotation();
+
+    /// The server took the keys under these ids. Save both records again. False, and nothing
+    /// changes, when that classic key is not the one waiting.
+    boolean commit_spk_rotation(u32 classic_key_id, u32 kyber_key_id);
 
     /// Export the full orchestrator coordination state (identity pins, envelope book) as a
     /// CFE binary blob.

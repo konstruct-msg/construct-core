@@ -291,8 +291,18 @@ impl Orchestrator {
         Ok(())
     }
 
-    pub fn rotate_spk(&mut self) -> crate::utils::error::Result<(u32, Vec<u8>, Vec<u8>)> {
-        self.lifecycle.rotate_signed_prekey_for_upload()
+    /// Start changing both signed prekeys. See `KeyManager::begin_spk_rotation`. The platform
+    /// saves the key record and the Kyber blob before it sends the keys.
+    pub fn begin_spk_rotation(
+        &mut self,
+    ) -> crate::utils::error::Result<crate::crypto::keys::SpkRotation> {
+        self.lifecycle.begin_spk_rotation()
+    }
+
+    /// The server took them. See `KeyManager::commit_spk_rotation`; the platform saves both again.
+    pub fn commit_spk_rotation(&mut self, classic_key_id: u32, kyber_key_id: u32) -> bool {
+        self.lifecycle
+            .commit_spk_rotation(classic_key_id, kyber_key_id)
     }
 }
 
