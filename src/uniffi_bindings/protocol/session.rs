@@ -30,8 +30,7 @@ impl From<crate::orchestration::ReorderStats> for ReorderStats {
 
 /// Read-only health snapshot of a Double Ratchet session.
 ///
-/// Returned by `ClassicCryptoCore::get_session_health` and
-/// `OrchestratorCore::get_session_health`. No session state is mutated.
+/// Returned by `OrchestratorCore::get_session_health`. No session state is mutated.
 #[derive(Debug, Clone)]
 pub struct SessionHealthReport {
     /// Messages sent in the current sending chain.

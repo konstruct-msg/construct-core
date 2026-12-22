@@ -1102,9 +1102,9 @@ impl ClassicClient {
 
 /// The one mapping between a client's long-term keys and `CfePrivateKeysV1`, both ways.
 ///
-/// It was written out five times — `export_private_keys` on `ClassicCryptoCore` and on the
-/// orchestrator, and three restores — and two of the three restores (`create_crypto_core_from_keys`,
-/// `create_orchestrator_core_from_keys`) passed an empty list where the record had `old_spks`.
+/// It was written out five times — two exports and three restores — and two of the three restores
+/// (`create_orchestrator_core_from_keys` one of them) passed an empty list where the record had
+/// `old_spks`.
 /// The exporters wrote the pre-rotation signed prekeys precisely so that a responder restarted
 /// after a rotation can still open a session an initiator started from a cached bundle; those two
 /// constructors threw them away. One pair of functions cannot disagree with itself.
@@ -1188,19 +1188,6 @@ impl ClassicClient {
         }
 
         Ok(Self::with_keys(key_manager))
-    }
-
-    /// Replace the client with one built from the key record, preserving only its local ID.
-    /// A record that cannot initialize a client leaves the existing state untouched.
-    #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
-    pub(crate) fn replace_from_private_keys_cfe(
-        &mut self,
-        keys: crate::cfe::CfePrivateKeysV1,
-    ) -> Result<(), String> {
-        let mut replacement = Self::from_private_keys_cfe(keys)?;
-        replacement.local_user_id = std::mem::take(&mut self.local_user_id);
-        *self = replacement;
-        Ok(())
     }
 }
 

@@ -1,6 +1,5 @@
 //! UniFFI facade. Definitions live with their domain; the UDL resolves them at the crate root.
 
-mod classic;
 mod device;
 mod error;
 mod history;
@@ -13,7 +12,6 @@ mod protocol;
 mod recovery;
 mod sealed;
 
-pub use classic::*;
 pub use device::*;
 pub use error::*;
 pub use history::*;
