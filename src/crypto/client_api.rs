@@ -808,16 +808,6 @@ impl<P: CryptoProvider> Client<P> {
         self.sessions.keys().cloned().collect()
     }
 
-    /// Rotate signed prekey
-    ///
-    /// Генерирует новый signed prekey и подпись.
-    /// Старый prekey остаётся валидным до следующей rotation.
-    pub fn rotate_prekey(&mut self) -> Result<(), String> {
-        self.key_manager
-            .rotate_signed_prekey()
-            .map_err(|e| format!("Failed to rotate prekey: {:?}", e))
-    }
-
     /// Return a read-only health report for the session with `contact_id`.
     ///
     /// Returns `None` if no session exists for that contact.
@@ -901,10 +891,15 @@ impl<P: CryptoProvider> Client<P> {
         self.key_manager.signed_prekey_count()
     }
 
-    pub(crate) fn rotate_signed_prekey_for_upload(
+    pub(crate) fn begin_spk_rotation(
         &mut self,
-    ) -> crate::utils::error::Result<(u32, Vec<u8>, Vec<u8>)> {
-        self.key_manager.rotate_signed_prekey_for_upload()
+    ) -> crate::utils::error::Result<crate::crypto::keys::SpkRotation> {
+        self.key_manager.begin_spk_rotation()
+    }
+
+    pub(crate) fn commit_spk_rotation(&mut self, classic_key_id: u32, kyber_key_id: u32) -> bool {
+        self.key_manager
+            .commit_spk_rotation(classic_key_id, kyber_key_id)
     }
 
     /// Generate new one-time prekeys and return (key_id, public_key_bytes) pairs for upload.
@@ -1132,9 +1127,9 @@ impl ClassicClient {
 
         // Sorted: the key manager keeps them in a HashMap, and one state should write one
         // record, not a different byte string per process.
-        let mut old_spks: Vec<crate::cfe::CfeOldSpkV1> = km
+        let mut old_spks: Vec<crate::cfe::CfeStoredSpkV1> = km
             .old_prekeys_iter()
-            .map(|store| crate::cfe::CfeOldSpkV1 {
+            .map(|store| crate::cfe::CfeStoredSpkV1 {
                 spk_priv: store.key_pair.0.clone(),
                 spk_sig: ByteBuf::from(store.signature.clone()),
                 spk_id: store.key_id,
@@ -1155,12 +1150,13 @@ impl ClassicClient {
             vk_pub: ByteBuf::from(vk_pub),
             spk_pub: ByteBuf::from(spk_pub),
             old_spks,
+            pending_spk: km.pending_prekey_record(),
             hybrid_sig_priv: km.hybrid_signature_private_bytes(),
         })
     }
 
     /// A client holding exactly the keys `to_private_keys_cfe` recorded: identity, signing,
-    /// current and pre-rotation signed prekeys, hybrid signature key, Kyber SPK.
+    /// current, pending and pre-rotation signed prekeys, hybrid signature key, Kyber SPK.
     /// `local_user_id` is not part of the record; the caller sets it.
     pub fn from_private_keys_cfe(keys: crate::cfe::CfePrivateKeysV1) -> Result<Self, String> {
         let mut key_manager = KeyManager::new();
@@ -1185,6 +1181,11 @@ impl ClassicClient {
                     e.retired_at,
                 )
                 .map_err(|err| format!("Failed to restore old prekey {id}: {err:?}"))?;
+        }
+        if let Some(pending) = keys.pending_spk {
+            key_manager
+                .restore_pending_prekey(pending)
+                .map_err(|e| format!("Failed to restore the pending prekey: {e:?}"))?;
         }
 
         Ok(Self::with_keys(key_manager))
@@ -1501,8 +1502,8 @@ mod tests {
     #[test]
     fn test_private_keys_cfe_roundtrip_keeps_old_spks() {
         let mut client = TestClient::new().unwrap();
-        client.rotate_prekey().unwrap();
-        client.rotate_prekey().unwrap();
+        client.key_manager.rotate_signed_prekey().unwrap();
+        client.key_manager.rotate_signed_prekey().unwrap();
 
         let record = client.to_private_keys_cfe().unwrap();
         let old_ids: Vec<u32> = record.old_spks.iter().map(|e| e.spk_id).collect();

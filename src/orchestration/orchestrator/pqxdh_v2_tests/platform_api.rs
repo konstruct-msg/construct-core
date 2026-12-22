@@ -407,7 +407,8 @@ fn the_prekey_counts_follow_the_keys() {
         "the current SPK alone"
     );
     for kept in 2..=3 {
-        o.rotate_spk().unwrap();
+        let r = o.begin_spk_rotation().unwrap();
+        assert!(o.commit_spk_rotation(r.classic.key_id, r.kyber.key_id));
         assert_eq!(
             o.lifecycle.signed_prekey_count(),
             kept,
@@ -468,24 +469,6 @@ fn a_history_transfer_names_the_kyber_prekey_served_now() {
     assert!(o.commit_kyber_spk_rotation());
     assert_ne!(pending.key_id, 1, "a rotated id, not the first");
     assert_eq!(DeviceKeys::current_kyber_key_id(&o), Ok(pending.key_id));
-}
-
-/// What `rotate_spk` returns is what the bundle now serves, signed over the X3DH message.
-/// Mutation: `rotate_spk` returns a constant.
-#[test]
-fn a_rotated_spk_is_the_one_the_bundle_serves() {
-    let mut o = device("alice");
-    let old = o.get_registration_bundle_fields().unwrap();
-    let (id, public, signature) = o.rotate_spk().unwrap();
-    let bundle = o.get_registration_bundle_fields().unwrap();
-    assert_ne!(public, old.signed_prekey_public);
-    assert_eq!(public, bundle.signed_prekey_public);
-    assert_eq!(signature, bundle.signature);
-    assert_eq!(
-        Some(id),
-        o.lifecycle.client.key_manager().current_signed_prekey_id()
-    );
-    assert!(id > 1, "a new id, not the first");
 }
 
 /// The hybrid prekey signature verifies under this device's hybrid key, and an imported

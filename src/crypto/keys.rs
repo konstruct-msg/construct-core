@@ -101,6 +101,25 @@ pub struct PrekeyStore<P: CryptoProvider> {
     pub retired_at: Option<i64>,
 }
 
+/// What to upload for the classic signed prekey.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedPrekeyUpload {
+    pub key_id: u32,
+    /// X25519 public key (32 bytes).
+    pub public_key: Vec<u8>,
+    /// Ed25519 by the identity signing key over the X3DH sign message.
+    pub signature: Vec<u8>,
+    /// Ed25519 + ML-DSA-65 by the hybrid identity key over the same message.
+    pub hybrid_signature: Vec<u8>,
+}
+
+/// Both signed prekeys of one rotation; they go to the server in one request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpkRotation {
+    pub classic: SignedPrekeyUpload,
+    pub kyber: crate::crypto::kyber_prekeys::KyberPrekeyUpload,
+}
+
 /// An X25519 OTPK snapshot prepared before locking the client that will restore it.
 pub(crate) struct OtpkImport {
     keys: Vec<(u32, Vec<u8>, Vec<u8>)>,
@@ -138,6 +157,10 @@ pub struct KeyManager<P: CryptoProvider> {
     /// Текущий signed prekey
     current_signed_prekey: Option<PrekeyStore<P>>,
 
+    /// The next one, offered to the server and not confirmed. It is in the key record before it
+    /// leaves the device, and it opens first messages: the server may have it already.
+    pending_signed_prekey: Option<PrekeyStore<P>>,
+
     /// История старых prekey для обратной совместимости
     old_prekeys: HashMap<u32, PrekeyStore<P>>,
 
@@ -169,6 +192,7 @@ impl<P: CryptoProvider> KeyManager<P> {
             identity_key: None,
             signing_key: None,
             current_signed_prekey: None,
+            pending_signed_prekey: None,
             old_prekeys: HashMap::new(),
             one_time_prekeys: HashMap::new(),
             next_prekey_id: 1,
@@ -183,7 +207,7 @@ impl<P: CryptoProvider> KeyManager<P> {
     pub fn initialize(&mut self) -> Result<()> {
         self.identity_key = Some(P::generate_kem_keys().map_err(ConstructError::Crypto)?);
         self.signing_key = Some(P::generate_signature_keys().map_err(ConstructError::Crypto)?);
-        self.rotate_signed_prekey()?;
+        self.current_signed_prekey = Some(self.generate_signed_prekey()?);
         Ok(())
     }
 
@@ -313,56 +337,116 @@ impl<P: CryptoProvider> KeyManager<P> {
         self.current_signed_prekey.as_ref().map(|s| s.key_id)
     }
 
-    /// Ротация signed prekey
-    pub fn rotate_signed_prekey(&mut self) -> Result<()> {
+    /// A new signed prekey with the next id, signed by the identity signing key.
+    fn generate_signed_prekey(&mut self) -> Result<PrekeyStore<P>> {
         let (signing_key, _) = self.signing_key.as_ref().ok_or_else(|| {
             ConstructError::Crypto(crate::error::CryptoError::Other(
                 "Signing key not initialized".to_string(),
             ))
         })?;
-
-        // Генерируем новый prekey
         let key_pair = P::generate_kem_keys().map_err(ConstructError::Crypto)?;
 
-        // Подписываем signed prekey с prologue (как в Noise Protocol)
-        // Prologue включает протокол и suite ID для предотвращения key substitution attacks
-        let suite_id = SuiteID::from_u16_unchecked(P::suite_id()); // Provider гарантирует валидный suite_id
-        let prologue = build_prologue(suite_id);
-        let mut message_to_sign = Vec::with_capacity(prologue.len() + key_pair.1.as_ref().len());
-        message_to_sign.extend_from_slice(&prologue);
-        message_to_sign.extend_from_slice(key_pair.1.as_ref());
-        let signature = P::sign(signing_key, &message_to_sign).map_err(ConstructError::Crypto)?;
+        // The prologue names the protocol and the suite, against key substitution.
+        let suite_id = SuiteID::from_u16_unchecked(P::suite_id()); // the provider guarantees it
+        let mut message = build_prologue(suite_id);
+        message.extend_from_slice(key_pair.1.as_ref());
+        let signature = P::sign(signing_key, &message).map_err(ConstructError::Crypto)?;
 
         let key_id = self.next_prekey_id;
         self.next_prekey_id = self.next_prekey_id.saturating_add(1);
-
-        let prekey_store = PrekeyStore {
+        Ok(PrekeyStore {
             key_pair,
             signature,
             created_at: time::now() as i64,
             key_id,
             retired_at: None,
-        };
+        })
+    }
 
-        // Сохраняем старый prekey в историю
-        if let Some(mut old_prekey) = self.current_signed_prekey.take() {
-            old_prekey.retired_at = Some(time::now() as i64);
-            self.old_prekeys.insert(old_prekey.key_id, old_prekey);
+    /// Start changing both signed prekeys: what to upload, in one request. Until
+    /// `commit_spk_rotation` the bundle serves the old ones, and both new ones already open what
+    /// is written to them. Called again before that, it returns the same keys: a server that took
+    /// them and whose answer was lost is asked to take the same ones.
+    ///
+    /// The hybrid key must already exist, as for `kyber_prekey_upload`.
+    pub(crate) fn begin_spk_rotation(&mut self) -> Result<SpkRotation> {
+        let kyber = self.begin_kyber_spk_rotation()?;
+        let classic = self.begin_signed_prekey_rotation()?;
+        let (key_id, public_key, signature) = (
+            classic.key_id,
+            classic.key_pair.1.as_ref().to_vec(),
+            classic.signature.clone(),
+        );
+        let suite = SuiteID::from_u16_unchecked(P::suite_id()).as_u16() as u8;
+        let hybrid_signature =
+            self.sign_hybrid(&Self::build_x3dh_sign_message(suite, &public_key))?;
+        Ok(SpkRotation {
+            classic: SignedPrekeyUpload {
+                key_id,
+                public_key,
+                signature,
+                hybrid_signature,
+            },
+            kyber,
+        })
+    }
+
+    /// The server took the keys of the rotation that `begin_spk_rotation` returned under these
+    /// ids: they are current, and the old ones are kept for first messages still in flight.
+    /// `false`, and nothing changes, when that classic key is not the pending one. The Kyber key
+    /// may have become current before: its first publish sends the same pending key.
+    pub(crate) fn commit_spk_rotation(&mut self, classic_key_id: u32, kyber_key_id: u32) -> bool {
+        if !self.commit_signed_prekey_rotation(classic_key_id) {
+            return false;
         }
+        if self.kyber_prekeys.pending_spk_id() == Some(kyber_key_id) {
+            self.commit_kyber_spk_rotation();
+        }
+        true
+    }
 
-        self.current_signed_prekey = Some(prekey_store);
+    fn begin_signed_prekey_rotation(&mut self) -> Result<&PrekeyStore<P>> {
+        let pending = match self.pending_signed_prekey.take() {
+            Some(pending) => pending,
+            None => self.generate_signed_prekey()?,
+        };
+        Ok(self.pending_signed_prekey.insert(pending))
+    }
 
+    fn commit_signed_prekey_rotation(&mut self, key_id: u32) -> bool {
+        let Some(pending) = self
+            .pending_signed_prekey
+            .take_if(|pending| pending.key_id == key_id)
+        else {
+            return false;
+        };
+        if let Some(mut old) = self.current_signed_prekey.replace(pending) {
+            old.retired_at = Some(time::now() as i64);
+            self.old_prekeys.insert(old.key_id, old);
+        }
         self.cleanup_old_prekeys(SPK_RETENTION_AFTER_ROTATION_SECS as i64);
+        true
+    }
 
+    /// The classic half alone, begun and committed: for tests of what a rotation leaves behind.
+    #[cfg(test)]
+    pub(crate) fn rotate_signed_prekey(&mut self) -> Result<()> {
+        let key_id = self.begin_signed_prekey_rotation()?.key_id;
+        assert!(self.commit_signed_prekey_rotation(key_id));
         Ok(())
     }
 
-    /// Rotate the signed prekey and return its ID, public key, and signature for upload.
-    pub(crate) fn rotate_signed_prekey_for_upload(&mut self) -> Result<(u32, Vec<u8>, Vec<u8>)> {
-        self.rotate_signed_prekey()?;
-        let bundle = self.export_registration_bundle()?;
-        let key_id = self.current_signed_prekey_id().unwrap_or(1);
-        Ok((key_id, bundle.signed_prekey_public, bundle.signature))
+    /// The pending signed prekey as the key record keeps it.
+    pub(crate) fn pending_prekey_record(&self) -> Option<cfe::CfeStoredSpkV1> {
+        self.pending_signed_prekey
+            .as_ref()
+            .map(|pending| cfe::CfeStoredSpkV1 {
+                spk_priv: pending.key_pair.0.as_ref().to_vec().into(),
+                spk_sig: pending.signature.clone().into(),
+                spk_id: pending.key_id,
+                created_at: pending.created_at,
+                retired_at: None,
+            })
     }
 
     /// Получить prekey по ID
@@ -766,6 +850,21 @@ impl<P: CryptoProvider> KeyManager<P> {
         self.old_prekeys.values()
     }
 
+    pub(crate) fn restore_pending_prekey(&mut self, record: cfe::CfeStoredSpkV1) -> Result<()> {
+        let key_id = record.spk_id;
+        let secret = P::kem_private_key_from_bytes(record.spk_priv.into_vec());
+        let public = P::from_private_key_to_public_key(&secret).map_err(ConstructError::Crypto)?;
+        self.pending_signed_prekey = Some(PrekeyStore {
+            key_pair: (secret, public),
+            signature: record.spk_sig.into_vec(),
+            created_at: record.created_at,
+            key_id,
+            retired_at: None,
+        });
+        self.next_prekey_id = self.next_prekey_id.max(key_id.saturating_add(1));
+        Ok(())
+    }
+
     /// Restore a previously serialized old prekey (called during `import_private_keys`).
     ///
     /// Skips entries retired longer than the retention window ago, mirroring the in-memory
@@ -960,6 +1059,9 @@ impl<P: CryptoProvider> KeyManager<P> {
         let mut keys = Vec::with_capacity(1 + self.old_prekeys.len());
         if let Some(current) = &self.current_signed_prekey {
             keys.push(current.key_pair.0.clone());
+        }
+        if let Some(pending) = &self.pending_signed_prekey {
+            keys.push(pending.key_pair.0.clone());
         }
         // Sort old prekeys newest-first (highest key_id = most recent rotation)
         let mut old: Vec<_> = self.old_prekeys.values().collect();

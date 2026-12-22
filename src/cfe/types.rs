@@ -86,12 +86,10 @@ impl CfeMessageType {
 // CFE payload schemas (v1)
 // ============================================================================
 
-/// A previous signed-prekey retained for backward-compatible session init.
-///
-/// Stored in `CfePrivateKeysV1.old_spks` so that after app restart the RESPONDER
-/// can still decrypt sessions that the INITIATOR opened using an older bundle.
+/// A signed prekey the bundle does not serve but a first message may still name: a previous one
+/// (`CfePrivateKeysV1.old_spks`) or the next one (`pending_spk`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CfeOldSpkV1 {
+pub struct CfeStoredSpkV1 {
     #[serde(rename = "priv")]
     pub spk_priv: SecretBytes,
     #[serde(rename = "sig")]
@@ -134,7 +132,12 @@ pub struct CfePrivateKeysV1 {
     /// Previous signed prekeys retained for cross-restart RESPONDER compatibility.
     /// Entries retired longer than `prekey_cleanup_period_secs` (14 days) ago are pruned.
     #[serde(rename = "old_spks", default, skip_serializing_if = "Vec::is_empty")]
-    pub old_spks: Vec<CfeOldSpkV1>,
+    pub old_spks: Vec<CfeStoredSpkV1>,
+
+    /// The signed prekey offered to the server whose answer has not come. Absent in records
+    /// written before 0.120.0, and a core before that reads past it.
+    #[serde(rename = "pend_spk", default, skip_serializing_if = "Option::is_none")]
+    pub pending_spk: Option<CfeStoredSpkV1>,
 
     /// Optional independent hybrid PQ signature private key (Ed25519 + ML-DSA-65).
     /// 2016 bytes when present: [ed25519_seed(32) | mldsa65_seed(32) | mldsa65_pk(1952)].
