@@ -323,21 +323,8 @@ impl Orchestrator {
     /// peer, and it is all this asks for. Until 2026-09-27 it took the initiator's whole bundle and
     /// verified the signature on the initiator's signed prekey, which authenticated nothing: that
     /// prekey takes no part in the responder's derivation.
-    pub fn init_receiving_with_identity(
-        &mut self,
-        contact_id: &str,
-        remote_identity: &[u8],
-        first_message: &WireMessage,
-    ) -> Result<Vec<u8>, String> {
-        Self::init_responder_session(
-            &mut self.lifecycle,
-            &mut self.kyber_prekeys_dirty,
-            contact_id,
-            remote_identity,
-            first_message,
-        )
-    }
-
+    ///
+    /// A state already held is kept as a previous one if the open succeeds, put back if it fails.
     pub(super) fn reopen_responder_session(
         &mut self,
         contact_id: &str,

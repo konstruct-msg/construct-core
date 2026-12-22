@@ -16,24 +16,9 @@ impl Orchestrator {
             .map_err(|e| e.to_string())
     }
 
-    /// Raw Ed25519 signing secret key bytes.
-    pub fn get_signing_key_bytes(&self) -> Result<Vec<u8>, String> {
-        self.lifecycle
-            .signing_secret_key_bytes()
-            .map_err(|e| e.to_string())
-    }
-
-    /// Raw X25519 identity secret key bytes.
-    pub fn get_identity_key_bytes(&self) -> Result<Vec<u8>, String> {
-        self.lifecycle
-            .identity_secret_key_bytes()
-            .map_err(|e| e.to_string())
-    }
-
     // ── Operations with this device's own keys ────────────────────────────────
-    // Each of these replaced a platform reading a secret out (`get_signing_key_bytes`,
-    // `get_identity_key_bytes`, a Keychain copy of either) to do the operation itself. The secret
-    // is borrowed here and never copied out.
+    // Each of these replaced a platform reading a secret out to do the operation itself. The
+    // secret is borrowed here and never copied out.
 
     /// Ed25519 over `message` with this device's signing key: device auth.
     pub fn sign_with_device_key(&self, message: &[u8]) -> Result<Vec<u8>, String> {
