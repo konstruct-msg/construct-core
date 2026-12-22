@@ -53,10 +53,10 @@ pub struct OtpkPair {
 }
 
 // Before a client knows its user id it needs its keys — to make them, register them, sign with
-// them — and nothing else. iOS and Android kept a whole `ClassicCryptoCore` alive for that phase
-// (the "bootstrap core"), and Android fell back to it for session operations whenever the
-// orchestrator was missing: two cores, two ratchet stores, whichever answered first. With these,
-// the pre-login phase holds only the key record (`CfePrivateKeysV1` bytes, what
+// them — and nothing else. Until 0.119 iOS and Android kept a whole second core
+// (`ClassicCryptoCore`) alive for that phase, and Android fell back to it for session operations
+// whenever the orchestrator was missing: two cores, two ratchet stores, whichever answered first.
+// With these, the pre-login phase holds only the key record (`CfePrivateKeysV1` bytes, what
 // `create_orchestrator_core_from_keys` takes), and after login there is one core.
 //
 // Each call restores a client from the record, answers, and drops it; secrets live in
@@ -74,7 +74,7 @@ impl From<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle> for RegistrationB
     }
 }
 
-/// The one way a key record becomes a client — both `create_*_from_keys` and every function below.
+/// The one way a key record becomes a client — `create_orchestrator_core_from_keys` and every function below.
 pub(super) fn client_from_key_record(
     keys: &[u8],
     context: &str,
@@ -88,7 +88,6 @@ pub(super) fn client_from_key_record(
 }
 
 /// Fresh device keys — identity, signing, a signed prekey — as a key record.
-/// Equivalent to `create_crypto_core()` followed by `export_private_keys()`.
 pub fn generate_private_keys() -> Result<Vec<u8>, CryptoError> {
     let client = ClassicClient::new().map_err(|_| CryptoError::InitializationFailed)?;
     let record = client

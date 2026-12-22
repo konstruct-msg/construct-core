@@ -13,7 +13,6 @@ use super::*;
 mod history_file_import;
 mod local_media;
 mod opened;
-mod session_restore;
 
 fn bundle_fields_to_binary(fields: RegistrationBundleFields) -> BinaryKeyBundle {
     BinaryKeyBundle {
@@ -73,50 +72,20 @@ fn pq_bundle(core: &OrchestratorCore) -> BinaryKeyBundle {
     bundle
 }
 
-/// Test that verifies session_id returned from init_session is the contact_id
-/// This ensures the bug where random UUID was returned is fixed
-#[test]
-fn test_init_session_returns_contact_id() {
-    let alice = create_crypto_core().unwrap();
-    let bob = create_crypto_core().unwrap();
-    alice.set_local_user_id("alice_user".to_string());
-    bob.set_local_user_id("bob_user_id_123".to_string());
-
-    // Get Bob's registration bundle and convert it
-    let bob_bundle_bytes = bundle_fields_to_binary(bob.get_registration_bundle_fields().unwrap());
-
-    // Alice initializes session with Bob
-    let contact_id = "bob_user_id_123".to_string();
-    let session_id = alice
-        .init_session(contact_id.clone(), bob_bundle_bytes)
-        .unwrap();
-
-    // CRITICAL: session_id should equal contact_id
-    assert_eq!(
-        session_id, contact_id,
-        "init_session must return contact_id as session_id for Swift compatibility"
-    );
-}
-
 /// Unix seconds for a timestamp `days` in the past (used to fake a stale SPK).
 fn unix_secs_days_ago(days: u64) -> u64 {
     crate::utils::time::now().saturating_sub(days * 24 * 3600)
 }
 
-/// Build an `OrchestratorCore` (the core the iOS app actually uses) for a given user id.
-/// Keys are generated via the classic core and re-imported as CFE bytes, matching the
-/// production `create_orchestrator_core_from_keys` path.
 /// An orchestrator core named by the device id its identity key derives to — what a real
 /// device is called, and what a session opened from a sender certificate is filed under.
 fn named_core() -> (std::sync::Arc<OrchestratorCore>, String) {
-    let classic = create_crypto_core().unwrap();
+    let keys = generate_private_keys().unwrap();
     let id = crate::device_id::derive_device_id(
-        &classic
-            .get_registration_bundle_fields()
+        &registration_bundle_fields_from_keys(keys.clone())
             .unwrap()
             .identity_public,
     );
-    let keys = classic.export_private_keys().unwrap();
     let core = create_orchestrator_core_from_keys(keys, id.clone()).unwrap();
     // Every device that publishes a bundle holds one; the KEM identity key derives from it.
     core.ensure_hybrid_signature_key().unwrap();
@@ -139,9 +108,8 @@ fn certified(
 }
 
 fn make_orchestrator(user_id: &str) -> std::sync::Arc<OrchestratorCore> {
-    let classic = create_crypto_core().unwrap();
-    let keys = classic.export_private_keys().unwrap();
-    create_orchestrator_core_from_keys(keys, user_id.to_string()).unwrap()
+    create_orchestrator_core_from_keys(generate_private_keys().unwrap(), user_id.to_string())
+        .unwrap()
 }
 
 // ── Operations with the device's own keys ─────────────────────────────────
@@ -1441,9 +1409,8 @@ fn test_direct_client_api_e2e() {
 }
 
 #[test]
-fn free_key_functions_match_both_cores() {
+fn free_key_functions_match_the_core() {
     let keys = generate_private_keys().unwrap();
-    let classic = create_crypto_core_from_keys(keys.clone()).unwrap();
     let orch = create_orchestrator_core_from_keys(keys.clone(), "alice".to_string()).unwrap();
 
     let fields = registration_bundle_fields_from_keys(keys.clone()).unwrap();
@@ -1458,31 +1425,20 @@ fn free_key_functions_match_both_cores() {
     assert_eq!(fields.verifying_key, saved.vk_pub.as_ref());
     assert_eq!(fields.suite_id, u16::from(saved.suite_id));
 
-    for (name, other) in [
-        ("classic", classic.get_registration_bundle_fields().unwrap()),
-        (
-            "orchestrator",
-            orch.get_registration_bundle_fields().unwrap(),
-        ),
-    ] {
-        assert_eq!(fields.identity_public, other.identity_public, "{name}");
-        assert_eq!(
-            fields.signed_prekey_public, other.signed_prekey_public,
-            "{name}"
-        );
-        assert_eq!(fields.signature, other.signature, "{name}");
-        assert_eq!(fields.verifying_key, other.verifying_key, "{name}");
-        assert_eq!(fields.suite_id, other.suite_id, "{name}");
-    }
+    let held = orch.get_registration_bundle_fields().unwrap();
+    assert_eq!(fields.identity_public, held.identity_public);
+    assert_eq!(fields.signed_prekey_public, held.signed_prekey_public);
+    assert_eq!(fields.signature, held.signature);
+    assert_eq!(fields.verifying_key, held.verifying_key);
+    assert_eq!(fields.suite_id, held.suite_id);
 
     // No secret comes out of a record any more (`signing_key_from_keys` and
-    // `identity_key_from_keys` went 2026-09-29): the same signature below shows the three
+    // `identity_key_from_keys` went 2026-09-29): the same signature below shows the two
     // hold one signing key, and the same bundle above one identity key.
     // Ed25519 is deterministic: the same key over the same bytes is the same signature.
     let vk = ClassicSuiteProvider::signature_public_key_from_bytes(fields.verifying_key);
     for data in [b"{\"bundle\":1}".to_vec(), vec![0x00, 0xff, 0x80]] {
         let sig = sign_bundle_data_with_keys(keys.clone(), data.clone()).unwrap();
-        assert_eq!(sig, classic.sign_bundle_data(data.clone()).unwrap());
         assert_eq!(sig, orch.sign_bundle_data(data.clone()).unwrap());
         assert_eq!(sig, orch.sign_with_device_key(data.clone()).unwrap());
         ClassicSuiteProvider::verify(&vk, &data, &sig).expect("verifies over the original bytes");
@@ -1504,10 +1460,9 @@ fn generate_private_keys_makes_new_keys_and_bad_records_are_rejected() {
     }
 }
 
-/// Every constructor that restores from the private-key record keeps the pre-rotation
-/// signed prekeys. `create_orchestrator_core_from_keys` and `create_crypto_core_from_keys`
-/// passed an empty history, so a responder restarted after a rotation could not open a
-/// session an initiator had started from a cached bundle.
+/// Restoring from the private-key record keeps the pre-rotation signed prekeys.
+/// `create_orchestrator_core_from_keys` passed an empty history, so a responder restarted after a
+/// rotation could not open a session an initiator had started from a cached bundle.
 ///
 /// Mutation: pass `vec![]` for `old_spks` in `from_private_keys_cfe` — this reddens.
 #[test]
@@ -1521,34 +1476,11 @@ fn restoring_from_the_key_record_keeps_old_spks() {
     assert!(record.hybrid_sig_priv.is_some());
     let blob = crate::cfe::encode(crate::cfe::CfeMessageType::PrivateKeys, &record).unwrap();
 
-    let decode = |bytes: Vec<u8>| {
-        crate::cfe::decode_as::<crate::cfe::CfePrivateKeysV1>(
-            &bytes,
-            crate::cfe::CfeMessageType::PrivateKeys,
-        )
-        .unwrap()
-    };
-
     let orch = create_orchestrator_core_from_keys(blob.clone(), "alice".to_string()).unwrap();
     let exported = zeroize::Zeroizing::new(orch.export_private_keys().unwrap());
     assert!(
         exported.as_slice() == blob.as_slice(),
         "the orchestrator must re-export the same CFE bytes, including archived SPKs and the hybrid key"
-    );
-
-    let core = create_crypto_core_from_keys(blob.clone()).unwrap();
-    assert_eq!(
-        decode(core.export_private_keys().unwrap()),
-        record,
-        "create_crypto_core_from_keys"
-    );
-
-    let fresh = create_crypto_core().unwrap();
-    fresh.import_private_keys(blob).unwrap();
-    assert_eq!(
-        decode(fresh.export_private_keys().unwrap()),
-        record,
-        "import_private_keys"
     );
 }
 
@@ -1557,10 +1489,7 @@ fn restoring_from_the_key_record_keeps_old_spks() {
 /// A bundle with no SPK timestamps and a classic suite: the baseline every case below edits.
 fn freshness_bundle() -> BinaryKeyBundle {
     let mut b = bundle_fields_to_binary(
-        create_crypto_core()
-            .unwrap()
-            .get_registration_bundle_fields()
-            .unwrap(),
+        registration_bundle_fields_from_keys(generate_private_keys().unwrap()).unwrap(),
     );
     b.suite_id = SuiteID::CLASSIC.as_u16();
     b
@@ -1669,13 +1598,6 @@ fn x25519_otpk_export_preserves_the_snapshot_in_both_apis() {
     )
     .unwrap();
 
-    let classic = create_crypto_core().unwrap();
-    classic.import_one_time_prekeys(saved.clone()).unwrap();
-    assert!(
-        classic.export_one_time_prekeys().unwrap() == saved,
-        "classic"
-    );
-
     let (orch, _) = named_core();
     orch.import_one_time_prekeys(saved.clone()).unwrap();
     assert!(
@@ -1685,9 +1607,9 @@ fn x25519_otpk_export_preserves_the_snapshot_in_both_apis() {
 }
 
 /// Restoring a snapshot may advance the OTPK allocation cursor even with no key records,
-/// but importing an older snapshot afterwards must not make either API reuse an ID.
+/// but importing an older snapshot afterwards must not make it reuse an ID.
 #[test]
-fn x25519_otpk_import_keeps_the_allocation_cursor_in_both_apis() {
+fn x25519_otpk_import_keeps_the_allocation_cursor() {
     use crate::cfe::{self, CfeMessageType, CfeOtpkBundleV1};
 
     let snapshot = |next_id| {
@@ -1704,12 +1626,6 @@ fn x25519_otpk_import_keeps_the_allocation_cursor_in_both_apis() {
     let newer = snapshot(next_id);
     let older = snapshot(1_000_003);
 
-    let classic = create_crypto_core().unwrap();
-    classic.import_one_time_prekeys(newer.clone()).unwrap();
-    classic.import_one_time_prekeys(older.clone()).unwrap();
-    let keys = classic.generate_one_time_prekeys(1).unwrap();
-    assert_eq!(keys[0].key_id, next_id, "classic");
-
     let (orch, _) = named_core();
     orch.import_one_time_prekeys(newer).unwrap();
     orch.import_one_time_prekeys(older).unwrap();
@@ -1717,36 +1633,24 @@ fn x25519_otpk_import_keeps_the_allocation_cursor_in_both_apis() {
     assert_eq!(keys[0].key_id, next_id, "orchestrator");
 }
 
-/// Both rotation APIs hand back the new current SPK, signed by the existing device key.
+/// A rotation hands back the new current SPK, signed by the existing device key.
 #[test]
-fn x25519_spk_rotation_returns_the_new_upload_in_both_apis() {
-    let classic = create_crypto_core().unwrap();
+fn x25519_spk_rotation_returns_the_new_upload() {
     let (orch, _) = named_core();
-    for (before, rotated, after) in [
-        (
-            classic.get_registration_bundle_fields().unwrap(),
-            classic.rotate_signed_prekey().unwrap(),
-            classic.get_registration_bundle_fields().unwrap(),
-        ),
-        (
-            orch.get_registration_bundle_fields().unwrap(),
-            orch.rotate_signed_prekey().unwrap(),
-            orch.get_registration_bundle_fields().unwrap(),
-        ),
-    ] {
-        assert_eq!(rotated.key_id, 2);
-        assert_ne!(rotated.public_key, before.signed_prekey_public);
-        assert_eq!(rotated.public_key, after.signed_prekey_public);
-        assert_eq!(rotated.signature, after.signature);
+    let before = orch.get_registration_bundle_fields().unwrap();
+    let rotated = orch.rotate_signed_prekey().unwrap();
+    let after = orch.get_registration_bundle_fields().unwrap();
+    assert_eq!(rotated.key_id, 2);
+    assert_ne!(rotated.public_key, before.signed_prekey_public);
+    assert_eq!(rotated.public_key, after.signed_prekey_public);
+    assert_eq!(rotated.signature, after.signature);
 
-        let verifying_key =
-            ClassicSuiteProvider::signature_public_key_from_bytes(before.verifying_key);
-        let message = crate::crypto::handshake::signing::build_x3dh_sign_message(
-            u8::try_from(before.suite_id).unwrap(),
-            &rotated.public_key,
-        );
-        ClassicSuiteProvider::verify(&verifying_key, &message, &rotated.signature).unwrap();
-    }
+    let verifying_key = ClassicSuiteProvider::signature_public_key_from_bytes(before.verifying_key);
+    let message = crate::crypto::handshake::signing::build_x3dh_sign_message(
+        u8::try_from(before.suite_id).unwrap(),
+        &rotated.public_key,
+    );
+    ClassicSuiteProvider::verify(&verifying_key, &message, &rotated.signature).unwrap();
 }
 
 /// A history peer without either PQ half has no hybrid key: both halves are required.

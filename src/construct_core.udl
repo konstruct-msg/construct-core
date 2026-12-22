@@ -1585,61 +1585,6 @@ dictionary KyberPrekeyUpload {
     bytes hybrid_signature; // Ed25519 + ML-DSA-65, hybrid identity key (3373 bytes)
 };
 
-interface ClassicCryptoCore {
-    /// Typed registration bundle fields.
-    [Throws=CryptoError]
-    RegistrationBundleFields get_registration_bundle_fields();
-
-    [Throws=CryptoError]
-    bytes sign_bundle_data(bytes bundle_data_json);
-
-    [Throws=CryptoError]
-    bytes export_private_keys();
-
-    [Throws=CryptoError]
-    void import_private_keys(bytes data);
-
-    [Throws=CryptoError]
-    bytes export_session(string contact_id);
-
-    [Throws=CryptoError]
-    string import_session(string contact_id, bytes data);
-
-    sequence<string> get_all_session_contact_ids();
-
-    SessionHealthReport? get_session_health(string contact_id);
-
-    [Throws=CryptoError]
-    string init_session(string contact_id, BinaryKeyBundle recipient_bundle);
-
-    // `encrypt_message` / `decrypt_message` (components) were here; see OrchestratorCore.
-
-    boolean remove_session(string contact_id);
-
-    [Throws=CryptoError]
-    sequence<OtpkPair> generate_one_time_prekeys(u32 count);
-
-    u32 one_time_prekey_count();
-
-    [Throws=CryptoError]
-    bytes export_one_time_prekeys();
-
-    [Throws=CryptoError]
-    void import_one_time_prekeys(bytes data);
-
-    u32 prune_one_time_prekeys_below(u32 min_keep_id);
-
-    void set_local_user_id(string user_id);
-
-    /// Rotate the signed pre-key. Generates a new X25519 keypair, signs it with
-    /// the device Ed25519 signing key, updates internal state, and returns the
-    /// new public key + signature for atomic upload to the key server.
-    /// The old SPK is kept in memory for a grace period to decrypt in-flight messages.
-    [Throws=CryptoError]
-    RotatedSpkBundle rotate_signed_prekey();
-
-};
-
 // ============================================================================
 // Account Recovery (BIP39 + SLIP-0010 Ed25519)
 // ============================================================================
@@ -1685,15 +1630,9 @@ namespace construct_core {
     /// often to ask is the client's.
     FrontAsk next_front_ask(sequence<HeldFront> fronts, i64 now_s);
 
-    [Throws=CryptoError]
-    ClassicCryptoCore create_crypto_core();
-
-    [Throws=CryptoError]
-    ClassicCryptoCore create_crypto_core_from_keys(bytes keys);
-
     // ── The key record without a core object ────────────────────────────────
-    // What a client needs before it knows its user id, without holding a
-    // ClassicCryptoCore: make keys, register them, sign with them, then hand the
+    // What a client needs before it knows its user id, and it needs no core for
+    // it: make keys, register them, sign with them, then hand the
     // record to create_orchestrator_core_from_keys. `keys` / the result is the
     // CFE key record (the bytes export_private_keys returns): opaque to the
     // platform, which stores it and never reads a key out of it. Stateless.
@@ -2346,7 +2285,7 @@ interface OrchestratorCore {
     RegistrationBundleFields get_registration_bundle_fields();
 
 
-    // ── Session crypto (delegation from ClassicCryptoCore) ───────────────────
+    // ── Session crypto ───────────────────────────────────────────────────
 
     [Throws=CryptoError]
     bytes export_private_keys();
