@@ -49,7 +49,8 @@ construct-core/
 │   ├── crypto/                    # cryptographic primitives
 │   │   ├── handshake/             # X3DH key agreement
 │   │   ├── messaging/             # Double Ratchet (+ sparse PQ ratchet, suite 4)
-│   │   ├── suites/                # classic and hybrid CryptoProvider implementations
+│   │   ├── suites/                # the CryptoProvider implementation (X25519/Ed25519)
+│   │   ├── hybrid_signature.rs    # Ed25519 + ML-DSA-65, both must verify
 │   │   ├── provider.rs            # CryptoProvider trait
 │   │   ├── suite_id.rs            # suite ids 1 / 2 / 4 (3 retired)
 │   │   ├── pq_x3dh.rs             # ML-KEM-768 and ML-KEM-1024 keygen / encapsulate / decapsulate

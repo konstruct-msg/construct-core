@@ -83,16 +83,15 @@ pub fn check_kyber_prekey_hybrid_signature(
     created_at: u64,
     signature: Option<&[u8]>,
 ) -> KyberPrekeySignature {
-    use crate::crypto::suites::hybrid::{HYBRID_SIG_PUBLIC_KEY_SIZE, HybridSuiteProvider};
+    use crate::crypto::hybrid_signature;
     let Some(signature) = signature.filter(|s| !s.is_empty()) else {
         return KyberPrekeySignature::Missing;
     };
-    if hybrid_identity_key.len() != HYBRID_SIG_PUBLIC_KEY_SIZE {
+    if hybrid_identity_key.len() != hybrid_signature::PUBLIC_KEY_LEN {
         return KyberPrekeySignature::Invalid;
     }
     let message = kyber_prekey_sign_message_v2(created_at, kyber_public);
-    let key = HybridSuiteProvider::signature_public_key_from_bytes(hybrid_identity_key.to_vec());
-    match HybridSuiteProvider::verify(&key, &message, signature) {
+    match hybrid_signature::verify(hybrid_identity_key, &message, signature) {
         Ok(()) => KyberPrekeySignature::Valid,
         Err(_) => KyberPrekeySignature::Invalid,
     }
@@ -242,10 +241,10 @@ mod tests {
 
     #[test]
     fn the_hybrid_signature_verifies_over_the_same_v2_message() {
-        use crate::crypto::suites::hybrid::HybridSuiteProvider;
+        use crate::crypto::hybrid_signature;
         let pk = vec![9_u8; 1568];
-        let (hsk, hpk) = HybridSuiteProvider::generate_signature_keys().unwrap();
-        let sig = HybridSuiteProvider::sign(&hsk, &kyber_prekey_sign_message_v2(42, &pk)).unwrap();
+        let (hsk, hpk) = hybrid_signature::generate_keypair();
+        let sig = hybrid_signature::sign(&hsk, &kyber_prekey_sign_message_v2(42, &pk)).unwrap();
         assert_eq!(
             check_kyber_prekey_hybrid_signature(&hpk, &pk, 42, Some(&sig)),
             KyberPrekeySignature::Valid
@@ -254,7 +253,7 @@ mod tests {
             check_kyber_prekey_hybrid_signature(&hpk, &pk, 43, Some(&sig)),
             KyberPrekeySignature::Invalid
         );
-        let (_, other) = HybridSuiteProvider::generate_signature_keys().unwrap();
+        let (_, other) = hybrid_signature::generate_keypair();
         assert_eq!(
             check_kyber_prekey_hybrid_signature(&other, &pk, 42, Some(&sig)),
             KyberPrekeySignature::Invalid,

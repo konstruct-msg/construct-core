@@ -27,15 +27,16 @@
 
 use super::{HistoryFailure, ct_eq};
 use crate::byte_reader::{ByteReader, CutShort};
+use crate::crypto::hybrid_signature;
 
 pub const PREFIX_LEN: usize = 4 + 1 + 32 + 1 + 8;
 const EPH: usize = 32;
 const IDENTITY: usize = 32;
-pub const HYBRID_PUBLIC: usize = 32 + 1952;
+pub const HYBRID_PUBLIC: usize = hybrid_signature::PUBLIC_KEY_LEN;
 const ID16: usize = 16;
 const KEY_ID: usize = 4;
 pub const KEM_CT: usize = 1568;
-pub const HYBRID_SIGNATURE: usize = 64 + 3309;
+pub const HYBRID_SIGNATURE: usize = hybrid_signature::SIGNATURE_LEN;
 pub const OPENING_LEN: usize =
     PREFIX_LEN + IDENTITY + HYBRID_PUBLIC + ID16 + ID16 + ID16 + KEY_ID + KEM_CT + HYBRID_SIGNATURE;
 pub const REPLY_LEN: usize = EPH + IDENTITY + HYBRID_PUBLIC + HYBRID_SIGNATURE;
@@ -401,9 +402,7 @@ fn check_pin(identity: &[u8], hybrid: &[u8], pin: &Pin) -> Result<(), HistoryFai
 }
 
 fn check_signature(hybrid: &[u8], message: &[u8], signature: &[u8]) -> Result<(), HistoryFailure> {
-    use crate::crypto::provider::CryptoProvider;
-    use crate::crypto::suites::hybrid::HybridSuiteProvider;
-    HybridSuiteProvider::verify(&hybrid.to_vec(), message, signature)
+    hybrid_signature::verify(hybrid, message, signature)
         .map_err(|_| HistoryFailure::SignatureInvalid)
 }
 

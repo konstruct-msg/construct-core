@@ -54,11 +54,9 @@ use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 
 use super::device_fingerprint::qr_fingerprint;
+use crate::crypto::hybrid_signature;
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
-use crate::crypto::suites::hybrid::{
-    HYBRID_SIG_PUBLIC_KEY_SIZE, HYBRID_SIGNATURE_SIZE, HybridSuiteProvider,
-};
 use crate::device_id::derive_device_id_bytes;
 
 /// Domain separation for the certificate signature. Must stay byte-identical on every client.
@@ -73,7 +71,8 @@ pub const LINK_SECRET_LEN: usize = 32;
 const DEVICE_ID_LEN: usize = 16;
 const X25519_LEN: usize = 32;
 const ED25519_LEN: usize = 32;
-const CERT_LEN: usize = 1 + DEVICE_ID_LEN + 8 + HYBRID_SIG_PUBLIC_KEY_SIZE + HYBRID_SIGNATURE_SIZE;
+const CERT_LEN: usize =
+    1 + DEVICE_ID_LEN + 8 + hybrid_signature::PUBLIC_KEY_LEN + hybrid_signature::SIGNATURE_LEN;
 
 /// A device's public keys as its bundle presents them.
 #[derive(Clone, Copy, Debug)]
@@ -174,8 +173,8 @@ impl DeviceCertificate {
         at += DEVICE_ID_LEN;
         let issued_at = u64::from_be_bytes(bytes[at..at + 8].try_into().ok()?);
         at += 8;
-        let signer_hybrid_public = bytes[at..at + HYBRID_SIG_PUBLIC_KEY_SIZE].to_vec();
-        at += HYBRID_SIG_PUBLIC_KEY_SIZE;
+        let signer_hybrid_public = bytes[at..at + hybrid_signature::PUBLIC_KEY_LEN].to_vec();
+        at += hybrid_signature::PUBLIC_KEY_LEN;
         let signature = bytes[at..].to_vec();
         Some(Self {
             signer_device_id,
@@ -243,7 +242,7 @@ fn link_proof_mac(secret: &[u8], identity_public: &[u8], hybrid_public: &[u8]) -
 fn check_keys(keys: &DeviceKeys<'_>) -> Result<[u8; DEVICE_ID_LEN], CertError> {
     if keys.identity_public.len() != X25519_LEN
         || keys.verifying_key.len() != ED25519_LEN
-        || keys.hybrid_public.len() != HYBRID_SIG_PUBLIC_KEY_SIZE
+        || keys.hybrid_public.len() != hybrid_signature::PUBLIC_KEY_LEN
     {
         return Err(CertError::KeysMalformed);
     }
@@ -292,7 +291,7 @@ pub fn issue(
 ) -> Result<Vec<u8>, CertError> {
     let subject_id = check_keys(subject)?;
     check_evidence(subject, evidence)?;
-    if signer_hybrid_public.len() != HYBRID_SIG_PUBLIC_KEY_SIZE {
+    if signer_hybrid_public.len() != hybrid_signature::PUBLIC_KEY_LEN {
         return Err(CertError::SigningFailed);
     }
     let signer_id = derive_device_id_bytes(signer_identity_public);
@@ -301,7 +300,7 @@ pub fn issue(
     }
     let message = certificate_message(&signer_id, &subject_id, subject, issued_at);
     let signature = sign(&message).ok_or(CertError::SigningFailed)?;
-    if signature.len() != HYBRID_SIGNATURE_SIZE {
+    if signature.len() != hybrid_signature::SIGNATURE_LEN {
         return Err(CertError::SigningFailed);
     }
     Ok(DeviceCertificate {
@@ -411,14 +410,14 @@ fn vouching_signer(
         &device.keys,
         cert.issued_at,
     );
-    HybridSuiteProvider::verify(&cert.signer_hybrid_public, &message, &cert.signature).ok()?;
+    hybrid_signature::verify(&cert.signer_hybrid_public, &message, &cert.signature).ok()?;
     Some(signer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::suites::hybrid::hybrid_signature_keypair_from_seeds;
+    use crate::crypto::hybrid_signature;
     use ed25519_dalek::{Signer, SigningKey};
 
     /// A device with deterministic keys: X25519 identity, Ed25519 verifying key, hybrid key and
@@ -437,7 +436,7 @@ mod tests {
             let identity = x25519_dalek::PublicKey::from(&x).as_bytes().to_vec();
             let ed = SigningKey::from_bytes(&[seed.wrapping_add(100); 32]);
             let (hybrid_private, hybrid_public) =
-                hybrid_signature_keypair_from_seeds(&[seed.wrapping_add(50); 32], &[seed; 32]);
+                hybrid_signature::keypair_from_seeds(&[seed.wrapping_add(50); 32], &[seed; 32]);
             use crate::crypto::keys::KeyManager;
             let bind = KeyManager::<ClassicSuiteProvider>::build_hybrid_identity_bind_message(
                 &hybrid_public,
@@ -477,7 +476,7 @@ mod tests {
                 &subject.keys(),
                 &LinkEvidence::QrFingerprint(&fp),
                 1_790_000_000,
-                |m| HybridSuiteProvider::sign(&self.hybrid_private, m).ok(),
+                |m| hybrid_signature::sign(&self.hybrid_private, m).ok(),
             )
             .unwrap()
         }
@@ -507,7 +506,7 @@ mod tests {
                 &keys,
                 &LinkEvidence::QrFingerprint(&fp),
                 1_790_000_000,
-                |m| HybridSuiteProvider::sign(&signer.hybrid_private, m).ok(),
+                |m| hybrid_signature::sign(&signer.hybrid_private, m).ok(),
             )
         };
         assert!(issue_with(subject.keys()).is_ok());
@@ -550,7 +549,7 @@ mod tests {
             &new.keys(),
             &LinkEvidence::QrFingerprint(&fp_of_other),
             0,
-            |m| HybridSuiteProvider::sign(&old.hybrid_private, m).ok(),
+            |m| hybrid_signature::sign(&old.hybrid_private, m).ok(),
         );
         assert_eq!(refused, Err(CertError::EvidenceMismatch));
     }
@@ -560,7 +559,7 @@ mod tests {
         let (old, new, other) = (TestDevice::new(1), TestDevice::new(2), TestDevice::new(3));
         let secret = [7u8; LINK_SECRET_LEN];
         let proof = link_key_proof(&secret, &new.identity, &new.hybrid_public).unwrap();
-        let sign = |m: &[u8]| HybridSuiteProvider::sign(&old.hybrid_private, m).ok();
+        let sign = |m: &[u8]| hybrid_signature::sign(&old.hybrid_private, m).ok();
 
         let issued = issue(
             &old.identity,
@@ -625,7 +624,7 @@ mod tests {
             &mixed,
             &LinkEvidence::QrFingerprint(&fp),
             0,
-            |m| HybridSuiteProvider::sign(&old.hybrid_private, m).ok(),
+            |m| hybrid_signature::sign(&old.hybrid_private, m).ok(),
         );
         assert_eq!(refused, Err(CertError::BindingInvalid));
     }
@@ -640,7 +639,7 @@ mod tests {
             &old.keys(),
             &LinkEvidence::QrFingerprint(&fp),
             0,
-            |m| HybridSuiteProvider::sign(&old.hybrid_private, m).ok(),
+            |m| hybrid_signature::sign(&old.hybrid_private, m).ok(),
         );
         assert_eq!(refused, Err(CertError::SignerIsSubject));
     }
@@ -734,7 +733,7 @@ mod tests {
             signer_device_id: derive_device_id_bytes(&a.identity),
             issued_at: 0,
             signer_hybrid_public: r.hybrid_public.clone(),
-            signature: HybridSuiteProvider::sign(&r.hybrid_private, &message).unwrap(),
+            signature: hybrid_signature::sign(&r.hybrid_private, &message).unwrap(),
         }
         .encode();
         let idb = b.id();

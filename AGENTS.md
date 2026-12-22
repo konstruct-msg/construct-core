@@ -113,11 +113,13 @@ the same change, or is removed.
   `store` the local store; `server-trust` the server signature format; `rules` the client rules
   (`construct-rules`, depends on `serde` only — the core owns their format, `rule_state`). A crate
   below the core never depends on it; the core re-exports what a client needs.
-- **Crypto-Agility.** `CryptoProvider` is the abstraction (Classic: X25519/Ed25519; Hybrid:
-  Ed25519 + ML-DSA-65), but every session is built on `ClassicSuiteProvider`. Post-quantum comes
-  from PQXDH v2 (mandatory ML-KEM-1024 in the initial key; `crypto::kyber_prekeys`,
-  `orchestration::pq_prekey_plan`) and the suite-3 sparse ML-KEM-768 ratchet, not from swapping
-  the provider. Secrets use `Zeroize`.
+- **Crypto-Agility.** Signature, handshake and ratchet change independently; what a session runs is
+  its `SuiteID`, known at run time, and moving to another is a new handshake
+  (`decisions/crypto-suite-extensibility.md`). `CryptoProvider` is fixed at compile time and has one
+  implementation, `ClassicSuiteProvider` (X25519/Ed25519): do not add a second to get a new
+  algorithm. Post-quantum is PQXDH v2 (mandatory ML-KEM-1024 in the initial key;
+  `crypto::kyber_prekeys`, `orchestration::pq_prekey_plan`), the suite-4 sparse ML-KEM-768 ratchet
+  and `crypto::hybrid_signature` (Ed25519 + ML-DSA-65). Secrets use `Zeroize`.
 - **Identity space.** This crate speaks `CryptoDeviceId` only (`contact_id` everywhere;
   `set_local_user_id` is the one seam). It never learns `ServerUserId` — the client translates
   account → devices and hands over the set.

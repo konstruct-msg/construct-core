@@ -26,13 +26,10 @@
 //!
 //! The bytes — what a root and a server key sign, the delegation encoding, key ids — are the
 //! `construct-server-trust` crate, shared with the server and the root tool so that no side
-//! rebuilds them. This module adds the signature (this crate's hybrid suite) and the decisions.
+//! rebuilds them. This module adds the signature (`crypto::hybrid_signature`) and the decisions.
 
 use crate::crypto::SecretBytes;
-use crate::crypto::provider::CryptoProvider;
-use crate::crypto::suites::hybrid::{
-    HYBRID_SIG_PUBLIC_KEY_SIZE, HYBRID_SIGNATURE_SIZE, HybridSuiteProvider,
-};
+use crate::crypto::hybrid_signature;
 
 pub use construct_server_trust::{
     DELEGATION_LEN, Delegation, KID_LEN, Kid, MAX_DELIVERY_AGE_SECS, Purpose,
@@ -41,8 +38,10 @@ pub use construct_server_trust::{
 };
 
 // The format crate states the hybrid sizes for its encoding; the suite is what produces them.
-const _: () = assert!(construct_server_trust::HYBRID_PUBLIC_KEY_LEN == HYBRID_SIG_PUBLIC_KEY_SIZE);
-const _: () = assert!(construct_server_trust::HYBRID_SIGNATURE_LEN == HYBRID_SIGNATURE_SIZE);
+const _: () =
+    assert!(construct_server_trust::HYBRID_PUBLIC_KEY_LEN == hybrid_signature::PUBLIC_KEY_LEN);
+const _: () =
+    assert!(construct_server_trust::HYBRID_SIGNATURE_LEN == hybrid_signature::SIGNATURE_LEN);
 
 /// The roots this build trusts, as hex of the 1984-byte hybrid public key: the primary first,
 /// then the backup. Empty until the root ceremony (manual §3.1) — with no root, no delegation is
@@ -91,7 +90,7 @@ pub fn issue_delegation(
     not_after: i64,
     public_key: &[u8],
 ) -> Result<Delegation, TrustError> {
-    if public_key.len() != HYBRID_SIG_PUBLIC_KEY_SIZE || not_before >= not_after {
+    if public_key.len() != hybrid_signature::PUBLIC_KEY_LEN || not_before >= not_after {
         return Err(TrustError::Malformed);
     }
     let mut d = Delegation {
@@ -101,7 +100,7 @@ pub fn issue_delegation(
         public_key: public_key.to_vec(),
         root_signature: Vec::new(),
     };
-    d.root_signature = HybridSuiteProvider::sign(root_private_key, &d.signable())
+    d.root_signature = hybrid_signature::sign(root_private_key, &d.signable())
         .map_err(|_| TrustError::Malformed)?;
     Ok(d)
 }
@@ -114,7 +113,7 @@ pub fn verify_rooted(delegation: &Delegation, roots: &[Vec<u8>]) -> Result<(), T
     let message = delegation.signable();
     if roots
         .iter()
-        .any(|root| HybridSuiteProvider::verify(root, &message, &delegation.root_signature).is_ok())
+        .any(|root| hybrid_signature::verify(root, &message, &delegation.root_signature).is_ok())
     {
         Ok(())
     } else {
@@ -131,7 +130,7 @@ pub fn sign_as_server(
     body: &[u8],
 ) -> Result<Vec<u8>, TrustError> {
     let message = server_signable(purpose, &kid_of(public_key), body);
-    HybridSuiteProvider::sign(private_key, &message).map_err(|_| TrustError::Malformed)
+    hybrid_signature::sign(private_key, &message).map_err(|_| TrustError::Malformed)
 }
 
 /// The server keys this client accepts: the pinned roots and the delegations admitted under them.
@@ -211,7 +210,7 @@ impl ServerKeyRing {
         };
         // One key under the kid, whatever its windows: the kid is the key.
         let message = server_signable(purpose, kid, body);
-        HybridSuiteProvider::verify(&key.public_key, &message, signature)
+        hybrid_signature::verify(&key.public_key, &message, signature)
             .map_err(|_| TrustError::BadSignature)?;
         // The window that holds the date; the latest to close, when several do.
         let Some(not_after) = for_purpose
@@ -238,7 +237,7 @@ pub mod root_words {
     use zeroize::Zeroizing;
 
     use crate::crypto::SecretBytes;
-    use crate::crypto::suites::hybrid::hybrid_signature_keypair_from_seeds;
+    use crate::crypto::hybrid_signature;
 
     /// Number of words a root is written as.
     pub const WORD_COUNT: usize = 48;
@@ -274,7 +273,7 @@ pub mod root_words {
 
     /// The hybrid keypair 64 seed bytes determine: `(private, public)`.
     pub fn keypair(seeds: &[u8; 64]) -> (SecretBytes, Vec<u8>) {
-        hybrid_signature_keypair_from_seeds(
+        hybrid_signature::keypair_from_seeds(
             seeds[..32].try_into().expect("32"),
             seeds[32..].try_into().expect("32"),
         )
@@ -284,13 +283,13 @@ pub mod root_words {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::suites::hybrid::hybrid_signature_keypair_from_seeds;
+    use crate::crypto::hybrid_signature;
 
     const T0: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
 
     fn key(seed: u8) -> (SecretBytes, Vec<u8>) {
-        hybrid_signature_keypair_from_seeds(&[seed; 32], &[seed.wrapping_add(1); 32])
+        hybrid_signature::keypair_from_seeds(&[seed; 32], &[seed.wrapping_add(1); 32])
     }
 
     struct Setup {
@@ -641,8 +640,8 @@ mod tests {
     #[ignore]
     fn write_server_trust_vectors() {
         let out = std::env::var("KNST_SERVER_TRUST_OUT").expect("KNST_SERVER_TRUST_OUT");
-        let (root_sk, root_pk) = hybrid_signature_keypair_from_seeds(&V_ROOT.0, &V_ROOT.1);
-        let (server_sk, server_pk) = hybrid_signature_keypair_from_seeds(&V_SERVER.0, &V_SERVER.1);
+        let (root_sk, root_pk) = hybrid_signature::keypair_from_seeds(&V_ROOT.0, &V_ROOT.1);
+        let (server_sk, server_pk) = hybrid_signature::keypair_from_seeds(&V_SERVER.0, &V_SERVER.1);
         let d = issue_delegation(
             &root_sk,
             Purpose::SenderCert,
@@ -747,8 +746,8 @@ mod tests {
     #[test]
     fn the_vectors_bytes_are_rebuilt_exactly() {
         let v = vectors();
-        let (_, root_pk) = hybrid_signature_keypair_from_seeds(&V_ROOT.0, &V_ROOT.1);
-        let (_, server_pk) = hybrid_signature_keypair_from_seeds(&V_SERVER.0, &V_SERVER.1);
+        let (_, root_pk) = hybrid_signature::keypair_from_seeds(&V_ROOT.0, &V_ROOT.1);
+        let (_, server_pk) = hybrid_signature::keypair_from_seeds(&V_SERVER.0, &V_SERVER.1);
         assert_eq!(unhex(&v["root"]["public_key"]), root_pk);
         assert_eq!(unhex(&v["server_key"]["public_key"]), server_pk);
         assert_eq!(unhex(&v["server_key"]["kid"]), kid_of(&server_pk));
