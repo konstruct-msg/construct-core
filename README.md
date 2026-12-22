@@ -138,6 +138,20 @@ the [Releases page](https://github.com/konstruct-msg/construct-core/releases)
 under the relevant `vX.Y.Z` tag. The `latest` tag is rolling and always
 points at the freshest `main`.
 
+### When GitHub has no Mac for the release
+
+A release waits for one macOS job, and a job no machine picks up in 15 minutes is cancelled. Re-run it
+first; if that goes on, finish the release on a Mac:
+
+```bash
+scripts/release_from_mac.py check     # may the tip of main be released from here?
+scripts/release_from_mac.py publish   # build the Apple half, add CI's Android build, publish v<stamp>
+```
+
+It needs CI's tests and Android build of that commit to be green, builds from a fresh checkout of it, and
+says in the release notes what was not built by CI. `rehearse` builds the current commit and publishes
+nothing. The rolling `latest` is left to CI.
+
 ## Cryptography
 
 Names follow NIST FIPS; informal names in parens.
