@@ -83,12 +83,8 @@ fn open(alice: &mut Orchestrator, bob: &mut Orchestrator, with_otpk: bool) {
 
 /// A hybrid key other than the one `device` holds — and with it another KEM identity key.
 fn another_hybrid_key() -> Vec<u8> {
-    use crate::crypto::suites::hybrid::HybridSuiteProvider;
-    HybridSuiteProvider::generate_signature_keys()
-        .unwrap()
-        .0
-        .as_ref()
-        .to_vec()
+    use crate::crypto::hybrid_signature;
+    hybrid_signature::generate_keypair().0.as_ref().to_vec()
 }
 
 fn saves_the_record(actions: &[Action], contact_id: &str) -> bool {

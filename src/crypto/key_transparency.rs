@@ -739,14 +739,14 @@ mod tests {
 
         mod delegated_head {
             use super::*;
+            use crate::crypto::hybrid_signature;
             use crate::crypto::server_trust::{
                 Purpose, ServerKeyRing, issue_delegation, kid_of, kt_head_body, sign_as_server,
             };
-            use crate::crypto::suites::hybrid::hybrid_signature_keypair_from_seeds;
 
             fn rooted(ed: &SigningKey) -> (ServerTrust, (crate::crypto::SecretBytes, Vec<u8>)) {
-                let (root_sk, root_pk) = hybrid_signature_keypair_from_seeds(&[1; 32], &[2; 32]);
-                let key = hybrid_signature_keypair_from_seeds(&[3; 32], &[4; 32]);
+                let (root_sk, root_pk) = hybrid_signature::keypair_from_seeds(&[1; 32], &[2; 32]);
+                let key = hybrid_signature::keypair_from_seeds(&[3; 32], &[4; 32]);
                 let d = issue_delegation(&root_sk, Purpose::KtHead, NOW - 10, NOW + 10, &key.1)
                     .unwrap();
                 let mut ring = ServerKeyRing::new(vec![root_pk]);

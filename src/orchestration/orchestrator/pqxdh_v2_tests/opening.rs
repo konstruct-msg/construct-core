@@ -413,8 +413,7 @@ fn a_changed_hybrid_identity_is_refused_across_a_restart() {
 
     let (x3dh, mut kyber) = bundle_of(&mut bob, false);
     // Bob's Ed25519 key binds a hybrid key that is not his.
-    let (_, foreign) =
-        crate::crypto::suites::hybrid::HybridSuiteProvider::generate_signature_keys().unwrap();
+    let (_, foreign) = crate::crypto::hybrid_signature::generate_keypair();
     let km = bob.lifecycle.client.key_manager();
     let bind = KeyManager::<ClassicSuiteProvider>::build_hybrid_identity_bind_message(&foreign);
     kyber.hybrid_identity_signature =

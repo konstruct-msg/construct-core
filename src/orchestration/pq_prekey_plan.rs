@@ -227,11 +227,11 @@ fn check_prekey(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::hybrid_signature;
     use crate::crypto::keys::KeyManager;
     use crate::crypto::kyber_prekey_auth::kyber_prekey_sign_message_v2;
     use crate::crypto::provider::CryptoProvider;
     use crate::crypto::suites::classic::ClassicSuiteProvider;
-    use crate::crypto::suites::hybrid::HybridSuiteProvider;
 
     const NOW: u64 = 1_800_000_000;
 
@@ -255,7 +255,7 @@ mod tests {
     impl Peer {
         fn new() -> Self {
             let (sk, vk) = ClassicSuiteProvider::generate_signature_keys().unwrap();
-            let (hsk, hpk) = HybridSuiteProvider::generate_signature_keys().unwrap();
+            let (hsk, hpk) = hybrid_signature::generate_keypair();
             let bind = KeyManager::<ClassicSuiteProvider>::build_hybrid_identity_bind_message(&hpk);
             let binding = ClassicSuiteProvider::sign(&sk, &bind).unwrap();
             Self {
@@ -274,7 +274,7 @@ mod tests {
             Prekey {
                 id,
                 sig: ClassicSuiteProvider::sign(&sk, &msg).unwrap(),
-                hsig: HybridSuiteProvider::sign(&self.hsk, &msg).unwrap(),
+                hsig: hybrid_signature::sign(&self.hsk, &msg).unwrap(),
                 public,
                 created_at,
             }

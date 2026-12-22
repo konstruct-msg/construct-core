@@ -619,10 +619,8 @@ mod tests {
 
     impl TestDevice {
         fn new(kyber_id: u32) -> Self {
-            use crate::crypto::provider::CryptoProvider;
-            use crate::crypto::suites::hybrid::HybridSuiteProvider;
-            let (hybrid_private, hybrid_public) =
-                HybridSuiteProvider::generate_signature_keys().unwrap();
+            use crate::crypto::hybrid_signature;
+            let (hybrid_private, hybrid_public) = hybrid_signature::generate_keypair();
             let (kyber_seed, kyber_public) = crate::crypto::pq_x3dh::mlkem1024_generate().unwrap();
             Self {
                 identity: x25519_dalek::StaticSecret::random_from_rng(rand::rngs::OsRng),
@@ -655,9 +653,8 @@ mod tests {
             Ok(self.kyber_id)
         }
         fn sign_hybrid(&self, message: &[u8]) -> Result<Vec<u8>, HistoryFailure> {
-            use crate::crypto::provider::CryptoProvider;
-            use crate::crypto::suites::hybrid::HybridSuiteProvider;
-            HybridSuiteProvider::sign(&self.hybrid_private, message)
+            use crate::crypto::hybrid_signature;
+            hybrid_signature::sign(&self.hybrid_private, message)
                 .map_err(|_| HistoryFailure::SignatureInvalid)
         }
         fn kyber_decapsulate(

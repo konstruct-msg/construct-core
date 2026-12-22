@@ -451,31 +451,22 @@ impl<P: CryptoProvider> KeyManager<P> {
         msg
     }
 
-    /// Ensure a hybrid signature keypair exists. If absent, generate using the
-    /// fixed hybrid suite (same as the free hybridSignatureKeygen primitive) and
-    /// store. Returns the public key (1984 B).
+    /// Our hybrid signature public key (1984 B); the pair is generated on the first call.
     pub fn ensure_hybrid_signature_key(&mut self) -> Result<Vec<u8>> {
         if self.hybrid_sig_priv.is_none() {
-            // Use the same generation as the stateless hybrid provider.
-            let (priv_key, pub_key) =
-                crate::crypto::suites::hybrid::HybridSuiteProvider::generate_signature_keys()
-                    .map_err(ConstructError::Crypto)?;
-            self.hybrid_sig_priv = Some(priv_key);
-            return Ok(pub_key);
+            let (private, public) = crate::crypto::hybrid_signature::generate_keypair();
+            self.hybrid_sig_priv = Some(private);
+            return Ok(public);
         }
-        // Derive pub from stored priv (embedded pk or re-derive).
-        let priv_key = self.hybrid_sig_priv.as_ref().unwrap();
-        crate::crypto::suites::hybrid::HybridSuiteProvider::from_signature_private_to_public(
-            priv_key,
-        )
-        .map_err(ConstructError::Crypto)
+        let private = self.hybrid_sig_priv.as_ref().unwrap();
+        crate::crypto::hybrid_signature::public_key(private).map_err(ConstructError::Crypto)
     }
 
     /// Return the hybrid public key if one has been ensured/generated, else None.
     pub fn hybrid_signature_public_key(&self) -> Option<Vec<u8>> {
-        self.hybrid_sig_priv.as_ref().and_then(|p| {
-            crate::crypto::suites::hybrid::HybridSuiteProvider::from_signature_private_to_public(p).ok()
-        })
+        self.hybrid_sig_priv
+            .as_ref()
+            .and_then(|p| crate::crypto::hybrid_signature::public_key(p).ok())
     }
 
     /// Sign with the hybrid key (if present). Returns 3373 B hybrid signature.
@@ -486,8 +477,7 @@ impl<P: CryptoProvider> KeyManager<P> {
                 "Hybrid signature key not initialized (call ensure first)".to_string(),
             ))
         })?;
-        crate::crypto::suites::hybrid::HybridSuiteProvider::sign(priv_key, message)
-            .map_err(ConstructError::Crypto)
+        crate::crypto::hybrid_signature::sign(priv_key, message).map_err(ConstructError::Crypto)
     }
 
     /// Ensure the hybrid key (if needed) and return a hybrid signature over the
@@ -503,12 +493,12 @@ impl<P: CryptoProvider> KeyManager<P> {
     /// Import a previously generated hybrid sig private key (from CFE restore).
     pub fn set_hybrid_signature_private(&mut self, priv_bytes: Vec<u8>) -> Result<()> {
         // Validate size early.
-        if priv_bytes.len() != crate::crypto::suites::hybrid::HYBRID_SIG_SECRET_KEY_SIZE {
+        if priv_bytes.len() != crate::crypto::hybrid_signature::PRIVATE_KEY_LEN {
             return Err(ConstructError::Crypto(
                 crate::error::CryptoError::InvalidInputError(format!(
                     "hybrid sig priv size {} != {}",
                     priv_bytes.len(),
-                    crate::crypto::suites::hybrid::HYBRID_SIG_SECRET_KEY_SIZE
+                    crate::crypto::hybrid_signature::PRIVATE_KEY_LEN
                 )),
             ));
         }
@@ -531,20 +521,13 @@ impl<P: CryptoProvider> KeyManager<P> {
     /// carried by restore. The X25519 identity would not do as the source: a quantum adversary
     /// recovers it from its public half, and this key with it.
     fn kem_identity_seed(&self) -> Result<crate::crypto::SecretBytes> {
-        use crate::crypto::suites::hybrid::{ED25519_SECRET_KEY_SIZE, ML_DSA_65_SECRET_KEY_SIZE};
         let hybrid = self.hybrid_sig_priv.as_ref().ok_or_else(|| {
             ConstructError::Crypto(crate::error::CryptoError::Other(
                 "KEM identity: no hybrid signature key to derive it from".to_string(),
             ))
         })?;
-        let mldsa_seed = hybrid
-            .expose()
-            .get(ED25519_SECRET_KEY_SIZE..ED25519_SECRET_KEY_SIZE + ML_DSA_65_SECRET_KEY_SIZE)
-            .ok_or_else(|| {
-                ConstructError::Crypto(crate::error::CryptoError::Other(
-                    "KEM identity: hybrid signature key too short".to_string(),
-                ))
-            })?;
+        let mldsa_seed =
+            crate::crypto::hybrid_signature::mldsa_seed(hybrid).map_err(ConstructError::Crypto)?;
         let seed = P::hkdf_derive_key(
             &[],
             mldsa_seed,
@@ -1090,12 +1073,9 @@ mod tests {
     }
 
     mod restore {
-        use crate::crypto::CryptoProvider;
+        use crate::crypto::hybrid_signature;
         use crate::crypto::keys::*;
         use crate::crypto::suites::classic::ClassicSuiteProvider;
-        use crate::crypto::suites::hybrid::{
-            HybridSuiteProvider, hybrid_signature_keypair_from_seeds,
-        };
 
         type Km = KeyManager<ClassicSuiteProvider>;
 
@@ -1239,9 +1219,9 @@ mod tests {
             let sig = km.sign_hybrid_prekey(0x01, &prekey).unwrap();
             let public = km.hybrid_signature_public_key().unwrap();
             let message = Km::build_x3dh_sign_message(0x01, &prekey);
-            assert!(HybridSuiteProvider::verify(&public, &message, &sig).is_ok());
+            assert!(hybrid_signature::verify(&public, &message, &sig).is_ok());
             assert!(
-                HybridSuiteProvider::verify(
+                hybrid_signature::verify(
                     &public,
                     &Km::build_x3dh_sign_message(0x01, &[0; 32]),
                     &sig
@@ -1260,7 +1240,7 @@ mod tests {
             use hkdf::Hkdf;
             use sha2::Sha256;
             let mut km = initialized();
-            let (private, _) = hybrid_signature_keypair_from_seeds(&[1; 32], &[2; 32]);
+            let (private, _) = hybrid_signature::keypair_from_seeds(&[1; 32], &[2; 32]);
             km.set_hybrid_signature_private(private.expose().to_vec())
                 .unwrap();
             let mut seed = [0u8; crate::crypto::pq_x3dh::MLKEM_SEED_SIZE];
