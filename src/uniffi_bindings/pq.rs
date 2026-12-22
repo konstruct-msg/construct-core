@@ -49,7 +49,7 @@ pub fn mldsa65_keygen() -> Result<MLDSAKeyPair, CryptoError> {
     let pk_enc = sk.verifying_key().encode(); // 1952 bytes
     Ok(MLDSAKeyPair {
         // Store the 32-byte signing seed (the expanded 4032-byte key is re-derived
-        // on demand at sign time). Matches the hybrid suite + construct-server.
+        // on demand at sign time). Matches `crypto::hybrid_signature` and construct-server.
         secret_key: seed.to_vec(),
         public_key: pk_enc.as_slice().to_vec(),
     })
@@ -92,10 +92,8 @@ pub fn mldsa65_verify(
 
 /// Generate a hybrid (Ed25519 + ML-DSA-65) signature keypair.
 pub fn hybrid_signature_keygen() -> Result<HybridSignatureKeyPair, CryptoError> {
-    use crate::crypto::provider::CryptoProvider;
-    use crate::crypto::suites::hybrid::HybridSuiteProvider;
-    let (sk, pk) = HybridSuiteProvider::generate_signature_keys()
-        .map_err(|_| CryptoError::InitializationFailed)?;
+    use crate::crypto::hybrid_signature;
+    let (sk, pk) = hybrid_signature::generate_keypair();
     Ok(HybridSignatureKeyPair {
         private_key: sk.into_vec(),
         public_key: pk,
@@ -104,13 +102,12 @@ pub fn hybrid_signature_keygen() -> Result<HybridSignatureKeyPair, CryptoError> 
 
 /// Sign a message with a hybrid private key (Ed25519 + ML-DSA-65).
 pub fn hybrid_sign(private_key: Vec<u8>, message: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
-    use crate::crypto::provider::CryptoProvider;
-    use crate::crypto::suites::hybrid::HybridSuiteProvider;
-    HybridSuiteProvider::sign(&crate::crypto::SecretBytes::new(private_key), &message).map_err(
-        |e| CryptoError::EncryptionFailed {
+    use crate::crypto::hybrid_signature;
+    hybrid_signature::sign(&crate::crypto::SecretBytes::new(private_key), &message).map_err(|e| {
+        CryptoError::EncryptionFailed {
             detail: format!("Hybrid sign failed: {e}"),
-        },
-    )
+        }
+    })
 }
 
 /// Verify a hybrid signature (both Ed25519 and ML-DSA-65 must be valid).
@@ -119,9 +116,8 @@ pub fn hybrid_verify(
     message: Vec<u8>,
     signature: Vec<u8>,
 ) -> Result<bool, CryptoError> {
-    use crate::crypto::provider::CryptoProvider;
-    use crate::crypto::suites::hybrid::HybridSuiteProvider;
-    match HybridSuiteProvider::verify(&public_key, &message, &signature) {
+    use crate::crypto::hybrid_signature;
+    match hybrid_signature::verify(&public_key, &message, &signature) {
         Ok(()) => Ok(true),
         Err(_) => Ok(false),
     }
@@ -129,10 +125,7 @@ pub fn hybrid_verify(
 
 /// Derive the hybrid public key from a hybrid private key.
 pub fn hybrid_public_key_from_private(private_key: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
-    use crate::crypto::provider::CryptoProvider;
-    use crate::crypto::suites::hybrid::HybridSuiteProvider;
-    HybridSuiteProvider::from_signature_private_to_public(&crate::crypto::SecretBytes::new(
-        private_key,
-    ))
-    .map_err(|_e| CryptoError::InvalidKeyData)
+    use crate::crypto::hybrid_signature;
+    hybrid_signature::public_key(&crate::crypto::SecretBytes::new(private_key))
+        .map_err(|_e| CryptoError::InvalidKeyData)
 }

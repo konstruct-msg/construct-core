@@ -88,8 +88,8 @@ pub mod social_recovery;
 
 pub mod pq_x3dh;
 
-/// Post-quantum hybrid crypto suite (Ed25519 + ML-DSA-65).
-pub use crate::crypto::suites::hybrid;
+/// Ed25519 + ML-DSA-65 over one message
+pub mod hybrid_signature;
 
 // ============================================================================
 // Re-exports для удобства

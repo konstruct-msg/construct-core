@@ -1,11 +1,12 @@
-//! Defines the CryptoProvider trait for crypto-agility.
+//! `CryptoProvider`: the primitives the X25519 handshake and ratchet are written over.
 
 use crate::error::CryptoError;
 use core::fmt::Debug;
 use zeroize::Zeroize;
 
-/// Trait that formalizes all cryptographic operations for a specific cipher suite.
-/// This enables crypto-agility by allowing different implementations (e.g., classic, PQ-hybrid).
+/// The primitives of one cipher suite, fixed at compile time. A session's suite is known only at
+/// run time, so agility does not come from here: `SuiteID` on the wire and in the session record
+/// carries it (construct-docs `decisions/crypto-suite-extensibility.md`).
 pub trait CryptoProvider: Send + Sync + 'static {
     // Associated types for key representation (using Vec<u8> for flexibility)
     type KemPublicKey: AsRef<[u8]> + Debug + Clone + 'static;
@@ -58,10 +59,6 @@ pub trait CryptoProvider: Send + Sync + 'static {
         message: &[u8],
         signature: &[u8],
     ) -> Result<(), CryptoError>;
-
-    /// Encapsulates a shared secret using the recipient's KEM public key.
-    /// Returns the encapsulated ciphertext and the shared secret.
-    fn kem_encapsulate(public_key: &Self::KemPublicKey) -> Result<(Vec<u8>, Vec<u8>), CryptoError>;
 
     /// Decapsulates a shared secret using the recipient's KEM private key and the encapsulated ciphertext.
     fn kem_decapsulate(

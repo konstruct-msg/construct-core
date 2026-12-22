@@ -18,8 +18,7 @@ use sha2::{Digest, Sha256, Sha512};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::SecretBytes;
-use crate::crypto::provider::CryptoProvider;
-use crate::crypto::suites::hybrid::{HybridSuiteProvider, hybrid_signature_keypair_from_seeds};
+use crate::crypto::hybrid_signature;
 use crate::utils::error::{ConstructError, Result};
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -88,7 +87,7 @@ pub struct RecoverySigned {
 }
 
 /// The hybrid recovery key a mnemonic determines: `(private, public)`, in the formats of
-/// `hybrid_signature_keypair_from_seeds`.
+/// `hybrid_signature::keypair_from_seeds`.
 ///
 /// The Ed25519 half is the key phrases had before there was a hybrid: every phrase already written
 /// down keeps it, and the account keeps the address it names. The ML-DSA-65 seed is
@@ -102,7 +101,7 @@ pub fn derive_hybrid_recovery_key(mnemonic: &str) -> Result<(SecretBytes, Vec<u8
         .expand(&[], &mut mldsa_seed)
         .expect("32 bytes is a valid HKDF-SHA256 length");
     seed.zeroize();
-    let pair = hybrid_signature_keypair_from_seeds(&ed25519, &mldsa_seed);
+    let pair = hybrid_signature::keypair_from_seeds(&ed25519, &mldsa_seed);
     mldsa_seed.zeroize();
     Ok(pair)
 }
@@ -150,7 +149,7 @@ fn sign_hybrid(
     public_key: Vec<u8>,
     message: &[u8],
 ) -> Result<RecoverySigned> {
-    let signature = HybridSuiteProvider::sign(&private_key, message)
+    let signature = hybrid_signature::sign(&private_key, message)
         .map_err(|e| ConstructError::InternalError(format!("recovery signature: {e}")))?;
     Ok(RecoverySigned {
         public_key,
@@ -309,7 +308,7 @@ mod tests {
         "21b05aea41785ddbdbcf9cb6c58744bc1cdc04559c674d053ee37b99a532f51d";
 
     fn signed_verifies(signed: &RecoverySigned, message: &[u8]) -> bool {
-        HybridSuiteProvider::verify(&signed.public_key, message, &signed.signature).is_ok()
+        hybrid_signature::verify(&signed.public_key, message, &signed.signature).is_ok()
     }
 
     #[test]

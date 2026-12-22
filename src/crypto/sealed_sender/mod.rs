@@ -865,10 +865,10 @@ mod tests {
 
     mod hybrid {
         use super::*;
+        use crate::crypto::hybrid_signature;
         use crate::crypto::server_trust::{
             Purpose, ServerKeyRing, issue_delegation, kid_of, sender_cert_body, sign_as_server,
         };
-        use crate::crypto::suites::hybrid::hybrid_signature_keypair_from_seeds;
 
         const DAY: i64 = 86_400;
 
@@ -881,8 +881,8 @@ mod tests {
         }
 
         fn fixture() -> Fixture {
-            let (root_sk, root_pk) = hybrid_signature_keypair_from_seeds(&[1; 32], &[2; 32]);
-            let key = hybrid_signature_keypair_from_seeds(&[3; 32], &[4; 32]);
+            let (root_sk, root_pk) = hybrid_signature::keypair_from_seeds(&[1; 32], &[2; 32]);
+            let key = hybrid_signature::keypair_from_seeds(&[3; 32], &[4; 32]);
             let d = issue_delegation(
                 &root_sk,
                 Purpose::SenderCert,

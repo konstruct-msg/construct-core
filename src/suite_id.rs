@@ -24,7 +24,9 @@ impl SuiteID {
     /// Classic suite: X25519 + Ed25519 + ChaCha20-Poly1305 + HKDF-SHA256
     pub const CLASSIC: Self = Self(1);
 
-    /// Post-Quantum Hybrid suite: X25519+ML-KEM-768 + Ed25519+ML-DSA-65 + ChaCha20-Poly1305 + HKDF-SHA256
+    /// Reserved: planned as X25519+ML-KEM-768 with Ed25519+ML-DSA-65, never opened a session. The
+    /// post-quantum parts came as PQXDH v2, `PQ_RATCHET` and `crypto::hybrid_signature` instead.
+    /// Served bundles may still name it, so the number is not reused.
     pub const PQ_HYBRID: Self = Self(2);
 
     /// Classic X25519 Double Ratchet + sparse continuous ML-KEM-768 ratchet whose epoch secret
@@ -73,7 +75,7 @@ impl SuiteID {
         self.0 == 1
     }
 
-    /// Check if this is the post-quantum hybrid suite
+    /// Check if this is the reserved hybrid suite
     pub const fn is_pq_hybrid(self) -> bool {
         self.0 == 2
     }

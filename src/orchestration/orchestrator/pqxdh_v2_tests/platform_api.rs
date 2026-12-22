@@ -483,17 +483,17 @@ fn a_rotated_spk_is_the_one_the_bundle_serves() {
 /// `import_hybrid_signature_private_key` imports nothing.
 #[test]
 fn the_hybrid_key_signs_prekeys_and_an_imported_one_replaces_it() {
-    use crate::crypto::suites::hybrid::HybridSuiteProvider;
+    use crate::crypto::hybrid_signature;
     let mut o = Orchestrator::new(ClassicClient::new().unwrap(), "alice".into());
     assert!(o.hybrid_signature_public_key().is_none());
     let prekey = [0x5a; 32];
     let sig = o.sign_hybrid_prekey(0x01, &prekey).unwrap();
     let public = o.hybrid_signature_public_key().unwrap();
     let message = Orchestrator::build_x3dh_sign_message(0x01, &prekey);
-    assert!(HybridSuiteProvider::verify(&public, &message, &sig).is_ok());
+    assert!(hybrid_signature::verify(&public, &message, &sig).is_ok());
 
     let replacement = crate::crypto::SecretBytes::new(another_hybrid_key());
-    let expected = HybridSuiteProvider::from_signature_private_to_public(&replacement).unwrap();
+    let expected = hybrid_signature::public_key(&replacement).unwrap();
     o.import_hybrid_signature_private_key(replacement.expose().to_vec())
         .unwrap();
     assert_ne!(expected, public);
@@ -505,7 +505,7 @@ fn the_hybrid_key_signs_prekeys_and_an_imported_one_replaces_it() {
     assert_eq!(o.hybrid_signature_public_key().as_ref(), Some(&expected));
     let sig = o.sign_hybrid_prekey(0x01, &prekey).unwrap();
     assert!(
-        HybridSuiteProvider::verify(&expected, &message, &sig).is_ok(),
+        hybrid_signature::verify(&expected, &message, &sig).is_ok(),
         "signing must use the imported key"
     );
 }
@@ -628,10 +628,10 @@ fn a_linked_device_is_vouched_for_by_the_device_that_linked_it() {
 /// `admit_server_delegations` returns a constant.
 #[test]
 fn only_delegations_a_trusted_root_signed_are_admitted() {
+    use crate::crypto::hybrid_signature;
     use crate::crypto::server_trust::{Purpose, ServerKeyRing, issue_delegation};
-    use crate::crypto::suites::hybrid::hybrid_signature_keypair_from_seeds;
-    let (root_sk, root_pk) = hybrid_signature_keypair_from_seeds(&[1; 32], &[2; 32]);
-    let (_, server_pk) = hybrid_signature_keypair_from_seeds(&[10; 32], &[11; 32]);
+    let (root_sk, root_pk) = hybrid_signature::keypair_from_seeds(&[1; 32], &[2; 32]);
+    let (_, server_pk) = hybrid_signature::keypair_from_seeds(&[10; 32], &[11; 32]);
     let mut o = device("alice");
     o.server_trust.ring = ServerKeyRing::new(vec![root_pk]);
     let now = o.clock.now_secs() as i64;
