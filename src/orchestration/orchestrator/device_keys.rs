@@ -1,6 +1,7 @@
 //! Device-key operations, prekey inventory, and the history key adapter.
 
 use super::Orchestrator;
+use crate::cfe::CfeError;
 use crate::device_id::derive_device_id;
 use crate::history::{HistoryFailure, session::DeviceKeys};
 use crate::invite::{Invite, InviteError, InviteUse};
@@ -10,36 +11,17 @@ impl Orchestrator {
     /// Typed registration bundle fields (no JSON).
     pub fn get_registration_bundle_fields(
         &self,
-    ) -> Result<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle, String> {
-        self.lifecycle
-            .export_x3dh_registration_bundle()
-            .map_err(|e| e.to_string())
-    }
-
-    /// Raw Ed25519 signing secret key bytes.
-    pub fn get_signing_key_bytes(&self) -> Result<Vec<u8>, String> {
-        self.lifecycle
-            .signing_secret_key_bytes()
-            .map_err(|e| e.to_string())
-    }
-
-    /// Raw X25519 identity secret key bytes.
-    pub fn get_identity_key_bytes(&self) -> Result<Vec<u8>, String> {
-        self.lifecycle
-            .identity_secret_key_bytes()
-            .map_err(|e| e.to_string())
+    ) -> crate::utils::error::Result<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle> {
+        self.lifecycle.export_x3dh_registration_bundle()
     }
 
     // ── Operations with this device's own keys ────────────────────────────────
-    // Each of these replaced a platform reading a secret out (`get_signing_key_bytes`,
-    // `get_identity_key_bytes`, a Keychain copy of either) to do the operation itself. The secret
-    // is borrowed here and never copied out.
+    // Each of these replaced a platform reading a secret out to do the operation itself. The
+    // secret is borrowed here and never copied out.
 
     /// Ed25519 over `message` with this device's signing key: device auth.
-    pub fn sign_with_device_key(&self, message: &[u8]) -> Result<Vec<u8>, String> {
-        self.lifecycle
-            .sign_with_device_key(message)
-            .map_err(|e| e.to_string())
+    pub fn sign_with_device_key(&self, message: &[u8]) -> crate::utils::error::Result<Vec<u8>> {
+        self.lifecycle.sign_with_device_key(message)
     }
 
     /// A fresh invite from this device. The device it names is derived from the key it is signed
@@ -102,8 +84,8 @@ impl Orchestrator {
 
     /// The MLS signer: this device's Ed25519 pair. Not in the UDL — it goes straight into an
     /// `MlsStore`, which holds it for the store's lifetime and never returns it.
-    pub fn mls_signer(&self) -> Result<(Vec<u8>, Vec<u8>), String> {
-        self.lifecycle.mls_signer().map_err(|e| e.to_string())
+    pub fn mls_signer(&self) -> crate::utils::error::Result<(Vec<u8>, Vec<u8>)> {
+        self.lifecycle.mls_signer()
     }
 
     /// The history-file (CTHF) channel key on the receiving side:
@@ -136,27 +118,22 @@ impl Orchestrator {
         &self,
         vault_key: &[u8; 32],
         created_at: i64,
-    ) -> Result<Vec<u8>, String> {
+    ) -> crate::utils::error::Result<Vec<u8>> {
         self.lifecycle
             .seal_own_recovery_bundle(vault_key, created_at)
-            .map_err(|e| e.to_string())
     }
 
     // Hybrid signature key ownership (centralized; all crypto key material lives here)
-    pub fn ensure_hybrid_signature_key(&mut self) -> Result<Vec<u8>, String> {
-        self.lifecycle
-            .ensure_hybrid_signature_key()
-            .map_err(|e| e.to_string())
+    pub fn ensure_hybrid_signature_key(&mut self) -> crate::utils::error::Result<Vec<u8>> {
+        self.lifecycle.ensure_hybrid_signature_key()
     }
 
     pub fn hybrid_signature_public_key(&self) -> Option<Vec<u8>> {
         self.lifecycle.hybrid_signature_public_key()
     }
 
-    pub fn sign_hybrid(&self, message: &[u8]) -> Result<Vec<u8>, String> {
-        self.lifecycle
-            .sign_hybrid(message)
-            .map_err(|e| e.to_string())
+    pub fn sign_hybrid(&self, message: &[u8]) -> crate::utils::error::Result<Vec<u8>> {
+        self.lifecycle.sign_hybrid(message)
     }
 
     /// Vouch for a device being linked to this account (`crypto::device_certificate`). Refused
@@ -215,10 +192,8 @@ impl Orchestrator {
         &mut self,
         suite_id: u8,
         public_key: &[u8],
-    ) -> Result<Vec<u8>, String> {
-        self.lifecycle
-            .sign_hybrid_prekey(suite_id, public_key)
-            .map_err(|e| e.to_string())
+    ) -> crate::utils::error::Result<Vec<u8>> {
+        self.lifecycle.sign_hybrid_prekey(suite_id, public_key)
     }
 
     /// Import an existing hybrid signature private key (for migration from legacy separate keychain storage).
@@ -226,14 +201,9 @@ impl Orchestrator {
     pub fn import_hybrid_signature_private_key(
         &mut self,
         priv_bytes: Vec<u8>,
-    ) -> Result<(), String> {
+    ) -> crate::utils::error::Result<()> {
         self.lifecycle
             .import_hybrid_signature_private_key(priv_bytes)
-            .map_err(|e| e.to_string())
-    }
-
-    pub fn sign_bundle_bytes(&self, data: &[u8]) -> Result<Vec<u8>, String> {
-        self.sign_with_device_key(data)
     }
 
     pub fn prekeys_available(&self) -> u32 {
@@ -262,10 +232,8 @@ impl Orchestrator {
     pub fn generate_kyber_one_time_prekeys(
         &mut self,
         count: u32,
-    ) -> Result<Vec<crate::crypto::kyber_prekeys::KyberPrekeyUpload>, String> {
-        self.lifecycle
-            .generate_kyber_one_time_prekeys(count)
-            .map_err(|e| e.to_string())
+    ) -> crate::utils::error::Result<Vec<crate::crypto::kyber_prekeys::KyberPrekeyUpload>> {
+        self.lifecycle.generate_kyber_one_time_prekeys(count)
     }
 
     pub fn kyber_one_time_prekey_count(&self) -> u32 {
@@ -279,10 +247,8 @@ impl Orchestrator {
 
     pub fn begin_kyber_spk_rotation(
         &mut self,
-    ) -> Result<crate::crypto::kyber_prekeys::KyberPrekeyUpload, String> {
-        self.lifecycle
-            .begin_kyber_spk_rotation()
-            .map_err(|e| e.to_string())
+    ) -> crate::utils::error::Result<crate::crypto::kyber_prekeys::KyberPrekeyUpload> {
+        self.lifecycle.begin_kyber_spk_rotation()
     }
 
     pub fn commit_kyber_spk_rotation(&mut self) -> bool {
@@ -295,42 +261,32 @@ impl Orchestrator {
 
     pub fn current_kyber_spk_upload(
         &self,
-    ) -> Result<Option<crate::crypto::kyber_prekeys::KyberPrekeyUpload>, String> {
-        self.lifecycle
-            .current_kyber_spk_upload()
-            .map_err(|e| e.to_string())
+    ) -> crate::utils::error::Result<Option<crate::crypto::kyber_prekeys::KyberPrekeyUpload>> {
+        self.lifecycle.current_kyber_spk_upload()
     }
 
     pub fn kyber_prekey_decapsulate(
         &self,
         key_id: u32,
         ciphertext: &[u8],
-    ) -> Result<crate::crypto::SecretBytes, String> {
-        self.lifecycle
-            .kyber_prekey_decapsulate(key_id, ciphertext)
-            .map_err(|e| e.to_string())
+    ) -> crate::utils::error::Result<crate::crypto::SecretBytes> {
+        self.lifecycle.kyber_prekey_decapsulate(key_id, ciphertext)
     }
 
-    pub fn export_kyber_prekeys_cfe(&self) -> Result<Vec<u8>, String> {
-        self.lifecycle
-            .export_kyber_prekeys_cfe()
-            .map_err(|e| e.to_string())
+    pub fn export_kyber_prekeys_cfe(&self) -> Result<Vec<u8>, CfeError> {
+        self.lifecycle.export_kyber_prekeys_cfe()
     }
 
-    pub fn import_kyber_prekeys_cfe(&mut self, data: &[u8]) -> Result<(), String> {
-        self.lifecycle
-            .import_kyber_prekeys_cfe(data)
-            .map_err(|e| e.to_string())
+    pub fn import_kyber_prekeys_cfe(&mut self, data: &[u8]) -> Result<(), CfeError> {
+        self.lifecycle.import_kyber_prekeys_cfe(data)
     }
 
     pub fn export_private_keys_cfe(&self) -> Result<Vec<u8>, String> {
         self.lifecycle.export_private_keys_cfe()
     }
 
-    pub fn export_otpks_cfe(&self) -> Result<Vec<u8>, String> {
-        self.lifecycle
-            .export_one_time_prekeys_cfe()
-            .map_err(|e| e.to_string())
+    pub fn export_otpks_cfe(&self) -> Result<Vec<u8>, CfeError> {
+        self.lifecycle.export_one_time_prekeys_cfe()
     }
 
     pub fn import_otpks_cfe(&mut self, data: &[u8]) -> Result<(), String> {
@@ -339,10 +295,8 @@ impl Orchestrator {
         Ok(())
     }
 
-    pub fn rotate_spk(&mut self) -> Result<(u32, Vec<u8>, Vec<u8>), String> {
-        self.lifecycle
-            .rotate_signed_prekey_for_upload()
-            .map_err(|e| e.to_string())
+    pub fn rotate_spk(&mut self) -> crate::utils::error::Result<(u32, Vec<u8>, Vec<u8>)> {
+        self.lifecycle.rotate_signed_prekey_for_upload()
     }
 }
 

@@ -411,7 +411,7 @@ impl Orchestrator {
     ///
     /// Each carrier opens with the key its own sender certificate names, once that certificate
     /// passes `SenderCertificate::identity_for_opening` against the server keys held now. One
-    /// attempt per carrier, in arrival order, handshakes only: the key names the device, so there
+    /// attempt per carrier, in arrival order (only handshakes wait there): the key names the device, so there
     /// is no set of bundles to search (`decisions/first-message-opens-without-the-server.md`).
     /// Until 2026-09-27 the platform fetched the account's bundles and the core walked carriers ×
     /// bundles, because nothing the recipient held said which device had written the message —
@@ -426,7 +426,6 @@ impl Orchestrator {
     /// instead of telling the peer to start over.
     pub fn open_receiving(&mut self, device: &str) -> ReceivingOpen {
         use crate::crypto::sealed_sender::SenderRefusal;
-        use crate::orchestration::receiving_init_plan::{ReceivingInitKind, receiving_init_kind};
 
         let now = self.clock.now_secs() as i64;
         let mut last_error = None;
@@ -434,14 +433,6 @@ impl Orchestrator {
         let mut prekey_missing: HashSet<String> = HashSet::new();
         let mut awaiting_server_key = false;
         for carrier in self.router.pending_messages(device) {
-            let Ok(first) = crate::wire_payload::unpack(&carrier.wire_payload) else {
-                continue;
-            };
-            if receiving_init_kind(first.kem_ciphertext.as_deref().unwrap_or_default())
-                != ReceivingInitKind::Handshake
-            {
-                continue;
-            }
             let checked = carrier
                 .sender_certificate
                 .as_ref()
@@ -477,7 +468,7 @@ impl Orchestrator {
                 continue;
             }
 
-            match self.reopen_responder_session(device, &identity, &first) {
+            match self.reopen_responder_session(device, &identity, &carrier.wire) {
                 Ok(plaintext) => return self.receiving_opened(device, carrier, plaintext),
                 Err(e) => {
                     if e.starts_with("OTPK id=") || e.starts_with("PQXDH_KEY_UNAVAILABLE") {
@@ -517,13 +508,10 @@ impl Orchestrator {
                 message.sender_certificate.as_ref(),
                 device,
             );
-            let ratchet_key = crate::wire_payload::unpack(&message.wire_payload)
-                .ok()
-                .map(|header| header.dh_public_key.to_vec());
             actions.extend(self.decryption_error_for(
                 device,
                 &message.message_id,
-                ratchet_key,
+                message.wire.dh_public_key,
                 route,
                 hint,
             ));
@@ -796,7 +784,7 @@ impl Orchestrator {
                 return PeekVerdict::Unreadable;
             }
         }
-        let Ok(msg_number) = Self::routing_message_number(&opened.body) else {
+        let Ok(wire) = crate::wire_payload::unpack(&opened.body) else {
             return PeekVerdict::Unreadable;
         };
         let incoming = IncomingMessage {
@@ -804,9 +792,8 @@ impl Orchestrator {
             envelope_session: Some(opened.session_id),
             envelope: Default::default(),
             contact_id: opened.device,
-            wire_payload: opened.body,
+            wire,
             message_id: message_id.to_string(),
-            msg_number,
         };
         match self.router.route_message(&mut self.lifecycle, &incoming) {
             RoutingDecision::Decrypted { mut plaintext, .. } => peek_verdict(&mut plaintext),
@@ -853,7 +840,7 @@ impl Orchestrator {
 
     /// Encrypt for `contact_id`: the message to pack, with the handshake header while it must
     /// carry one (the initiator's first flight, until the peer answers).
-    pub fn encrypt_message_for(
+    fn encrypt_message_for(
         &mut self,
         contact_id: &str,
         plaintext: &[u8],
@@ -865,22 +852,13 @@ impl Orchestrator {
     }
 
     /// Encrypt for `contact_id` and pack the wire payload (`wire_payload::pack`), header included.
-    fn encrypt_to_wire(&mut self, contact_id: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
-        let message = self.encrypt_message_for(contact_id, plaintext)?;
-        crate::wire_payload::pack(&message).map_err(|e| e.to_string())
-    }
-
-    /// Encrypt arbitrary binary bytes using the Double Ratchet session and pack
-    /// the result into a WirePayload blob ready to send over gRPC.
-    ///
-    /// Used for binary content types (e.g. CALL_SIGNAL = 12) where no base64
-    /// round-trip should occur.
     pub fn encrypt_bytes_for(
         &mut self,
         contact_id: &str,
         plaintext: &[u8],
     ) -> Result<Vec<u8>, String> {
-        self.encrypt_to_wire(contact_id, plaintext)
+        let message = self.encrypt_message_for(contact_id, plaintext)?;
+        crate::wire_payload::pack(&message).map_err(|e| e.to_string())
     }
 
     /// Decrypt a WirePayload blob and return the raw plaintext bytes.
@@ -891,7 +869,8 @@ impl Orchestrator {
         contact_id: &str,
         wire_payload: &[u8],
     ) -> Result<Vec<u8>, String> {
-        self.lifecycle.open_wire_payload(contact_id, wire_payload)
+        let wire = crate::wire_payload::unpack(wire_payload).map_err(|e| e.to_string())?;
+        self.lifecycle.open_message(contact_id, &wire)
     }
 }
 

@@ -148,15 +148,23 @@ fn make_orchestrator(user_id: &str) -> std::sync::Arc<OrchestratorCore> {
 
 // ── Operations with the device's own keys ─────────────────────────────────
 // Each is checked against the path it replaces — the secret handed to the crypto function
-// directly — so a platform moving to it changed no byte on the wire. The secrets are read
-// through the inner lock: nothing exported returns them since 2026-09-29.
+// directly — so a platform moving to it changed no byte on the wire. The secrets come from the
+// private-keys record: no function of the core returns one of them on its own.
+
+fn private_keys(core: &OrchestratorCore) -> crate::cfe::CfePrivateKeysV1 {
+    crate::cfe::decode_as(
+        &zeroize::Zeroizing::new(core.export_private_keys().unwrap()),
+        crate::cfe::CfeMessageType::PrivateKeys,
+    )
+    .unwrap()
+}
 
 fn signing_secret(core: &OrchestratorCore) -> Vec<u8> {
-    core.with_test_orchestrator(|orch| orch.get_signing_key_bytes().unwrap())
+    private_keys(core).sk_priv.expose().to_vec()
 }
 
 fn identity_secret(core: &OrchestratorCore) -> Vec<u8> {
-    core.with_test_orchestrator(|orch| orch.get_identity_key_bytes().unwrap())
+    private_keys(core).ik_priv.expose().to_vec()
 }
 
 #[test]
@@ -675,19 +683,7 @@ fn an_mls_store_from_the_core_survives_export_and_import() {
     use zeroize::Zeroizing;
 
     let (core, _) = named_core();
-    let keys: crate::cfe::CfePrivateKeysV1 = crate::cfe::decode_as(
-        &Zeroizing::new(core.export_private_keys().unwrap()),
-        crate::cfe::CfeMessageType::PrivateKeys,
-    )
-    .unwrap();
-    assert!(
-        Zeroizing::new(signing_secret(&core)).as_slice() == keys.sk_priv.expose(),
-        "legacy signing export must agree with CFE"
-    );
-    assert!(
-        Zeroizing::new(identity_secret(&core)).as_slice() == keys.ik_priv.expose(),
-        "legacy identity export must agree with CFE"
-    );
+    let keys = private_keys(&core);
     let (private, public) = core.with_test_orchestrator(|orch| orch.mls_signer().unwrap());
     assert!(
         Zeroizing::new(private).as_slice() == keys.sk_priv.expose(),

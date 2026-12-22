@@ -70,7 +70,7 @@ fn respond(
         .identity_public;
     let first = crate::wire_payload::unpack(wire).map_err(|e| e.to_string())?;
     responder
-        .init_receiving_with_identity(as_id, &identity, &first)
+        .reopen_responder_session(as_id, &identity, &first)
         .map(|plaintext| text_of(&plaintext))
 }
 

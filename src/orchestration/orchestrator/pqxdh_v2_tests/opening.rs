@@ -347,13 +347,19 @@ fn the_first_flight_repeats_the_header_until_the_peer_answers() {
             .is_none(),
         "the responder sends no header"
     );
-    let decrypted = alice.lifecycle.decrypt_wire_payload("bob", &reply).unwrap();
+    let decrypted = alice
+        .lifecycle
+        .decrypt_message("bob", &crate::wire_payload::unpack(&reply).unwrap())
+        .unwrap();
     assert_eq!(text_of(&decrypted.plaintext), b"reply");
 
     let after = alice.encrypt_text_for("bob", b"after").unwrap();
     let wire = crate::wire_payload::unpack(&after).unwrap();
     assert!(wire.kem_ciphertext.is_none(), "answered: no header");
-    let decrypted = bob.lifecycle.decrypt_wire_payload("alice", &after).unwrap();
+    let decrypted = bob
+        .lifecycle
+        .decrypt_message("alice", &crate::wire_payload::unpack(&after).unwrap())
+        .unwrap();
     assert_eq!(text_of(&decrypted.plaintext), b"after");
 }
 

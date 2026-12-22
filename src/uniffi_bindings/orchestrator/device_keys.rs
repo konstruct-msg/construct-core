@@ -27,7 +27,7 @@ impl OrchestratorCore {
 
     pub fn sign_bundle_data(&self, bundle_data_json: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        orch.sign_bundle_bytes(&bundle_data_json)
+        orch.sign_with_device_key(&bundle_data_json)
             .map_err(|_| CryptoError::InitializationFailed)
     }
 
@@ -131,7 +131,9 @@ impl OrchestratorCore {
             .map_err(|_| CryptoError::InvalidKeyData)?;
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         orch.seal_own_recovery_bundle(&key, created_at)
-            .map_err(|message| CryptoError::EncryptionFailed { detail: message })
+            .map_err(|e| CryptoError::EncryptionFailed {
+                detail: e.to_string(),
+            })
     }
 
     pub fn build_x3dh_sign_message(&self, suite_id: u8, public_key: Vec<u8>) -> Vec<u8> {
@@ -313,7 +315,7 @@ impl OrchestratorCore {
             .map(crate::crypto::SecretBytes::into_vec)
             .map_err(|e| {
                 tracing::warn!(target: "crypto::uniffi", key_id, error = %e, "kyber_prekey_decapsulate failed");
-                CryptoError::DecryptionFailed { detail: e }
+                CryptoError::DecryptionFailed { detail: e.to_string() }
             })
     }
 

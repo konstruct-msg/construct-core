@@ -513,7 +513,7 @@ fn decryption_error_needed(cid: &str) -> RoutingDecision {
     RoutingDecision::DecryptionErrorNeeded {
         contact_id: cid.to_string(),
         message_id: "unread".to_string(),
-        ratchet_key: None,
+        ratchet_key: [4; 32],
         writer_certificate: None,
         reason: "AEAD decryption failed".to_string(),
         envelope_session: None,

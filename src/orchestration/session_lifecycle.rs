@@ -24,6 +24,7 @@ use crate::crypto::sealed_sender::first_flight::{self, FiledFirstFlightKey, Firs
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::orchestration::actions::{Action, SecureStoreSlot};
 use crate::orchestration::clock::{Clock, system_clock};
+use crate::wire_payload::WireMessage;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -72,7 +73,7 @@ pub enum RatchetKeyOwner {
 
 // ── Result types ──────────────────────────────────────────────────────────────
 
-/// Returned by `decrypt_wire_payload`.
+/// Returned by `decrypt_message`.
 #[derive(Debug, Clone)]
 pub struct DecryptResult {
     pub plaintext: Vec<u8>,
@@ -254,14 +255,6 @@ impl SessionLifecycleManager {
         &self,
     ) -> crate::utils::error::Result<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle> {
         self.client.export_x3dh_registration_bundle()
-    }
-
-    pub(super) fn signing_secret_key_bytes(&self) -> crate::utils::error::Result<Vec<u8>> {
-        self.client.signing_secret_key_bytes()
-    }
-
-    pub(super) fn identity_secret_key_bytes(&self) -> crate::utils::error::Result<Vec<u8>> {
-        self.client.identity_secret_key_bytes()
     }
 
     pub(super) fn mls_signer(&self) -> crate::utils::error::Result<(Vec<u8>, Vec<u8>)> {
@@ -490,24 +483,23 @@ impl SessionLifecycleManager {
 
     // ── Decrypt ───────────────────────────────────────────────────────────────
 
-    /// Decrypt a wire payload (`wire_payload::pack`) on the session with `contact_id`.
-    pub(super) fn open_wire_payload(
+    /// Decrypt a received message on the session with `contact_id`.
+    pub(super) fn open_message(
         &mut self,
         contact_id: &str,
-        payload: &[u8],
+        wire: &WireMessage,
     ) -> Result<Vec<u8>, String> {
-        let wire = crate::wire_payload::unpack(payload).map_err(|e| e.to_string())?;
-        let message = EncryptedRatchetMessage::from_wire(&wire)?;
+        let message = EncryptedRatchetMessage::from_wire(wire)?;
         self.decrypt_ratchet_message(contact_id, &message)
     }
 
-    /// `open_wire_payload`, and the save of the advanced session the platform executes.
-    pub fn decrypt_wire_payload(
+    /// `open_message`, and the save of the advanced session the platform executes.
+    pub fn decrypt_message(
         &mut self,
         contact_id: &str,
-        payload: &[u8],
+        wire: &WireMessage,
     ) -> Result<DecryptResult, String> {
-        let plaintext = self.open_wire_payload(contact_id, payload)?;
+        let plaintext = self.open_message(contact_id, wire)?;
 
         let session_bytes = self.export_session_bytes_for(contact_id)?;
         let actions = vec![Action::SaveToSecureStore {
@@ -1536,25 +1528,21 @@ mod tests {
     /// A wire payload whose sealed box cannot hold the 12-byte nonce is refused as such, not
     /// sliced; one of exactly 12 bytes (an empty ciphertext) goes on to the decrypt.
     ///
-    /// Mutation: `<` → `==` in `decrypt_wire_payload` — the slice panics; `<` → `<=` — the
-    /// 12-byte box is refused as too short. Each reddens.
+    /// Mutation: split at 13 bytes in `EncryptedRatchetMessage::from_wire` — this reddens.
     #[test]
     fn a_sealed_box_shorter_than_its_nonce_is_refused_and_twelve_bytes_are_read() {
-        let wire = |len: usize| {
-            crate::wire_payload::pack(&crate::wire_payload::WireMessage {
-                dh_public_key: [9; 32],
-                suite_id: 1,
-                sealed_box: vec![0; len],
-                ..Default::default()
-            })
-            .unwrap()
+        let wire = |len: usize| WireMessage {
+            dh_public_key: [9; 32],
+            suite_id: 1,
+            sealed_box: vec![0; len],
+            ..Default::default()
         };
         let client = ClassicClient::new().unwrap();
         let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
 
-        let err = mgr.decrypt_wire_payload("bob", &wire(11)).unwrap_err();
+        let err = mgr.decrypt_message("bob", &wire(11)).unwrap_err();
         assert!(err.starts_with("sealed_box too short"), "{err}");
-        let err = mgr.decrypt_wire_payload("bob", &wire(12)).unwrap_err();
+        let err = mgr.decrypt_message("bob", &wire(12)).unwrap_err();
         assert!(err.starts_with("No active session"), "{err}");
     }
 

@@ -30,7 +30,9 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::crypto::messaging::double_ratchet::MESSAGE_KEY_CONSUMED;
 use crate::orchestration::actions::{Action, EnvelopeFacts};
+use crate::orchestration::receiving_init_plan::{ReceivingInitKind, receiving_init_kind};
 use crate::orchestration::session_lifecycle::SessionLifecycleManager;
+use crate::wire_payload::WireMessage;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -59,12 +61,11 @@ pub enum RoutingDecision {
     /// (`decryption_error`). `ratchet_key` is the key in the message's header — what the error is
     /// addressed by. `writer_certificate` is the certificate the message carried, **unchecked**:
     /// the router holds no server key, so whether it may be answered, and with which key, is the
-    /// orchestrator's question (`Orchestrator::vouched_writer`). Either is `None` when the message
-    /// does not carry it, and then no error can be built.
+    /// orchestrator's question (`Orchestrator::vouched_writer`).
     DecryptionErrorNeeded {
         contact_id: String,
         message_id: String,
-        ratchet_key: Option<Vec<u8>>,
+        ratchet_key: [u8; 32],
         writer_certificate: Option<Box<crate::crypto::sealed_sender::SenderCertificate>>,
         /// The session envelope the message came in — the pair to answer along, when set.
         envelope_session: Option<String>,
@@ -88,25 +89,13 @@ pub(super) fn mark_processed(message_id: &str) -> Action {
     }
 }
 
-/// Whether `msg`'s header is a session opener — the classifier `open_receiving` uses, over
-/// the header the core parses itself. An unparseable payload opens nothing.
-pub(crate) fn opens_session(msg: &IncomingMessage) -> bool {
-    use crate::orchestration::receiving_init_plan::{ReceivingInitKind, receiving_init_kind};
-    let Ok(header) = crate::wire_payload::unpack(&msg.wire_payload) else {
-        return false;
-    };
-    receiving_init_kind(header.kem_ciphertext.as_deref().unwrap_or_default())
-        == ReceivingInitKind::Handshake
-}
-
-/// A raw incoming message before decryption.
+/// An incoming message before decryption. Its payload is read once, on arrival: what does not parse
+/// never becomes one (`MALFORMED_WIRE_PAYLOAD`).
 #[derive(Debug, Clone)]
 pub struct IncomingMessage {
     pub contact_id: String,
-    /// Binary WirePayload blob.
-    pub wire_payload: Vec<u8>,
+    pub wire: WireMessage,
     pub message_id: String,
-    pub msg_number: u32,
     /// The sender certificate this message was sealed with, unchecked. What lets it open a
     /// session: the key the session is opened with is the one it names. Checked where it is used,
     /// in `Orchestrator::open_receiving`, against the server keys held then — a message that
@@ -131,7 +120,8 @@ struct QueuedMessage {
 // ── MessageRouter ─────────────────────────────────────────────────────────────
 
 pub struct MessageRouter {
-    /// Per-contact queues for messages that arrived before session init.
+    /// Per-contact queues for messages that wait for a session. Only `route_message` puts one in,
+    /// and only one that carries the handshake: whatever is here can open.
     pending_queues: HashMap<String, VecDeque<QueuedMessage>>,
     max_pending_per_user: usize,
     clock: std::sync::Arc<dyn crate::orchestration::clock::Clock>,
@@ -167,9 +157,9 @@ impl MessageRouter {
         let now = self.clock.now_ms();
         devices.iter().any(|device| {
             self.pending_queues.get(device).is_some_and(|queue| {
-                queue.iter().any(|q| {
-                    opens_session(&q.message) && now.saturating_sub(q.arrived_at_ms) <= window_ms
-                })
+                queue
+                    .iter()
+                    .any(|q| now.saturating_sub(q.arrived_at_ms) <= window_ms)
             })
         })
     }
@@ -185,12 +175,12 @@ impl MessageRouter {
         msg: &IncomingMessage,
     ) -> RoutingDecision {
         // ── 1. A handshake with nothing to open it on ────────────────────────
-        let opener = opens_session(msg);
+        let opener = receiving_init_kind(&msg.wire) == ReceivingInitKind::Handshake;
         if opener && !lifecycle.has_active_session(&msg.contact_id) {
             return self.enqueue_or_reject(lifecycle, msg);
         }
         // ── 2. Decrypt on any state held ──────────────────────────────────────
-        match lifecycle.decrypt_wire_payload(&msg.contact_id, &msg.wire_payload) {
+        match lifecycle.decrypt_message(&msg.contact_id, &msg.wire) {
             Ok(result) => {
                 let mut actions = vec![mark_processed(&msg.message_id)];
                 actions.extend(result.actions);
@@ -209,7 +199,7 @@ impl MessageRouter {
                     target: "crypto::router",
                     contact_id = %msg.contact_id,
                     message_id = %msg.message_id,
-                    msg_number = msg.msg_number,
+                    msg_number = msg.wire.message_number,
                     "decrypt found the key already consumed — duplicate, session kept"
                 );
                 RoutingDecision::Duplicate {
@@ -224,9 +214,7 @@ impl MessageRouter {
             Err(e) => RoutingDecision::DecryptionErrorNeeded {
                 contact_id: msg.contact_id.clone(),
                 message_id: msg.message_id.clone(),
-                ratchet_key: crate::wire_payload::unpack(&msg.wire_payload)
-                    .ok()
-                    .map(|header| header.dh_public_key.to_vec()),
+                ratchet_key: msg.wire.dh_public_key,
                 writer_certificate: msg.sender_certificate.clone().map(Box::new),
                 envelope_session: msg.envelope_session.clone(),
                 reason: e,
@@ -404,21 +392,19 @@ mod tests {
     /// A message whose header carries the initiator's handshake (a KEM ciphertext) — one that can
     /// open a session. The body is noise: routing decides on the header alone.
     fn msg(contact_id: &str, msg_id: &str, msg_num: u32) -> IncomingMessage {
-        let wire_payload = crate::wire_payload::pack(&crate::wire_payload::WireMessage {
+        let wire = WireMessage {
             dh_public_key: [3; 32],
             message_number: msg_num,
             suite_id: 1,
             kem_ciphertext: Some(vec![7; 1568]),
             sealed_box: vec![9; 40],
             ..Default::default()
-        })
-        .unwrap();
+        };
         IncomingMessage {
             sender_certificate: None,
             contact_id: contact_id.to_string(),
-            wire_payload,
+            wire,
             message_id: msg_id.to_string(),
-            msg_number: msg_num,
             envelope_session: None,
             envelope: EnvelopeFacts::default(),
         }
@@ -492,16 +478,7 @@ mod tests {
     fn a_message_without_a_header_and_no_state_asks_for_a_decryption_error() {
         let mut router = MessageRouter::new();
         let mut lifecycle = make_lifecycle("alice");
-        let m = IncomingMessage {
-            sender_certificate: None,
-            contact_id: "bob".to_string(),
-            wire_payload: vec![],
-            message_id: "bad-msg".to_string(),
-            msg_number: 5,
-            envelope_session: None,
-            envelope: EnvelopeFacts::default(),
-        };
-        let decision = router.route_message(&mut lifecycle, &m);
+        let decision = router.route_message(&mut lifecycle, &headerless("bob", "bad-msg"));
         assert!(matches!(
             decision,
             RoutingDecision::DecryptionErrorNeeded { .. }
@@ -517,14 +494,6 @@ mod tests {
     fn the_error_names_the_headers_key_and_the_certificates_identity() {
         let mut router = MessageRouter::new();
         let mut lifecycle = make_lifecycle("alice");
-        let wire_payload = crate::wire_payload::pack(&crate::wire_payload::WireMessage {
-            dh_public_key: [4; 32],
-            message_number: 5,
-            suite_id: 1,
-            sealed_box: vec![9; 40],
-            ..Default::default()
-        })
-        .unwrap();
         let certificate = crate::crypto::sealed_sender::SenderCertificate {
             user_id: "bob-account".to_string(),
             domain: "konstruct.cc".to_string(),
@@ -538,12 +507,7 @@ mod tests {
         };
         let m = IncomingMessage {
             sender_certificate: Some(certificate),
-            contact_id: "bob".to_string(),
-            wire_payload,
-            message_id: "unread".to_string(),
-            msg_number: 5,
-            envelope_session: None,
-            envelope: EnvelopeFacts::default(),
+            ..headerless("bob", "unread")
         };
         match router.route_message(&mut lifecycle, &m) {
             RoutingDecision::DecryptionErrorNeeded {
@@ -553,7 +517,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(message_id, "unread");
-                assert_eq!(ratchet_key, Some(vec![4; 32]));
+                assert_eq!(ratchet_key, [4; 32]);
                 assert_eq!(
                     writer_certificate.map(|c| c.identity_key),
                     Some(vec![6; 32])
@@ -646,16 +610,12 @@ mod tests {
 
     // ── Pinned by the core test audit (TODO 302) ─────────────────────────────────────────────
 
+    /// A message with no handshake in its header: it decrypts on a state held, or not at all.
     fn headerless(contact_id: &str, msg_id: &str) -> IncomingMessage {
-        IncomingMessage {
-            sender_certificate: None,
-            contact_id: contact_id.to_string(),
-            wire_payload: vec![],
-            message_id: msg_id.to_string(),
-            msg_number: 5,
-            envelope_session: None,
-            envelope: EnvelopeFacts::default(),
-        }
+        let mut message = msg(contact_id, msg_id, 5);
+        message.wire.dh_public_key = [4; 32];
+        message.wire.kem_ciphertext = None;
+        message
     }
 
     /// A drain stops at the first message that needs a DECRYPTION_ERROR; what follows it goes

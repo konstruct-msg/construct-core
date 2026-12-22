@@ -93,9 +93,7 @@ pub fn wire_summary(wire_payload: Vec<u8>) -> Result<WireSummary, CryptoError> {
     })?;
     Ok(WireSummary {
         message_number: d.message_number,
-        init_kind: crate::orchestration::receiving_init_kind(
-            d.kem_ciphertext.as_deref().unwrap_or_default(),
-        ),
+        init_kind: crate::orchestration::receiving_init_kind(&d),
     })
 }
 

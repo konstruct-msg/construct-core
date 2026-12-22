@@ -257,21 +257,21 @@ impl Orchestrator {
         &self,
         contact_id: &str,
         message_id: &str,
-        ratchet_key: Option<Vec<u8>>,
+        ratchet_key: [u8; 32],
         route: Option<ReplyRoute>,
         hint: DecryptionErrorHint,
     ) -> Option<Action> {
-        let (Some(ratchet_key), Some(route)) = (ratchet_key, route) else {
+        let Some(route) = route else {
             tracing::warn!(
                 target: "orchestration",
                 contact_id = %contact_id,
                 message_id = %message_id,
-                "unreadable message carries no ratchet key, no envelope and no certificate — no error can be sent"
+                "unreadable message carries no envelope and no certificate — no error can be sent"
             );
             return None;
         };
         let error = DecryptionError {
-            ratchet_key,
+            ratchet_key: ratchet_key.to_vec(),
             message_id: message_id.to_string(),
             hint,
         };
@@ -299,15 +299,6 @@ impl Orchestrator {
 
     // ── Event handlers ────────────────────────────────────────────────────────
 
-    /// The message number the router needs, read from the payload itself. `None` when the
-    /// payload does not parse: decrypt uses the same parser, so such a message can never open,
-    /// and routing it would spuriously start a receiving open or a DECRYPTION_ERROR.
-    pub(super) fn routing_message_number(data: &[u8]) -> Result<u32, String> {
-        crate::wire_payload::unpack(data)
-            .map(|d| d.message_number)
-            .map_err(|e| e.to_string())
-    }
-
     fn handle_message_received(
         &mut self,
         message_id: String,
@@ -317,11 +308,11 @@ impl Orchestrator {
         envelope_session: Option<String>,
         envelope: EnvelopeFacts,
     ) -> Vec<Action> {
-        // A KEM ciphertext on the wire is the initiator's handshake header (PQXDH v2); the core
-        // decapsulates it itself, when this message opens a session.
-        let msg_num = match Self::routing_message_number(&data) {
-            Ok(n) => n,
-            Err(e) => return malformed(&message_id, &from, e),
+        // What does not parse can never open: routed, it would start a receiving open or a
+        // DECRYPTION_ERROR for nothing.
+        let wire = match crate::wire_payload::unpack(&data) {
+            Ok(wire) => wire,
+            Err(e) => return malformed(&message_id, &from, e.to_string()),
         };
 
         // All content types — including CALL_SIGNAL (12) — go through the full
@@ -331,9 +322,8 @@ impl Orchestrator {
             envelope_session,
             envelope,
             contact_id: from.clone(),
-            wire_payload: data,
+            wire,
             message_id,
-            msg_number: msg_num,
         };
 
         let mut actions = Vec::new();
@@ -628,7 +618,7 @@ impl Orchestrator {
     ///
     /// Devices already asked since launch are left out (`pq_upgrade_asked`). Sorted, so the
     /// batches are the same on every run.
-    pub fn pq_upgrade_candidates(&self) -> Vec<String> {
+    pub(super) fn pq_upgrade_candidates(&self) -> Vec<String> {
         use crate::crypto::kyber_prekey_auth::PqHandshake;
 
         let mut candidates: Vec<String> = self
@@ -705,9 +695,9 @@ impl Orchestrator {
         message_id: String,
         data: Vec<u8>,
     ) -> Vec<Action> {
-        let msg_num = match Self::routing_message_number(&data) {
-            Ok(n) => n,
-            Err(e) => return malformed(&message_id, &contact_id, e),
+        let wire = match crate::wire_payload::unpack(&data) {
+            Ok(wire) => wire,
+            Err(e) => return malformed(&message_id, &contact_id, e.to_string()),
         };
         // Route the heartbeat through the normal decrypt path.
         let msg = crate::orchestration::message_router::IncomingMessage {
@@ -717,8 +707,7 @@ impl Orchestrator {
             envelope: EnvelopeFacts::default(),
             message_id,
             contact_id: contact_id.clone(),
-            wire_payload: data,
-            msg_number: msg_num,
+            wire,
         };
         let decision = self.router.route_message(&mut self.lifecycle, &msg);
         match decision {

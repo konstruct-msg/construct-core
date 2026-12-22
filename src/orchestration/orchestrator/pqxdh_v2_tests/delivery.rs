@@ -897,7 +897,10 @@ fn a_decryption_error_is_control() {
 }
 
 /// Every doubt shows the alert: no stored state for the writer, a route a peek does not take,
-/// a delivery that is not a `SealedInner` at all, an envelope no pair here matches.
+/// a delivery that is not a `SealedInner` at all, an envelope no pair here matches, an envelope
+/// that opens on something that is not a message.
+///
+/// Mutation: answer `AlreadyHandled` when the opened envelope does not parse — the last reddens.
 #[test]
 fn whatever_a_peek_cannot_read_is_unreadable() {
     let ((mut alice, alice_id), (mut bob, bob_id)) = named_pair();
@@ -918,6 +921,12 @@ fn whatever_a_peek_cannot_read_is_unreadable() {
         peek.peek_sealed("ff", &bytes_field(22, b"first flight"), &mut sessions),
         PeekVerdict::Unreadable,
         "a first flight is not peeked"
+    );
+    let cut = alice.seal_envelope(&bob_id, &wire[..20]).unwrap();
+    assert_eq!(
+        peek.peek_sealed("cut", &sealed_envelope(&cut), &mut sessions),
+        PeekVerdict::Unreadable,
+        "the envelope opens, its body does not parse"
     );
     assert_eq!(
         peek.peek_sealed("junk", &[0xff, 0xff], &mut sessions),
