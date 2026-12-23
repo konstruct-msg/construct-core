@@ -28,8 +28,8 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::crypto::Error;
 use crate::crypto::aead_box::{self, NONCE_LEN};
-use crate::error::CryptoError;
 
 const INFO: &[u8] = b"construct-envelope-v1";
 /// HMAC-SHA256 truncated to 128 bits: a stranger's envelope matches one held key pair with
@@ -79,9 +79,9 @@ impl DirectionKeys {
     pub(crate) const LEN: usize = 64;
 
     /// Rebuild from stored bytes (`env ‖ tag`).
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() != Self::LEN {
-            return Err(CryptoError::InvalidInputError(format!(
+            return Err(Error::InvalidInput(format!(
                 "envelope keys must be {} bytes, got {}",
                 Self::LEN,
                 bytes.len()
@@ -112,7 +112,7 @@ impl DirectionKeys {
     }
 
     /// Seal `body` as an envelope under these (sending) keys.
-    pub fn seal(&self, body: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    pub fn seal(&self, body: &[u8]) -> Result<Vec<u8>, Error> {
         self.seal_with_nonce(body, &aead_box::random_nonce())
     }
 
@@ -120,11 +120,11 @@ impl DirectionKeys {
         &self,
         body: &[u8],
         nonce: &[u8; NONCE_LEN],
-    ) -> Result<Vec<u8>, CryptoError> {
+    ) -> Result<Vec<u8>, Error> {
         let tag = self.tag_mac(nonce).finalize().into_bytes();
         let tag = &tag[..ENVELOPE_TAG_LEN];
         let ct = aead_box::encrypt(&self.env, nonce, tag, body)
-            .map_err(|_| CryptoError::AeadEncryptionError("envelope seal failed".into()))?;
+            .map_err(|_| Error::Encryption("envelope seal failed".into()))?;
         Ok([nonce, tag, &ct].concat())
     }
 
@@ -146,12 +146,12 @@ impl DirectionKeys {
     }
 
     /// Open an envelope sealed under these keys. Fails if the tag or the body does not verify.
-    pub fn open(&self, envelope: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let Parts { nonce, tag, ct } = self.matching(envelope).ok_or_else(|| {
-            CryptoError::AeadDecryptionError("envelope tag does not match".into())
-        })?;
+    pub fn open(&self, envelope: &[u8]) -> Result<Vec<u8>, Error> {
+        let Parts { nonce, tag, ct } = self
+            .matching(envelope)
+            .ok_or_else(|| Error::Decryption("envelope tag does not match".into()))?;
         aead_box::decrypt(&self.env, nonce, tag, ct)
-            .map_err(|_| CryptoError::AeadDecryptionError("envelope body does not open".into()))
+            .map_err(|_| Error::Decryption("envelope body does not open".into()))
     }
 }
 

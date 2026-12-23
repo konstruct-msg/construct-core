@@ -16,7 +16,7 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 
 use crate::crypto::aead_box;
-use crate::utils::error::{ConstructError, Result};
+use crate::crypto::{Error, Result};
 
 // ── GF(2^8) arithmetic ────────────────────────────────────────────────────────
 // Irreducible polynomial: x^8 + x^4 + x^3 + x + 1  (0x11b)
@@ -100,12 +100,12 @@ impl std::fmt::Debug for Share {
 /// Both `threshold` and `share_count` must be in 2..=10, and `threshold <= share_count`.
 pub fn split_secret(secret: &[u8; 32], threshold: u8, share_count: u8) -> Result<Vec<Share>> {
     if !(2..=10).contains(&threshold) {
-        return Err(ConstructError::InvalidInput(
+        return Err(Error::InvalidInput(
             "threshold must be in range 2..=10".into(),
         ));
     }
     if share_count < threshold || share_count > 10 {
-        return Err(ConstructError::InvalidInput(
+        return Err(Error::InvalidInput(
             "share_count must be >= threshold and <= 10".into(),
         ));
     }
@@ -146,7 +146,7 @@ pub fn split_secret(secret: &[u8; 32], threshold: u8, share_count: u8) -> Result
 /// Caller must provide at least `threshold` valid shares with distinct indices.
 pub fn combine_shares(shares: &[Share]) -> Result<[u8; 32]> {
     if shares.len() < 2 {
-        return Err(ConstructError::InvalidInput(
+        return Err(Error::InvalidInput(
             "need at least 2 shares to reconstruct".into(),
         ));
     }
@@ -158,14 +158,12 @@ pub fn combine_shares(shares: &[Share]) -> Result<[u8; 32]> {
     let mut seen = [false; 256];
     for s in shares {
         if s.index == 0 {
-            return Err(ConstructError::InvalidInput(
+            return Err(Error::InvalidInput(
                 "share index 0 is the secret's own point, not a share".into(),
             ));
         }
         if seen[s.index as usize] {
-            return Err(ConstructError::InvalidInput(
-                "duplicate share index detected".into(),
-            ));
+            return Err(Error::InvalidInput("duplicate share index detected".into()));
         }
         seen[s.index as usize] = true;
     }
@@ -337,12 +335,12 @@ fn share_to_wire(share: &Share) -> [u8; 35] {
 fn wire_to_share(buf: &[u8; 35]) -> Result<Share> {
     let hash = Sha256::digest(&buf[0..33]);
     if buf[33] != hash[0] || buf[34] != hash[1] {
-        return Err(ConstructError::InvalidInput(
+        return Err(Error::InvalidInput(
             "share checksum mismatch — corrupted or wrong mnemonic".into(),
         ));
     }
     if buf[0] == 0 {
-        return Err(ConstructError::InvalidInput(
+        return Err(Error::InvalidInput(
             "share index 0 is the secret's own point, not a share".into(),
         ));
     }
@@ -398,7 +396,7 @@ pub fn encode_share(share: &Share) -> Result<String> {
 pub fn decode_share(mnemonic: &str) -> Result<Share> {
     let words: Vec<&str> = mnemonic.split_whitespace().collect();
     if words.len() != 28 {
-        return Err(ConstructError::InvalidInput(format!(
+        return Err(Error::InvalidInput(format!(
             "expected 28 words, got {}",
             words.len()
         )));
@@ -407,7 +405,7 @@ pub fn decode_share(mnemonic: &str) -> Result<Share> {
     let mut indices = [0u16; 28];
     for (i, word) in words.iter().enumerate() {
         let idx = WORDLIST.iter().position(|&w| w == *word).ok_or_else(|| {
-            ConstructError::InvalidInput(format!("unknown SLIP-39 word: '{word}'"))
+            Error::InvalidInput(format!("word {} of 28 is not a SLIP-39 word", i + 1))
         })?;
         indices[i] = idx as u16;
     }
@@ -445,20 +443,20 @@ impl std::fmt::Debug for RecoveryBundle {
 /// Seal a JSON string under the vault key (`crypto::aead_box`).
 pub fn encrypt_bundle(vault_key: &[u8; 32], plaintext_json: &str) -> Result<Vec<u8>> {
     aead_box::seal(vault_key, b"", plaintext_json.as_bytes())
-        .map_err(|e| ConstructError::InternalError(format!("bundle encryption failed: {e}")))
+        .map_err(|e| Error::Encryption(format!("recovery bundle: {e}")))
 }
 
 /// Open a bundle sealed by `encrypt_bundle`.
 pub fn decrypt_bundle(vault_key: &[u8; 32], ciphertext: &[u8]) -> Result<String> {
     if ciphertext.len() < aead_box::NONCE_LEN {
-        return Err(ConstructError::InvalidInput(
+        return Err(Error::InvalidInput(
             "ciphertext is too short to hold its nonce".into(),
         ));
     }
     let plaintext = aead_box::open(vault_key, b"", ciphertext)
-        .map_err(|e| ConstructError::InternalError(format!("bundle decryption failed: {e}")))?;
+        .map_err(|e| Error::Decryption(format!("recovery bundle: {e}")))?;
     String::from_utf8(plaintext)
-        .map_err(|e| ConstructError::InternalError(format!("bundle is not valid UTF-8: {e}")))
+        .map_err(|e| Error::InvalidInput(format!("bundle is not valid UTF-8: {e}")))
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -495,7 +493,7 @@ pub fn reconstruct_vault_key(mnemonics: Vec<String>) -> Result<[u8; 32]> {
 /// Serialize and encrypt a `RecoveryBundle` to bytes using `vault_key`.
 pub fn seal_recovery_bundle(vault_key: &[u8; 32], bundle: &RecoveryBundle) -> Result<Vec<u8>> {
     let json = serde_json::to_string(bundle)
-        .map_err(|e| ConstructError::SerializationError(format!("bundle serialize failed: {e}")))?;
+        .map_err(|e| Error::Serialization(format!("bundle serialize failed: {e}")))?;
     encrypt_bundle(vault_key, &json)
 }
 
@@ -503,7 +501,7 @@ pub fn seal_recovery_bundle(vault_key: &[u8; 32], bundle: &RecoveryBundle) -> Re
 pub fn open_recovery_bundle(vault_key: &[u8; 32], ciphertext: &[u8]) -> Result<RecoveryBundle> {
     let json = decrypt_bundle(vault_key, ciphertext)?;
     serde_json::from_str(&json)
-        .map_err(|e| ConstructError::SerializationError(format!("bundle deserialize failed: {e}")))
+        .map_err(|e| Error::Serialization(format!("bundle deserialize failed: {e}")))
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

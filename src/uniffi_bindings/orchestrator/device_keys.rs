@@ -2,7 +2,7 @@ use super::super::device::{
     DeviceCertError, DeviceCertKeys, DeviceLinkEvidence, KtInclusionProof, KtSignedTreeHead,
     KtVerdicts, OfferedPeerDevice, PeerDeviceVerdict,
 };
-use super::super::error::{CryptoError, serialization_failed};
+use super::super::error::{CryptoError, operation_failed, serialization_failed};
 use super::super::keys::{KyberPrekeyUpload, OtpkPair, RegistrationBundleFields, SpkRotation};
 
 use super::OrchestratorCore;
@@ -14,7 +14,7 @@ impl OrchestratorCore {
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let bundle = orch
             .get_registration_bundle_fields()
-            .map_err(|_| CryptoError::InitializationFailed)?;
+            .map_err(operation_failed)?;
         Ok(RegistrationBundleFields::from(bundle))
     }
 
@@ -27,15 +27,14 @@ impl OrchestratorCore {
     pub fn sign_bundle_data(&self, bundle_data_json: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         orch.sign_with_device_key(&bundle_data_json)
-            .map_err(|_| CryptoError::InitializationFailed)
+            .map_err(operation_failed)
     }
 
     // ── Hybrid PQ identity signature (owned by core) ──────────────────────────
     /// Ensure (generate if needed) the hybrid sig key. Returns the 1984 B public key.
     pub fn ensure_hybrid_signature_key(&self) -> Result<Vec<u8>, CryptoError> {
         let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        orch.ensure_hybrid_signature_key()
-            .map_err(|_| CryptoError::InitializationFailed)
+        orch.ensure_hybrid_signature_key().map_err(operation_failed)
     }
 
     /// Current hybrid public (if ensured), 1984 B.
@@ -47,8 +46,7 @@ impl OrchestratorCore {
     /// Sign with the hybrid identity key (must have been ensured). 3373 B sig.
     pub fn sign_hybrid(&self, message: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        orch.sign_hybrid(&message)
-            .map_err(|_| CryptoError::InitializationFailed)
+        orch.sign_hybrid(&message).map_err(operation_failed)
     }
 
     // ── Device certificates ──────────────────────────────────────────────────
@@ -99,7 +97,7 @@ impl OrchestratorCore {
     pub fn sign_with_device_key(&self, message: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         orch.sign_with_device_key(&message)
-            .map_err(|_| CryptoError::InitializationFailed)
+            .map_err(operation_failed)
     }
 
     pub fn mint_invite(
@@ -157,7 +155,7 @@ impl OrchestratorCore {
     ) -> Result<Vec<u8>, CryptoError> {
         let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         orch.sign_hybrid_prekey(suite_id, &public_key)
-            .map_err(|_| CryptoError::InitializationFailed)
+            .map_err(operation_failed)
     }
 
     /// Import legacy hybrid private key into core ownership (for migration from separate keychain storage).
@@ -167,7 +165,7 @@ impl OrchestratorCore {
     ) -> Result<(), CryptoError> {
         let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         orch.import_hybrid_signature_private_key(priv_bytes)
-            .map_err(|_| CryptoError::InitializationFailed)
+            .map_err(operation_failed)
     }
 
     /// The server's certificate-signing keys. See `Orchestrator::set_trusted_server_keys`.
@@ -207,9 +205,7 @@ impl OrchestratorCore {
 
     pub fn generate_one_time_prekeys(&self, count: u32) -> Result<Vec<OtpkPair>, CryptoError> {
         let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let pairs = orch
-            .generate_otpks(count)
-            .map_err(|_| CryptoError::InitializationFailed)?;
+        let pairs = orch.generate_otpks(count).map_err(operation_failed)?;
         Ok(pairs
             .into_iter()
             .map(|(key_id, public_key)| OtpkPair { key_id, public_key })
@@ -246,10 +242,9 @@ impl OrchestratorCore {
         count: u32,
     ) -> Result<Vec<KyberPrekeyUpload>, CryptoError> {
         let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let records = orch.generate_kyber_one_time_prekeys(count).map_err(|e| {
-            tracing::error!(target: "crypto::uniffi", error = %e, "generate_kyber_one_time_prekeys failed");
-            CryptoError::InitializationFailed
-        })?;
+        let records = orch
+            .generate_kyber_one_time_prekeys(count)
+            .map_err(operation_failed)?;
         Ok(records.into_iter().map(KyberPrekeyUpload::from).collect())
     }
 
@@ -267,10 +262,7 @@ impl OrchestratorCore {
         let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         orch.begin_kyber_spk_rotation()
             .map(KyberPrekeyUpload::from)
-            .map_err(|e| {
-                tracing::error!(target: "crypto::uniffi", error = %e, "begin_kyber_spk_rotation failed");
-                CryptoError::InitializationFailed
-            })
+            .map_err(operation_failed)
     }
 
     pub fn commit_kyber_spk_rotation(&self) -> bool {
@@ -287,10 +279,7 @@ impl OrchestratorCore {
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         orch.current_kyber_spk_upload()
             .map(|r| r.map(KyberPrekeyUpload::from))
-            .map_err(|e| {
-                tracing::error!(target: "crypto::uniffi", error = %e, "current_kyber_spk_upload failed");
-                CryptoError::InitializationFailed
-            })
+            .map_err(operation_failed)
     }
 
     pub fn export_kyber_prekeys(&self) -> Result<Vec<u8>, CryptoError> {
@@ -314,10 +303,7 @@ impl OrchestratorCore {
         let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         orch.begin_spk_rotation()
             .map(SpkRotation::from)
-            .map_err(|e| {
-                tracing::error!(target: "crypto::uniffi", error = %e, "begin_spk_rotation failed");
-                CryptoError::InitializationFailed
-            })
+            .map_err(operation_failed)
     }
 
     pub fn commit_spk_rotation(&self, classic_key_id: u32, kyber_key_id: u32) -> bool {

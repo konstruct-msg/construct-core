@@ -253,22 +253,19 @@ impl SessionLifecycleManager {
 
     pub(super) fn export_x3dh_registration_bundle(
         &self,
-    ) -> crate::utils::error::Result<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle> {
+    ) -> crate::crypto::Result<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle> {
         self.client.export_x3dh_registration_bundle()
     }
 
-    pub(super) fn mls_signer(&self) -> crate::utils::error::Result<(Vec<u8>, Vec<u8>)> {
+    pub(super) fn mls_signer(&self) -> crate::crypto::Result<(Vec<u8>, Vec<u8>)> {
         self.client.mls_signer()
     }
 
-    pub(super) fn sign_with_device_key(
-        &self,
-        message: &[u8],
-    ) -> crate::utils::error::Result<Vec<u8>> {
+    pub(super) fn sign_with_device_key(&self, message: &[u8]) -> crate::crypto::Result<Vec<u8>> {
         self.client.sign_with_device_key(message)
     }
 
-    pub(super) fn ensure_hybrid_signature_key(&mut self) -> crate::utils::error::Result<Vec<u8>> {
+    pub(super) fn ensure_hybrid_signature_key(&mut self) -> crate::crypto::Result<Vec<u8>> {
         self.client.ensure_hybrid_signature_key()
     }
 
@@ -276,7 +273,7 @@ impl SessionLifecycleManager {
         self.client.hybrid_signature_public_key()
     }
 
-    pub(super) fn sign_hybrid(&self, message: &[u8]) -> crate::utils::error::Result<Vec<u8>> {
+    pub(super) fn sign_hybrid(&self, message: &[u8]) -> crate::crypto::Result<Vec<u8>> {
         self.client.sign_hybrid(message)
     }
 
@@ -284,18 +281,18 @@ impl SessionLifecycleManager {
         &mut self,
         suite_id: u8,
         public_key: &[u8],
-    ) -> crate::utils::error::Result<Vec<u8>> {
+    ) -> crate::crypto::Result<Vec<u8>> {
         self.client.sign_hybrid_prekey(suite_id, public_key)
     }
 
     pub(super) fn import_hybrid_signature_private_key(
         &mut self,
         priv_bytes: Vec<u8>,
-    ) -> crate::utils::error::Result<()> {
+    ) -> crate::crypto::Result<()> {
         self.client.import_hybrid_signature_private_key(priv_bytes)
     }
 
-    pub(super) fn kem_identity_public(&self) -> crate::utils::error::Result<Vec<u8>> {
+    pub(super) fn kem_identity_public(&self) -> crate::crypto::Result<Vec<u8>> {
         self.client.kem_identity_public()
     }
 
@@ -303,7 +300,7 @@ impl SessionLifecycleManager {
         &self,
         key_id: u32,
         ciphertext: &[u8],
-    ) -> crate::utils::error::Result<crate::crypto::SecretBytes> {
+    ) -> crate::crypto::Result<crate::crypto::SecretBytes> {
         self.client.kyber_prekey_decapsulate(key_id, ciphertext)
     }
 
@@ -326,7 +323,7 @@ impl SessionLifecycleManager {
         &self,
         vault_key: &[u8; 32],
         created_at: i64,
-    ) -> crate::utils::error::Result<Vec<u8>> {
+    ) -> crate::crypto::Result<Vec<u8>> {
         self.client.seal_own_recovery_bundle(vault_key, created_at)
     }
 
@@ -389,7 +386,7 @@ impl SessionLifecycleManager {
 
     pub(super) fn begin_spk_rotation(
         &mut self,
-    ) -> crate::utils::error::Result<crate::crypto::keys::SpkRotation> {
+    ) -> crate::crypto::Result<crate::crypto::keys::SpkRotation> {
         self.client.begin_spk_rotation(self.clock.now_secs())
     }
 
@@ -427,9 +424,7 @@ impl SessionLifecycleManager {
         self.client.restore_one_time_prekeys(snapshot);
     }
 
-    pub(super) fn begin_kyber_spk_rotation(
-        &mut self,
-    ) -> crate::utils::error::Result<KyberPrekeyUpload> {
+    pub(super) fn begin_kyber_spk_rotation(&mut self) -> crate::crypto::Result<KyberPrekeyUpload> {
         self.client.begin_kyber_spk_rotation(self.clock.now_secs())
     }
 
@@ -443,14 +438,14 @@ impl SessionLifecycleManager {
 
     pub(super) fn current_kyber_spk_upload(
         &self,
-    ) -> crate::utils::error::Result<Option<KyberPrekeyUpload>> {
+    ) -> crate::crypto::Result<Option<KyberPrekeyUpload>> {
         self.client.current_kyber_spk_upload()
     }
 
     pub(super) fn generate_kyber_one_time_prekeys(
         &mut self,
         count: u32,
-    ) -> crate::utils::error::Result<Vec<KyberPrekeyUpload>> {
+    ) -> crate::crypto::Result<Vec<KyberPrekeyUpload>> {
         self.client
             .generate_kyber_one_time_prekeys(count, self.clock.now_secs())
     }

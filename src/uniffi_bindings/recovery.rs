@@ -4,7 +4,7 @@ use crate::crypto::recovery;
 
 /// Generate a BIP39 mnemonic with the given word count (12 or 24).
 pub fn generate_mnemonic(word_count: u8) -> Result<String, CryptoError> {
-    recovery::generate_mnemonic(word_count).map_err(|_| CryptoError::InitializationFailed)
+    Ok(recovery::generate_mnemonic(word_count)?)
 }
 
 /// Validate BIP39 checksum and word membership.
@@ -14,7 +14,7 @@ pub fn validate_mnemonic(mnemonic: String) -> bool {
 
 /// Convert a BIP39 mnemonic to a 64-byte seed via PBKDF2-HMAC-SHA512 (no passphrase).
 pub fn mnemonic_to_seed(mnemonic: String) -> Result<Vec<u8>, CryptoError> {
-    let seed = recovery::mnemonic_to_seed(&mnemonic).map_err(|_| CryptoError::InvalidKeyData)?;
+    let seed = recovery::mnemonic_to_seed(&mnemonic)?;
     Ok(seed.to_vec())
 }
 
@@ -37,7 +37,7 @@ impl From<recovery::RecoverySigned> for RecoverySigned {
 
 /// The hybrid recovery public key the mnemonic determines (Ed25519 ‖ ML-DSA-65, 1984 bytes).
 pub fn recovery_public_key(mnemonic: String) -> Result<Vec<u8>, CryptoError> {
-    recovery::recovery_public_key(&mnemonic).map_err(|_| CryptoError::InvalidKeyData)
+    Ok(recovery::recovery_public_key(&mnemonic)?)
 }
 
 /// The mnemonic's recovery key signing its setup on `account_id`, or the upgrade of the Ed25519
@@ -47,9 +47,7 @@ pub fn sign_recovery_setup(
     account_id: String,
     timestamp: i64,
 ) -> Result<RecoverySigned, CryptoError> {
-    recovery::sign_recovery_setup(&mnemonic, &account_id, timestamp)
-        .map(Into::into)
-        .map_err(|_| CryptoError::InvalidKeyData)
+    Ok(recovery::sign_recovery_setup(&mnemonic, &account_id, timestamp)?.into())
 }
 
 /// The mnemonic's recovery key handing its account to the device these keys name.
@@ -60,15 +58,14 @@ pub fn sign_recovery_claim(
     verifying_key: Vec<u8>,
     identity_public: Vec<u8>,
 ) -> Result<RecoverySigned, CryptoError> {
-    recovery::sign_recovery_claim(
+    Ok(recovery::sign_recovery_claim(
         &mnemonic,
         timestamp,
         &device_id,
         &verifying_key,
         &identity_public,
-    )
-    .map(Into::into)
-    .map_err(|_| CryptoError::InvalidKeyData)
+    )?
+    .into())
 }
 
 pub fn sr_generate_vault_key() -> Result<Vec<u8>, CryptoError> {
@@ -83,11 +80,11 @@ pub fn sr_create_recovery_shares(
     let key: [u8; 32] = vault_key
         .try_into()
         .map_err(|_| CryptoError::InvalidKeyData)?;
-    crate::crypto::social_recovery::create_recovery_shares(&key, threshold, share_count).map_err(
-        |e| CryptoError::SessionInitializationFailed {
-            detail: e.to_string(),
-        },
-    )
+    Ok(crate::crypto::social_recovery::create_recovery_shares(
+        &key,
+        threshold,
+        share_count,
+    )?)
 }
 
 pub fn sr_reconstruct_vault_key(mnemonics: Vec<String>) -> Result<Vec<u8>, CryptoError> {

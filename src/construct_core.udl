@@ -1615,7 +1615,9 @@ enum PqxdhRefusal {
 // a field of that name does not compile.
 [Error]
 interface CryptoError {
-    InitializationFailed();
+    // The core could not do what was asked; `detail` says why, and never holds key material or a
+    // word of a recovery phrase: log it.
+    OperationFailed(string detail);
     SessionNotFound();
     SessionInitializationFailed(string detail);
     EncryptionFailed(string detail);
@@ -1623,7 +1625,6 @@ interface CryptoError {
     InvalidKeyData();
     InvalidCiphertext();
     SerializationFailed(string detail);
-    MessagePackDeserializationFailed();
     PeerSpkStale(u64 age_secs);
     PowDifficultyTooHigh(u32 difficulty, u32 max);
     // The bundle's SPK rotation epoch is below the one already admitted from the same peer
