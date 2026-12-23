@@ -254,12 +254,17 @@ mod tests {
     /// Two seals of the same bytes to the same device must differ: the ephemeral key and the
     /// nonce are fresh per box. Equal boxes would let the server see that a device's metadata
     /// had not changed between two re-seals, which is exactly the kind of thing a blob it
-    /// promised not to parse should not tell it.
+    /// promised not to parse should not tell it. A repeated ephemeral key alone would do it too: it
+    /// would tie every box to the device that sealed it.
+    ///
+    /// Mutation: a fixed ephemeral seed, or a fixed nonce.
     #[test]
-    fn two_seals_of_one_value_are_not_equal() {
+    fn two_seals_of_one_value_share_neither_key_nor_nonce() {
         let (_, pubk) = keypair();
         let a = seal_to_x25519_public(b"name=iPhone", pubk.as_bytes()).unwrap();
         let b = seal_to_x25519_public(b"name=iPhone", pubk.as_bytes()).unwrap();
-        assert_ne!(a, b);
+        let nonce = EPH_LEN..EPH_LEN + aead_box::NONCE_LEN;
+        assert_ne!(a[..EPH_LEN], b[..EPH_LEN]);
+        assert_ne!(a[nonce.clone()], b[nonce]);
     }
 }

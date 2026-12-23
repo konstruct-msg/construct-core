@@ -217,6 +217,16 @@ mod tests {
         assert!(short_key.seal(&public).is_err());
     }
 
+    /// Another version may lay its fields out differently, so it is not read as this one.
+    ///
+    /// Mutation: ignore the version.
+    #[test]
+    fn another_version_is_refused() {
+        let mut plain = error("m").encode().unwrap();
+        plain[0] = VERSION + 1;
+        assert!(DecryptionError::decode(&plain).is_err());
+    }
+
     /// A hint this build does not know is no hint, not a refusal.
     #[test]
     fn an_unknown_hint_reads_as_none() {

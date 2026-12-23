@@ -345,6 +345,22 @@ mod tests {
         assert_eq!(opened.wire_payload, w);
     }
 
+    /// Two boxes around one message share the handshake and nothing after it.
+    ///
+    /// Mutation: a fixed ephemeral seed, or a fixed nonce.
+    #[test]
+    fn two_first_flights_share_neither_key_nor_nonce() {
+        let (_, public) = recipient();
+        let key = FirstFlightKey::from_kem_secret(&[3; 32]);
+        let sealed = || seal(&key, &public, &wire(5, 0xcc), b"c").unwrap();
+        let (a, b) = (sealed(), sealed());
+        let eph = AD_LEN - EPH_LEN..AD_LEN;
+        let nonce = AD_LEN..AD_LEN + NONCE_LEN;
+        assert_eq!(a[..eph.start], b[..eph.start]);
+        assert_ne!(a[eph.clone()], b[eph]);
+        assert_ne!(a[nonce.clone()], b[nonce]);
+    }
+
     /// FF-1: the initiator's KEM identity key, the ratchet header and the certificate are not
     /// readable outside the box. Mutation: copy the wire payload after the ciphertext unsealed —
     /// this reddens.
