@@ -62,8 +62,7 @@ construct-core/
 │   │   ├── social_recovery.rs     # Shamir social recovery (SLIP-39 word list)
 │   │   ├── key_transparency.rs    # RFC 6962-style Merkle proof verification
 │   │   ├── privacy_pass/          # OPRF blind tokens (Ristretto255)
-│   │   ├── secret_bytes.rs        # SecretBytes: zeroed on drop, redacted in Debug
-│   │   └── log_fingerprint.rs     # log-safe fingerprints of secrets
+│   │   └── secret_bytes.rs        # SecretBytes: zeroed on drop, redacted in Debug
 │   ├── orchestration/             # OrchestratorCore: session state machine, plans, actions
 │   ├── group/                     # MLS (RFC 9420) group state store
 │   ├── cfe/                       # CFE binary envelopes + record types

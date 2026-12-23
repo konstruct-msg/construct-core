@@ -74,12 +74,10 @@ impl<At: Copy + Ord + Hash, K: ZeroizeOnDrop> SkippedKeys<At, K> {
         }
     }
 
-    /// Drop the keys that are too old at `now`; how many went.
-    pub(super) fn drop_expired(&mut self, now: u64) -> usize {
-        let before = self.kept.len();
+    /// Drop the keys that are too old at `now`.
+    pub(super) fn drop_expired(&mut self, now: u64) {
         self.kept
             .retain(|_, k| now.saturating_sub(k.since) < limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS);
-        before - self.kept.len()
     }
 
     pub(super) fn len(&self) -> usize {
@@ -187,7 +185,7 @@ mod tests {
         store.keep(at(1, 1), key(1), NOW - week);
         store.keep(at(2, 1), key(2), NOW - week + 1);
         store.keep(at(3, 1), key(3), NOW + 60);
-        assert_eq!(store.drop_expired(NOW), 1);
+        store.drop_expired(NOW);
         assert_eq!(positions(&store), [at(2, 1), at(3, 1)]);
     }
 

@@ -2,24 +2,14 @@ use super::ad::{AdHeader, associated_data};
 use super::*;
 use crate::crypto::provider::CryptoProvider;
 use crate::limits;
-use crate::utils::diagnostics::id_prefix;
 use zeroize::Zeroize;
 
 impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// Drop the skipped keys that are too old at `now`. The classical and PQ halves age out on the
     /// same clock: a message too old for its classical key cannot be read with its PQ key alone.
     pub(super) fn drop_expired_skipped_keys(&mut self, now: u64) {
-        let removed = self.skipped_keys.drop_expired(now);
-        let pq_removed = self.pq_skipped_keys.drop_expired(now);
-        if removed + pq_removed > 0 {
-            tracing::debug!(
-                target: "crypto::double_ratchet",
-                removed = %removed,
-                pq_removed = %pq_removed,
-                remaining = %self.skipped_keys.len(),
-                "Cleaned up old skipped message keys"
-            );
-        }
+        self.skipped_keys.drop_expired(now);
+        self.pq_skipped_keys.drop_expired(now);
     }
 
     pub(crate) fn suite_id(&self) -> SuiteID {
@@ -47,13 +37,11 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
 
     /// Deterministic 16-hex-char fingerprint of the salient ratchet state.
     ///
-    /// One-way (SHA-256 over a domain tag + counters + chain/root keys + DH publics), so it is
-    /// safe to log. It lets two peers — or the same session before and after a persist
-    /// round-trip — be compared cheaply: an equal fingerprint ⇒ identical ratchet position; a
-    /// mismatch localises a desync instantly instead of hunting through logs. Excludes
-    /// timestamps and the *contents* of the skipped-key map (only its count) so it is stable
-    /// across export/import and independent of HashMap iteration order.
-    pub fn state_fingerprint(&self) -> String {
+    /// What a test compares two states by — two peers, or one session before and after a persist
+    /// round-trip: equal means the same ratchet position. Timestamps and the *contents* of the
+    /// skipped-key map (only its count) are left out, so it holds across export/import.
+    #[cfg(test)]
+    pub(crate) fn state_fingerprint(&self) -> String {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
         h.update(b"ConstructDR-fingerprint-v1");
@@ -221,11 +209,6 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         if matches!(self.identity_proof, IdentityProof::Answered { .. }) {
             self.identity_proof = IdentityProof::None;
             self.pq_authentication = PqAuthentication::ReceivedProven;
-            tracing::info!(
-                target: "crypto::double_ratchet",
-                session_id = %id_prefix(&self.session_id),
-                "initiator proved its KEM identity key"
-            );
         }
     }
 
@@ -253,13 +236,6 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         identity_secret: Option<&[u8]>,
         now: u64,
     ) -> Result<(), String> {
-        use tracing::debug;
-
-        debug!(
-            target: "crypto::double_ratchet",
-            "Performing DH ratchet step"
-        );
-
         self.previous_sending_length = self.sending_chain_length;
 
         // 1. Get new receiving chain key using old DH private and new remote DH
@@ -322,24 +298,9 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             "DH ratchet must reset the receiving chain to 0"
         );
 
-        // Ratchet-boundary observability: a DH step is the highest-risk state transition for a
-        // desync. Logging the post-step fingerprint lets a captured device transcript (or the
-        // soak harness) pinpoint exactly where two peers' ratchets diverge.
-        debug!(
-            target: "crypto::double_ratchet",
-            fp = %self.state_fingerprint(),
-            pn = self.previous_sending_length,
-            "DH ratchet step complete"
-        );
-
         // 5. Sparse continuous PQ ratchet — maybe *start* a new exchange
         // (initiator only; never touches root/chain keys).
         self.maybe_advance_pq_ratchet(now)?;
-
-        debug!(
-            target: "crypto::double_ratchet",
-            "DH ratchet step completed"
-        );
 
         Ok(())
     }
@@ -794,15 +755,6 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         encrypted: &EncryptedRatchetMessage,
         now: u64,
     ) -> Result<Vec<u8>, String> {
-        use tracing::trace;
-
-        trace!(
-            target: "crypto::double_ratchet",
-            msg_num = %encrypted.message_number,
-            ciphertext_len = %encrypted.ciphertext.len(),
-            "Decrypting with message key"
-        );
-
         let (pq_epoch, pq_index) = if self.suite_id.is_pq_ratchet() {
             (encrypted.pq_message_epoch, encrypted.pq_key_index)
         } else {
@@ -838,8 +790,6 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         message_key: &P::AeadKey,
         encrypted: &EncryptedRatchetMessage,
     ) -> Result<Vec<u8>, String> {
-        use tracing::debug;
-
         let ad_version = encrypted.ad_version;
         match ad_version {
             AD_VERSION_HEADER => {}
@@ -855,13 +805,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
 
         // Reconstruct Associated Data: must mirror encrypt() exactly.
         // Decrypt uses contact_id as sender (= local_user_id on encrypt side) and vice versa.
-        let session_id_bytes: Vec<u8> = hex::decode(&self.session_id).map_err(|_| {
-            format!(
-                "AEAD decrypt: session_id '{}' is not valid hex — session may be corrupt; \
-                 re-initialise the session",
-                self.session_id
-            )
-        })?;
+        let session_id_bytes: Vec<u8> = hex::decode(&self.session_id)
+            .map_err(|_| "AEAD decrypt: the session id is not hex — the session is corrupt")?;
         let associated_data = associated_data(
             ad_version,
             &self.contact_id,
@@ -871,59 +816,13 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             &AdHeader::from(encrypted),
         );
 
-        // Prefixes, at debug — the failure branch below is deliberately limited to lengths, and
-        // this line used to write all three identifiers in full at info level. One function, one
-        // convention: enough to correlate a session across lines, not enough to be a record of who
-        // spoke to whom in a log the user can export from Settings.
-        debug!(
-            target: "crypto::double_ratchet",
-            local_user_id = %id_prefix(&self.local_user_id),
-            contact_id = %id_prefix(&self.contact_id),
-            session_id = %id_prefix(&self.session_id),
-            msg_num = %encrypted.message_number,
-            ad_version = %ad_version,
-            dh_pub_prefix = %crate::crypto::log_fingerprint::public_prefix(&encrypted.dh_public_key),
-            ad_len = %associated_data.len(),
-            "DECRYPT AD built"
-        );
-
         let padded_plaintext = P::aead_decrypt(
             message_key,
             &encrypted.nonce,
             &encrypted.ciphertext,
             &associated_data,
         )
-        .map_err(|e| {
-            // Privacy-safe diagnostic: log field lengths, not values. A local_user_id/contact_id
-            // mismatch in *kind* shows up immediately as a length difference, and the lengths are
-            // the whole diagnosis: 32 is a device id, 36 an account UUID.
-            //
-            // This advice said the opposite until 2026-08-26 — "both must be server UUIDs
-            // (36 chars); a 32-char device-hash on either side will produce a permanent AD
-            // mismatch". That was correct when it was written and was inverted by the flip to
-            // device addressing, which changed what belongs in these fields without touching this
-            // line. A stale diagnostic is worse than none: it is read exactly when someone is
-            // already lost, and it sends them the wrong way.
-            // `debug`: a message is tried on every state held, and all but one refuse it.
-            tracing::debug!(
-                target: "crypto::double_ratchet",
-                local_user_id_len = %self.local_user_id.len(),
-                contact_id_len = %self.contact_id.len(),
-                ad_total_len = %associated_data.len(),
-                ad_version = %ad_version,
-                msg_num = %encrypted.message_number,
-                "AEAD decryption failed — local_user_id and contact_id must both be crypto \
-                 device ids (32 hex chars). A 36-char account UUID on either side is a \
-                 permanent AD mismatch: the two sides are naming different pairs"
-            );
-            format!("Decryption failed: {}", e)
-        })?;
-
-        debug!(
-            target: "crypto::double_ratchet",
-            ad_version = %ad_version,
-            "Decryption successful"
-        );
+        .map_err(|e| format!("Decryption failed: {e}"))?;
 
         // Remove padding to recover original plaintext (traffic analysis protection)
         use crate::traffic_protection::padding::unpad_message;

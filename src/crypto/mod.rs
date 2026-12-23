@@ -52,9 +52,6 @@ pub(crate) mod aead_box;
 /// Bytes sealed anonymously to an X25519 key
 pub mod x25519_box;
 
-/// Log-safe fingerprints of secrets: equal-or-not, never the bytes
-pub(crate) mod log_fingerprint;
-
 /// Secret bytes: zeroed on drop, redacted in `Debug`, serde-identical to `ByteBuf`
 pub use crate::utils::secret_bytes::SecretBytes;
 

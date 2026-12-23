@@ -5,7 +5,6 @@ use crate::crypto::aead_box;
 use crate::crypto::handshake::InitiatorState;
 use crate::crypto::provider::CryptoProvider;
 use crate::limits;
-use crate::utils::diagnostics::id_prefix;
 use zeroize::Zeroize;
 
 impl<P: CryptoProvider> DoubleRatchetSession<P> {
@@ -31,26 +30,10 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         suite_id: SuiteID,
         now: u64,
     ) -> Result<Self, String> {
-        use tracing::debug;
-
-        debug!(
-            target: "crypto::double_ratchet",
-            contact_id = %contact_id,
-            "Creating initiator session (Alice)"
-        );
-
         // Derive shared session_id from the raw X3DH root key BEFORE the DR HKDF step.
         let shared_session_id =
             derive_shared_session_id::<P>(root_key, &local_user_id, &contact_id)
                 .map_err(|e| format!("INITIATOR: session_id derivation failed: {}", e))?;
-
-        tracing::debug!(
-            target: "crypto::double_ratchet",
-            contact_id = %id_prefix(&contact_id),
-            root_key_fp = %crate::crypto::log_fingerprint::secret_fingerprint("root_key", root_key),
-            session_id = %id_prefix(&shared_session_id),
-            "INITIATOR session_id derived"
-        );
 
         // Convert root_key bytes to P::AeadKey
         // ✅ SECURITY: Use dedicated salt for Double Ratchet (different from X3DH)
@@ -64,11 +47,6 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         let dh_private = initiator_state.ephemeral_private;
         let dh_public = P::from_private_key_to_public_key(&dh_private)
             .map_err(|e| format!("Failed to derive public key: {}", e))?;
-
-        debug!(
-            target: "crypto::double_ratchet",
-            "Using X3DH ephemeral key as initial DH ratchet key"
-        );
 
         // Perform DH(alice_ephemeral_priv, bob_identity_pub) → sending_chain
         let dh_output_secret = P::kem_decapsulate(&dh_private, remote_identity.as_ref())
@@ -132,35 +110,15 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         local_user_id: String,
         now: u64,
     ) -> Result<(Self, Vec<u8>), String> {
-        use tracing::debug;
-
-        debug!(
-            target: "crypto::double_ratchet",
-            contact_id = %contact_id,
-            "Creating responder session (Bob)"
-        );
-
         // Extract Alice's ephemeral public key from first message
         let remote_dh_public_bytes = &first_message.dh_public_key;
         let remote_dh_public = Self::bytes_to_kem_public_key(remote_dh_public_bytes)?;
-
-        debug!(
-            target: "crypto::double_ratchet",
-            "Extracted Alice's ephemeral key from first message"
-        );
 
         // Derive shared session_id from the raw X3DH root key BEFORE the DR HKDF step,
         // so both INITIATOR and RESPONDER compute the same value without a round-trip.
         let shared_session_id =
             derive_shared_session_id::<P>(root_key, &local_user_id, &contact_id)
                 .map_err(|e| format!("RESPONDER: session_id derivation failed: {}", e))?;
-
-        tracing::debug!(
-            target: "crypto::double_ratchet",
-            root_key_fp = %crate::crypto::log_fingerprint::secret_fingerprint("root_key", root_key),
-            session_id = %id_prefix(&shared_session_id),
-            "RESPONDER session_id derived"
-        );
 
         // Convert root_key bytes to P::AeadKey
         // ✅ SECURITY: Use dedicated salt for Double Ratchet (different from X3DH)
@@ -179,11 +137,6 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         // Generate new DH pair for sending
         let (dh_private, dh_public) =
             P::generate_kem_keys().map_err(|e| format!("Failed to generate DH keys: {}", e))?;
-
-        debug!(
-            target: "crypto::double_ratchet",
-            "Generated new DH pair for sending"
-        );
 
         // Perform second ratchet for sending chain
         let dh_output2 = P::kem_decapsulate(&dh_private, remote_dh_public.as_ref())
@@ -231,18 +184,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
 
         // КРИТИЧЕСКИ ВАЖНО: Расшифровываем первое сообщение!
         // Bob должен прочитать первое сообщение чтобы получить plaintext.
-        debug!(
-            target: "crypto::double_ratchet",
-            "Decrypting first message from Alice"
-        );
 
         let plaintext = session.decrypt(first_message, now)?;
-
-        debug!(
-            target: "crypto::double_ratchet",
-            plaintext_len = %plaintext.len(),
-            "First message decrypted successfully"
-        );
 
         Ok((session, plaintext))
     }
@@ -260,15 +203,6 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         plaintext: &[u8],
         now: u64,
     ) -> Result<EncryptedRatchetMessage, String> {
-        use tracing::trace;
-
-        trace!(
-            target: "crypto::double_ratchet",
-            plaintext_len = %plaintext.len(),
-            chain_length = %self.sending_chain_length,
-            "Encrypting message"
-        );
-
         // Apply padding to hide message length (traffic analysis protection)
         use crate::traffic_protection::padding::pad_message_default;
         let padded_plaintext =
@@ -315,13 +249,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         // history). The session_id is derived from the shared X3DH root key so both sides compute
         // the same value. The header is fixed here, before the AEAD, so the AD and the message
         // carry the same fields.
-        let session_id_bytes: Vec<u8> = hex::decode(&self.session_id).map_err(|_| {
-            format!(
-                "AEAD encrypt: session_id '{}' is not valid hex — session may be corrupt; \
-                 re-initialise the session",
-                self.session_id
-            )
-        })?;
+        let session_id_bytes: Vec<u8> = hex::decode(&self.session_id)
+            .map_err(|_| "AEAD encrypt: the session id is not hex — the session is corrupt")?;
         let ad_version = self.ad_send_version();
         let pq_ratchet_field = self.take_outgoing_pq_field();
         let identity_proof_ciphertext = match &self.identity_proof {
@@ -350,25 +279,9 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         // the one secret standing between a forged first message and the initiator's empty
         // receiving chain. Until 2026-10-20 all three identifiers were written whole, at info,
         // on every message (TODO 198).
-        tracing::debug!(
-            target: "crypto::double_ratchet",
-            local_user_id = %id_prefix(&self.local_user_id),
-            contact_id = %id_prefix(&self.contact_id),
-            session_id = %id_prefix(&self.session_id),
-            msg_num = %message_number,
-            dh_pub_prefix = %crate::crypto::log_fingerprint::public_prefix(&dh_public_key),
-            ad_len = %associated_data.len(),
-            "ENCRYPT AD built"
-        );
 
         let ciphertext = P::aead_encrypt(&message_key, &nonce, &padded_plaintext, &associated_data)
             .map_err(|e| format!("Encryption failed: {}", e))?;
-
-        trace!(
-            target: "crypto::double_ratchet",
-            ciphertext_len = %ciphertext.len(),
-            "Encryption successful"
-        );
 
         // Counter invariant: one encrypt consumes exactly one sending-chain slot. If this ever
         // fails, the sending counter and the emitted message_number have diverged → the peer
@@ -471,14 +384,6 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         if self.receiving_chain_length.is_multiple_of(100) {
             self.drop_expired_skipped_keys(now);
         }
-
-        tracing::debug!(
-            target: "crypto::double_ratchet",
-            msg_num = %encrypted.message_number,
-            current_recv_chain_len = %self.receiving_chain_length,
-            skipped_keys_count = %self.skipped_keys.len(),
-            "Decrypting message"
-        );
 
         // 1. TrySkippedMessageKeys (Signal DR spec §3.5) — before any step. A message from a chain
         // the ratchet has already moved past still names that chain's DH key, so it also reads as

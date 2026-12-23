@@ -4047,3 +4047,21 @@ fn a_damaged_skipped_key_does_not_crash_the_decrypt() {
     let next = alice.encrypt(b"next", NOW).unwrap();
     assert_eq!(loaded.decrypt(&next, NOW).unwrap(), b"next");
 }
+
+/// The session id is an AD component and the one secret between a forged first message and the
+/// initiator's empty receiving chain; an error goes to the app's log.
+#[test]
+fn the_error_of_a_corrupt_session_does_not_quote_its_id() {
+    let (mut alice, mut bob) = make_session_pair("alice", "bob");
+    let message = alice.encrypt(b"hello", NOW).unwrap();
+    let corrupt = format!("{}zz", &alice.session_id[..30]);
+    alice.session_id = corrupt.clone();
+    bob.session_id = corrupt.clone();
+    for error in [
+        alice.encrypt(b"hello", NOW).err().unwrap(),
+        bob.decrypt(&message, NOW).unwrap_err(),
+    ] {
+        assert!(error.contains("the session id is not hex"), "{error}");
+        assert!(!error.contains(&corrupt[..8]), "{error}");
+    }
+}

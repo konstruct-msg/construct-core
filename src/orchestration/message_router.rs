@@ -195,13 +195,6 @@ impl MessageRouter {
             Err(e) if e.starts_with(MESSAGE_KEY_CONSUMED) => {
                 // Already decrypted, and nobody recorded it: a duplicate, not a desync. Recorded now,
                 // so the next copy does not come here.
-                tracing::info!(
-                    target: "crypto::router",
-                    contact_id = %msg.contact_id,
-                    message_id = %msg.message_id,
-                    msg_number = msg.wire.message_number,
-                    "decrypt found the key already consumed — duplicate, session kept"
-                );
                 RoutingDecision::Duplicate {
                     message_id: msg.message_id.clone(),
                     actions: vec![mark_processed(&msg.message_id)],

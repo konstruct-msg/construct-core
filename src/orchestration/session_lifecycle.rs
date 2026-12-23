@@ -676,11 +676,6 @@ impl SessionLifecycleManager {
         if !self.client.has_stale_unanswered_handshake(contact_id, now) {
             return false;
         }
-        tracing::info!(
-            target: "crypto::lifecycle",
-            contact_id = %contact_id,
-            "unanswered handshake past its age — retired; the next send opens a new state"
-        );
         self.retire_current(contact_id)
     }
 

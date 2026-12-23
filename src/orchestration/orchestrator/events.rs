@@ -640,11 +640,6 @@ impl Orchestrator {
         for contact_id in candidates.into_iter().take(PQ_UPGRADE_BATCH) {
             self.pq_upgrade_asked.insert(contact_id.clone());
             if self.opens.begin(&contact_id) {
-                tracing::info!(
-                    target: "crypto::orchestrator",
-                    contact_id = %contact_id,
-                    "reopening a classical session to upgrade it to PQXDH v2"
-                );
                 actions.push(Action::OpenSession { contact_id });
             }
         }
