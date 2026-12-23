@@ -47,7 +47,6 @@
 use crate::crypto::kyber_prekey_auth::{PqAuthentication, PqHandshake};
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::{SecretBytes, SuiteID};
-use crate::utils::time;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use zeroize::Zeroize;

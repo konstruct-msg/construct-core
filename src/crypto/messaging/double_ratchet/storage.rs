@@ -137,8 +137,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     }
 
     /// The session a record holds. `previous` and `retired` are the lifecycle manager's and are
-    /// not read here.
-    pub fn from_record(record: CfeSessionStateV1) -> Result<Self, String> {
+    /// not read here. Skipped keys that are too old at `now` are dropped.
+    pub fn from_record(record: CfeSessionStateV1, now: u64) -> Result<Self, String> {
         if record.ver != RECORD_VERSION {
             return Err(format!(
                 "session state version {} is not supported (this core reads {RECORD_VERSION})",
@@ -227,7 +227,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
 
         // A session dormant for weeks would otherwise carry expired keys in memory until the
         // next 100-message boundary.
-        session.evict_skipped_keys_older_than(crate::limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS);
+        session.evict_skipped_keys_older_than(crate::limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS, now);
 
         Ok(session)
     }

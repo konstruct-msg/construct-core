@@ -69,10 +69,9 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// Drop the skipped message keys older than `max_age_seconds`. The classical and PQ halves age
     /// out on the same clock: a message too old for its classical key cannot be read with its PQ
     /// key alone.
-    pub(super) fn evict_skipped_keys_older_than(&mut self, max_age_seconds: i64) {
+    pub(super) fn evict_skipped_keys_older_than(&mut self, max_age_seconds: i64, now: u64) {
         use tracing::debug;
 
-        let now = time::now();
         let initial_count = self.skipped_message_keys.len();
 
         // Collect keys to remove (avoids borrow conflict between two HashMaps)
@@ -225,8 +224,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         chain: &[u8],
         until: u32,
         keep_from: u32,
+        now: u64,
     ) -> Result<(), String> {
-        let now = time::now();
         while self.receiving_chain_length < until {
             let slot = (chain.to_vec(), self.receiving_chain_length);
             let key = self.next_receiving_key()?;
@@ -354,6 +353,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         &mut self,
         new_remote_dh: &P::KemPublicKey,
         identity_secret: Option<&[u8]>,
+        now: u64,
     ) -> Result<(), String> {
         use tracing::debug;
 
@@ -410,7 +410,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         self.dh_ratchet_private = Some(new_dh_private);
         self.dh_ratchet_public = new_dh_public;
         self.remote_dh_public = Some(new_remote_dh.clone());
-        self.last_ratchet_at = time::now();
+        self.last_ratchet_at = now;
 
         // Post-condition invariant: a DH ratchet step resets both chains to zero (the old
         // sending length was captured into previous_sending_length above). If this ever fails,
@@ -436,7 +436,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
 
         // 5. Sparse continuous PQ ratchet — maybe *start* a new exchange
         // (initiator only; never touches root/chain keys).
-        self.maybe_advance_pq_ratchet()?;
+        self.maybe_advance_pq_ratchet(now)?;
 
         debug!(
             target: "crypto::double_ratchet",
@@ -455,16 +455,16 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// at the message-key level only (`mix_pq_message_key`), which is what
     /// makes the construction immune to the root-key synchronization problem
     /// documented in the spec's §A.2.
-    pub(super) fn maybe_advance_pq_ratchet(&mut self) -> Result<(), String> {
+    pub(super) fn maybe_advance_pq_ratchet(&mut self, now: u64) -> Result<(), String> {
         if !self.suite_id.is_pq_ratchet() || !self.is_pq_initiator {
             return Ok(());
         }
-        self.abandon_unanswered_pq_exchange();
+        self.abandon_unanswered_pq_exchange(now);
         self.pq_turns_since_mix = self.pq_turns_since_mix.saturating_add(1);
-        if self.pq_turns_since_mix < limits::PQ_RATCHET_INTERVAL && !self.pq_epoch_is_old() {
+        if self.pq_turns_since_mix < limits::PQ_RATCHET_INTERVAL && !self.pq_epoch_is_old(now) {
             return Ok(());
         }
-        self.start_pq_exchange()
+        self.start_pq_exchange(now)
     }
 
     /// PQR-1: the same proposal on a send, when the epoch has outlived
@@ -472,28 +472,28 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// turn, so the turn count above never reaches the interval and the epoch would last forever —
     /// the state suite 3 existed to leave. Initiator only, like every proposal: a conversation in
     /// which only the responder writes still cannot rekey (that needs roles that alternate).
-    pub(super) fn maybe_start_pq_exchange_by_age(&mut self) -> Result<(), String> {
+    pub(super) fn maybe_start_pq_exchange_by_age(&mut self, now: u64) -> Result<(), String> {
         if !self.suite_id.is_pq_ratchet() || !self.is_pq_initiator {
             return Ok(());
         }
-        self.abandon_unanswered_pq_exchange();
-        if !self.pq_epoch_is_old() {
+        self.abandon_unanswered_pq_exchange(now);
+        if !self.pq_epoch_is_old(now) {
             return Ok(());
         }
-        self.start_pq_exchange()
+        self.start_pq_exchange(now)
     }
 
-    pub(super) fn pq_epoch_is_old(&self) -> bool {
-        time::now().saturating_sub(self.pq_epoch_since) >= limits::PQ_RATCHET_MAX_AGE_SECONDS
+    pub(super) fn pq_epoch_is_old(&self, now: u64) -> bool {
+        now.saturating_sub(self.pq_epoch_since) >= limits::PQ_RATCHET_MAX_AGE_SECONDS
     }
 
     /// Abandon an exchange nobody answered — bandwidth hygiene only. Safe because nothing was
     /// activated: the peer's provisional state (if any) is superseded by the next proposal's fresh
     /// keypair, disambiguated by `ek_hash`.
-    fn abandon_unanswered_pq_exchange(&mut self) {
+    fn abandon_unanswered_pq_exchange(&mut self, now: u64) {
         let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS as u64;
         if self.pq_pending_since != 0
-            && time::now().saturating_sub(self.pq_pending_since) > max_age
+            && now.saturating_sub(self.pq_pending_since) > max_age
             && let Some(mut ex) = self.pending_pq_exchange.take()
         {
             ex.zeroize();
@@ -503,7 +503,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
 
     /// Propose epoch `current + 1` with a fresh ML-KEM-768 keypair, unless one is in flight — one
     /// at a time; the next turn or send tries again.
-    fn start_pq_exchange(&mut self) -> Result<(), String> {
+    fn start_pq_exchange(&mut self, now: u64) -> Result<(), String> {
         if self.pending_pq_exchange.is_some() {
             return Ok(());
         }
@@ -516,7 +516,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                 secret: keypair.secret_key.into_vec(),
             },
         });
-        self.pq_pending_since = time::now();
+        self.pq_pending_since = now;
         self.pq_turns_since_mix = 0;
         Ok(())
     }
@@ -540,7 +540,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     ///
     /// All failures are logged and swallowed: the classical content was already
     /// delivered, and a malformed PQ field must never poison session state.
-    pub(super) fn commit_pq_post_decrypt(&mut self, encrypted: &EncryptedRatchetMessage) {
+    pub(super) fn commit_pq_post_decrypt(&mut self, encrypted: &EncryptedRatchetMessage, now: u64) {
         if !self.suite_id.is_pq_ratchet() {
             return;
         }
@@ -556,7 +556,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             let p = self.pending_pq_ciphertext.take().expect("checked above");
             self.current_pq_epoch = self.current_pq_epoch.max(p.epoch);
             self.insert_pq_epoch_chains(p.chains.clone());
-            self.pq_epoch_since = time::now();
+            self.pq_epoch_since = now;
         }
 
         // 2. Field ingestion.
@@ -650,7 +650,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                         self.current_pq_epoch = *epoch;
                         self.insert_pq_epoch_chains(chains);
                         self.pq_pending_since = 0;
-                        self.pq_epoch_since = time::now();
+                        self.pq_epoch_since = now;
                     }
                     Err(e) => {
                         tracing::warn!(
@@ -768,6 +768,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         &mut self,
         epoch: u32,
         index: u32,
+        now: u64,
     ) -> Result<Option<Vec<u8>>, String> {
         if !self.suite_id.is_pq_ratchet() || epoch == 0 {
             if index != 0 {
@@ -832,7 +833,6 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             }
         };
         self.make_room_for_pq_skipped(kept.len());
-        let now = time::now();
         for (i, key) in kept {
             self.pq_skipped_keys
                 .insert((epoch, i), SecretBytes::new(key));
@@ -897,6 +897,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         &mut self,
         message_key: &P::AeadKey,
         encrypted: &EncryptedRatchetMessage,
+        now: u64,
     ) -> Result<Vec<u8>, String> {
         use tracing::trace;
 
@@ -913,7 +914,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         } else {
             (0, 0)
         };
-        let mut pq_key = self.pq_receive_key(pq_epoch, pq_index)?;
+        let mut pq_key = self.pq_receive_key(pq_epoch, pq_index, now)?;
         let mixed = Self::mix_pq_message_key(message_key, pq_key.as_deref());
         if let Some(k) = pq_key.as_mut() {
             k.zeroize();

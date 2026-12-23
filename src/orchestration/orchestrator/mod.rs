@@ -694,7 +694,8 @@ impl Orchestrator {
             crate::cfe::CfeMessageType::PrivateKeys,
         )
         .map_err(|e| e.to_string())?;
-        let client = ClassicClient::from_private_keys_cfe(keys).map_err(|e| e.to_string())?;
+        let client = ClassicClient::from_private_keys_cfe(keys, system_clock().now_secs())
+            .map_err(|e| e.to_string())?;
         let mut peek = Self::new(client, my_user_id);
         if let Some(state) = orchestrator_state {
             peek.import_orchestrator_state_cfe(state)?;

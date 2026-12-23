@@ -40,6 +40,7 @@ use construct_core::crypto::sealed_sender::{SenderCertificate, build_cert_sign_p
 use construct_core::knst;
 use construct_core::orchestration::orchestrator::{KyberBundleKeys, Orchestrator, SessionBundle};
 use construct_core::orchestration::{Action, IncomingEvent, SecureStoreSlot};
+use construct_core::utils::time::now;
 use ed25519_dalek::{Signer, SigningKey};
 use rand::RngCore;
 use rand::rngs::OsRng;
@@ -100,7 +101,7 @@ impl Device {
         // `ClassicClient` — менеджер ключей и сессий на X25519 / Ed25519
         // / ChaCha20-Poly1305. Постквантовая часть (ML-KEM, ML-DSA) добавляется поверх него
         // ядром, а не заменой провайдера — см. AGENTS.md, «Crypto-Agility».
-        let client = ClassicClient::new().expect("key generation");
+        let client = ClassicClient::new(now()).expect("key generation");
         // Имя пока неизвестно: id выводится из identity-ключа, который только что родился.
         let mut core = Orchestrator::new(client, "pending".to_string());
 
@@ -180,7 +181,7 @@ impl Device {
             construct_core::cfe::CfeMessageType::PrivateKeys,
         )
         .expect("key record");
-        let client = ClassicClient::from_private_keys_cfe(record).expect("keys");
+        let client = ClassicClient::from_private_keys_cfe(record, now()).expect("keys");
         let mut core = Orchestrator::new(client, id.clone());
         println!(
             "    {label}: ключи восстановлены, id тот же: {}",
@@ -421,7 +422,7 @@ impl Server {
             .x3dh
             .identity_public
             .clone();
-        let now = construct_core::utils::time::now() as i64;
+        let now = now() as i64;
         let (issued_at, expires_at) = (now, now + 86_400);
         let payload = build_cert_sign_payload(
             device.label,

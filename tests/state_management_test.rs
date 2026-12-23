@@ -15,6 +15,9 @@ use construct_core::crypto::{CryptoProvider, SuiteID};
 
 type Provider = ClassicSuiteProvider;
 
+/// Everything happens at one moment: no test here is about age.
+const NOW: u64 = 1_800_000_000;
+
 /// Создать две сессии Alice <-> Bob после X3DH handshake
 fn setup_sessions() -> (
     DoubleRatchetSession<Provider>,
@@ -62,11 +65,12 @@ fn setup_sessions() -> (
         "bob".to_string(),
         "alice".to_string(),
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
 
     // Alice sends handshake message — required to initialise Bob's responder session
-    let init_msg = alice_session.encrypt(b"__init__").unwrap();
+    let init_msg = alice_session.encrypt(b"__init__", NOW).unwrap();
 
     // Bob performs X3DH as responder
     let alice_ephemeral_pub = Provider::kem_public_key_from_bytes(init_msg.dh_public_key.to_vec());
@@ -86,6 +90,7 @@ fn setup_sessions() -> (
         &init_msg,
         "alice".to_string(),
         "bob".to_string(),
+        NOW,
     )
     .unwrap();
 
@@ -100,13 +105,13 @@ fn test_in_order_messages() {
     let messages: Vec<_> = (0..5)
         .map(|i| {
             let plaintext = format!("Message {}", i);
-            alice.encrypt(plaintext.as_bytes()).unwrap()
+            alice.encrypt(plaintext.as_bytes(), NOW).unwrap()
         })
         .collect();
 
     // Bob получает их по порядку
     for (i, msg) in messages.iter().enumerate() {
-        let decrypted = bob.decrypt(msg).unwrap();
+        let decrypted = bob.decrypt(msg, NOW).unwrap();
         let expected = format!("Message {}", i);
         assert_eq!(decrypted, expected.as_bytes());
     }
@@ -120,7 +125,7 @@ fn test_out_of_order_delivery() {
     let messages: Vec<_> = (0..6)
         .map(|i| {
             let plaintext = format!("Message {}", i);
-            alice.encrypt(plaintext.as_bytes()).unwrap()
+            alice.encrypt(plaintext.as_bytes(), NOW).unwrap()
         })
         .collect();
 
@@ -128,7 +133,7 @@ fn test_out_of_order_delivery() {
     let delivery_order = vec![0, 1, 5, 2, 3, 4];
 
     for &idx in &delivery_order {
-        let decrypted = bob.decrypt(&messages[idx]).unwrap();
+        let decrypted = bob.decrypt(&messages[idx], NOW).unwrap();
         let expected = format!("Message {}", idx);
         assert_eq!(
             decrypted,
@@ -144,23 +149,23 @@ fn test_message_gap() {
     let (mut alice, mut bob) = setup_sessions();
 
     // Alice отправляет сообщения 0, 1, 10
-    let msg0 = alice.encrypt(b"Message 0").unwrap();
-    let msg1 = alice.encrypt(b"Message 1").unwrap();
+    let msg0 = alice.encrypt(b"Message 0", NOW).unwrap();
+    let msg1 = alice.encrypt(b"Message 1", NOW).unwrap();
 
     // Пропускаем 2-9
     for _ in 2..10 {
-        alice.encrypt(b"Skipped").unwrap();
+        alice.encrypt(b"Skipped", NOW).unwrap();
     }
 
-    let msg10 = alice.encrypt(b"Message 10").unwrap();
+    let msg10 = alice.encrypt(b"Message 10", NOW).unwrap();
 
     // Bob получает 0, 1, 10 (gap)
-    assert_eq!(bob.decrypt(&msg0).unwrap(), b"Message 0");
-    assert_eq!(bob.decrypt(&msg1).unwrap(), b"Message 1");
+    assert_eq!(bob.decrypt(&msg0, NOW).unwrap(), b"Message 0");
+    assert_eq!(bob.decrypt(&msg1, NOW).unwrap(), b"Message 1");
 
     // Сообщение 10 должно успешно расшифроваться
     // Ключи 2-9 должны быть сохранены в skipped_message_keys
-    assert_eq!(bob.decrypt(&msg10).unwrap(), b"Message 10");
+    assert_eq!(bob.decrypt(&msg10, NOW).unwrap(), b"Message 10");
 }
 
 /// A gap wider than the skipped-key store is read, as libsignal reads it: the store keeps the
@@ -169,14 +174,14 @@ fn test_message_gap() {
 fn test_gap_wider_than_the_skipped_store_is_read() {
     let (mut alice, mut bob) = setup_sessions();
 
-    let msg0 = alice.encrypt(b"Message 0").unwrap();
-    assert_eq!(bob.decrypt(&msg0).unwrap(), b"Message 0");
+    let msg0 = alice.encrypt(b"Message 0", NOW).unwrap();
+    assert_eq!(bob.decrypt(&msg0, NOW).unwrap(), b"Message 0");
 
     for _ in 1..1001 {
-        alice.encrypt(b"Skipped").unwrap();
+        alice.encrypt(b"Skipped", NOW).unwrap();
     }
-    let msg1001 = alice.encrypt(b"Message 1001").unwrap();
-    assert_eq!(bob.decrypt(&msg1001).unwrap(), b"Message 1001");
+    let msg1001 = alice.encrypt(b"Message 1001", NOW).unwrap();
+    assert_eq!(bob.decrypt(&msg1001, NOW).unwrap(), b"Message 1001");
 }
 
 #[test]
@@ -184,17 +189,17 @@ fn test_duplicate_message_rejected() {
     let (mut alice, mut bob) = setup_sessions();
 
     // Alice отправляет сообщения
-    let msg0 = alice.encrypt(b"Message 0").unwrap();
-    let msg1 = alice.encrypt(b"Message 1").unwrap();
-    let msg2 = alice.encrypt(b"Message 2").unwrap();
+    let msg0 = alice.encrypt(b"Message 0", NOW).unwrap();
+    let msg1 = alice.encrypt(b"Message 1", NOW).unwrap();
+    let msg2 = alice.encrypt(b"Message 2", NOW).unwrap();
 
     // Bob получает 0, 1, 2
-    assert_eq!(bob.decrypt(&msg0).unwrap(), b"Message 0");
-    assert_eq!(bob.decrypt(&msg1).unwrap(), b"Message 1");
-    assert_eq!(bob.decrypt(&msg2).unwrap(), b"Message 2");
+    assert_eq!(bob.decrypt(&msg0, NOW).unwrap(), b"Message 0");
+    assert_eq!(bob.decrypt(&msg1, NOW).unwrap(), b"Message 1");
+    assert_eq!(bob.decrypt(&msg2, NOW).unwrap(), b"Message 2");
 
     // Попытка повторно расшифровать msg1 (replay attack)
-    let result = bob.decrypt(&msg1);
+    let result = bob.decrypt(&msg1, NOW);
     assert!(
         result.is_err(),
         "Duplicate message should be rejected (key already used)"
@@ -209,39 +214,42 @@ fn test_bidirectional_out_of_order() {
     let alice_msgs: Vec<_> = (0..3)
         .map(|i| {
             alice
-                .encrypt(format!("Alice→Bob {}", i).as_bytes())
+                .encrypt(format!("Alice→Bob {}", i).as_bytes(), NOW)
                 .unwrap()
         })
         .collect();
 
     // Bob → Alice: 0, 1, 2
     let bob_msgs: Vec<_> = (0..3)
-        .map(|i| bob.encrypt(format!("Bob→Alice {}", i).as_bytes()).unwrap())
+        .map(|i| {
+            bob.encrypt(format!("Bob→Alice {}", i).as_bytes(), NOW)
+                .unwrap()
+        })
         .collect();
 
     // Доставка вперемешку: Alice0, Bob2, Alice2, Bob0, Alice1, Bob1
     assert_eq!(
-        bob.decrypt(&alice_msgs[0]).unwrap(),
+        bob.decrypt(&alice_msgs[0], NOW).unwrap(),
         b"Alice\xe2\x86\x92Bob 0"
     );
     assert_eq!(
-        alice.decrypt(&bob_msgs[2]).unwrap(),
+        alice.decrypt(&bob_msgs[2], NOW).unwrap(),
         b"Bob\xe2\x86\x92Alice 2"
     );
     assert_eq!(
-        bob.decrypt(&alice_msgs[2]).unwrap(),
+        bob.decrypt(&alice_msgs[2], NOW).unwrap(),
         b"Alice\xe2\x86\x92Bob 2"
     );
     assert_eq!(
-        alice.decrypt(&bob_msgs[0]).unwrap(),
+        alice.decrypt(&bob_msgs[0], NOW).unwrap(),
         b"Bob\xe2\x86\x92Alice 0"
     );
     assert_eq!(
-        bob.decrypt(&alice_msgs[1]).unwrap(),
+        bob.decrypt(&alice_msgs[1], NOW).unwrap(),
         b"Alice\xe2\x86\x92Bob 1"
     );
     assert_eq!(
-        alice.decrypt(&bob_msgs[1]).unwrap(),
+        alice.decrypt(&bob_msgs[1], NOW).unwrap(),
         b"Bob\xe2\x86\x92Alice 1"
     );
 }
@@ -254,22 +262,22 @@ fn test_signal_protocol_network_scenarios() {
 
     // Alice отправляет 10 сообщений
     let messages: Vec<_> = (0..10)
-        .map(|i| alice.encrypt(format!("Msg {}", i).as_bytes()).unwrap())
+        .map(|i| alice.encrypt(format!("Msg {}", i).as_bytes(), NOW).unwrap())
         .collect();
 
     // Сценарий 1: Потеря сообщений (3, 7 потеряны навсегда)
     for &i in &[0, 1, 2, 4, 5, 6, 8, 9] {
-        bob.decrypt(&messages[i]).unwrap();
+        bob.decrypt(&messages[i], NOW).unwrap();
     }
 
     // Сценарий 2: Reordering
-    let msg_a = alice.encrypt(b"A").unwrap();
-    let msg_b = alice.encrypt(b"B").unwrap();
-    let msg_c = alice.encrypt(b"C").unwrap();
+    let msg_a = alice.encrypt(b"A", NOW).unwrap();
+    let msg_b = alice.encrypt(b"B", NOW).unwrap();
+    let msg_c = alice.encrypt(b"C", NOW).unwrap();
 
-    assert_eq!(bob.decrypt(&msg_c).unwrap(), b"C");
-    assert_eq!(bob.decrypt(&msg_a).unwrap(), b"A");
-    assert_eq!(bob.decrypt(&msg_b).unwrap(), b"B");
+    assert_eq!(bob.decrypt(&msg_c, NOW).unwrap(), b"C");
+    assert_eq!(bob.decrypt(&msg_a, NOW).unwrap(), b"A");
+    assert_eq!(bob.decrypt(&msg_b, NOW).unwrap(), b"B");
 
     // Сценарий 3: Дубликат (уже протестирован в test_duplicate_message_rejected)
 }
@@ -279,25 +287,25 @@ fn test_dh_ratchet_with_out_of_order() {
     let (mut alice, mut bob) = setup_sessions();
 
     // Alice отправляет 3 сообщения
-    let alice_msg0 = alice.encrypt(b"Alice 0").unwrap();
-    let alice_msg1 = alice.encrypt(b"Alice 1").unwrap();
-    let alice_msg2 = alice.encrypt(b"Alice 2").unwrap();
+    let alice_msg0 = alice.encrypt(b"Alice 0", NOW).unwrap();
+    let alice_msg1 = alice.encrypt(b"Alice 1", NOW).unwrap();
+    let alice_msg2 = alice.encrypt(b"Alice 2", NOW).unwrap();
 
     // Bob получает только первое
-    assert_eq!(bob.decrypt(&alice_msg0).unwrap(), b"Alice 0");
+    assert_eq!(bob.decrypt(&alice_msg0, NOW).unwrap(), b"Alice 0");
 
     // Bob отвечает (DH ratchet!)
-    let bob_msg0 = bob.encrypt(b"Bob 0").unwrap();
-    let bob_msg1 = bob.encrypt(b"Bob 1").unwrap();
+    let bob_msg0 = bob.encrypt(b"Bob 0", NOW).unwrap();
+    let bob_msg1 = bob.encrypt(b"Bob 1", NOW).unwrap();
 
     // Alice получает ответ Bob
-    assert_eq!(alice.decrypt(&bob_msg0).unwrap(), b"Bob 0");
+    assert_eq!(alice.decrypt(&bob_msg0, NOW).unwrap(), b"Bob 0");
 
     // Теперь Alice получает старые сообщения (до DH ratchet)
     // Эти сообщения должны всё ещё расшифровываться
-    assert_eq!(bob.decrypt(&alice_msg1).unwrap(), b"Alice 1");
-    assert_eq!(bob.decrypt(&alice_msg2).unwrap(), b"Alice 2");
+    assert_eq!(bob.decrypt(&alice_msg1, NOW).unwrap(), b"Alice 1");
+    assert_eq!(bob.decrypt(&alice_msg2, NOW).unwrap(), b"Alice 2");
 
     // Alice продолжает получать от Bob
-    assert_eq!(alice.decrypt(&bob_msg1).unwrap(), b"Bob 1");
+    assert_eq!(alice.decrypt(&bob_msg1, NOW).unwrap(), b"Bob 1");
 }

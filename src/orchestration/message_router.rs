@@ -383,9 +383,10 @@ mod tests {
     use crate::crypto::client_api::ClassicClient;
     use crate::orchestration::clock::Clock;
     use crate::orchestration::session_lifecycle::SessionLifecycleManager;
+    use crate::utils::time::now;
 
     fn make_lifecycle(user_id: &str) -> SessionLifecycleManager {
-        let client = ClassicClient::new().unwrap();
+        let client = ClassicClient::new(now()).unwrap();
         SessionLifecycleManager::new(client, user_id.to_string())
     }
 

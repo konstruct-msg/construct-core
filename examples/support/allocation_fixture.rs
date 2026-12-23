@@ -7,6 +7,7 @@ use construct_core::crypto::sealed_sender::{SenderCertificate, build_cert_sign_p
 use construct_core::crypto::suites::classic::ClassicSuiteProvider;
 use construct_core::orchestration::orchestrator::{KyberBundleKeys, Orchestrator};
 use construct_core::orchestration::{Action, IncomingEvent, SecureStoreSlot};
+use construct_core::utils::time::now;
 use construct_core::wire_payload;
 use ed25519_dalek::{Signer, SigningKey};
 use std::hint::black_box;
@@ -22,7 +23,7 @@ pub struct Pair {
 }
 
 fn device() -> (Orchestrator, String) {
-    let client = ClassicClient::new().unwrap();
+    let client = ClassicClient::new(now()).unwrap();
     let mut core = Orchestrator::new(client, "pending".into());
     core.ensure_hybrid_signature_key().unwrap();
     core.begin_kyber_spk_rotation().unwrap();
@@ -84,7 +85,7 @@ impl Pair {
         let server = SigningKey::from_bytes(&[7; 32]);
         self.bob
             .set_trusted_server_keys(vec![server.verifying_key().to_bytes().to_vec()]);
-        let now = construct_core::utils::time::now() as i64;
+        let now = now() as i64;
         let signed = build_cert_sign_payload(
             "fixture",
             "bench.invalid",
@@ -231,7 +232,7 @@ pub fn decode_session(core: &Orchestrator, peer: &str) -> CfeSessionStateV1 {
 }
 
 pub fn ratchet_from(cfe: CfeSessionStateV1) -> Ratchet {
-    Ratchet::from_record(cfe).unwrap()
+    Ratchet::from_record(cfe, now()).unwrap()
 }
 
 /// All setup copies and imports happen outside the measured operation.
@@ -258,7 +259,7 @@ impl ReaderSnapshot {
 
     pub fn restore(&self) -> Orchestrator {
         let keys = cfe::decode_as(&self.keys, CfeMessageType::PrivateKeys).unwrap();
-        let client = ClassicClient::from_private_keys_cfe(keys).unwrap();
+        let client = ClassicClient::from_private_keys_cfe(keys, now()).unwrap();
         let mut core = Orchestrator::new(client, self.local.clone());
         core.import_kyber_prekeys_cfe(&self.kyber).unwrap();
         core.import_orchestrator_state_cfe(&self.coordination)

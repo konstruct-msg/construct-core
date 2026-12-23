@@ -29,6 +29,7 @@ pub(crate) fn open_as_initiator<P: CryptoProvider>(
     contact_id: String,
     local_user_id: String,
     pq: Option<&PqxdhInput<'_>>,
+    now: u64,
 ) -> Result<OpenedSession<P>, String> {
     let (root_key, initiator_state) =
         X3DHProtocol::<P>::perform_as_initiator(local_identity, remote_bundle, pq)?;
@@ -40,6 +41,7 @@ pub(crate) fn open_as_initiator<P: CryptoProvider>(
         contact_id,
         local_user_id,
         INITIATOR_SUITE,
+        now,
     )?;
     Ok(OpenedSession {
         ratchet,
@@ -58,6 +60,7 @@ pub(crate) fn open_as_responder<P: CryptoProvider>(
     contact_id: String,
     local_user_id: String,
     pq: Option<&PqxdhInput<'_>>,
+    now: u64,
 ) -> Result<(OpenedSession<P>, Vec<u8>), String> {
     let root_key = X3DHProtocol::<P>::perform_as_responder(
         local_identity,
@@ -75,6 +78,7 @@ pub(crate) fn open_as_responder<P: CryptoProvider>(
         first_message,
         contact_id,
         local_user_id,
+        now,
     )?;
     Ok((
         OpenedSession {
@@ -91,6 +95,7 @@ mod tests {
     use crate::crypto::client_api::ClassicClient;
     use crate::crypto::sealed_sender::envelope::DirectionKeys;
     use crate::crypto::suites::classic::ClassicSuiteProvider;
+    use crate::utils::time::NOW;
 
     /// Each side seals under the keys named "us, then the peer". Two cores that both turned the
     /// names round would still agree with each other and with no released build, so the keys are
@@ -100,7 +105,10 @@ mod tests {
     #[test]
     fn each_side_seals_under_its_own_name_first() {
         type P = ClassicSuiteProvider;
-        let (alice, bob) = (ClassicClient::new().unwrap(), ClassicClient::new().unwrap());
+        let (alice, bob) = (
+            ClassicClient::new(NOW).unwrap(),
+            ClassicClient::new(NOW).unwrap(),
+        );
         let alice_secret = alice.key_manager().identity_secret_key().unwrap();
         let alice_public = P::from_private_key_to_public_key(alice_secret).unwrap();
         let bob_secret = bob.key_manager().identity_secret_key().unwrap();
@@ -112,10 +120,16 @@ mod tests {
             .0;
         let bundle = bob.export_x3dh_registration_bundle().unwrap();
 
-        let mut a =
-            open_as_initiator::<P>(alice_secret, &bundle, "bob".into(), "alice".into(), None)
-                .unwrap();
-        let first = a.ratchet.encrypt(b"hi").unwrap();
+        let mut a = open_as_initiator::<P>(
+            alice_secret,
+            &bundle,
+            "bob".into(),
+            "alice".into(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        let first = a.ratchet.encrypt(b"hi", NOW).unwrap();
         let (b, _) = open_as_responder::<P>(
             bob_secret,
             bob_prekey,
@@ -125,6 +139,7 @@ mod tests {
             "alice".into(),
             "bob".into(),
             None,
+            NOW,
         )
         .unwrap();
 

@@ -10,7 +10,7 @@ fn restarted(keys: &[u8], kyber: &[u8], id: &str) -> Orchestrator {
         crate::cfe::CfeMessageType::PrivateKeys,
     )
     .unwrap();
-    let client = ClassicClient::from_private_keys_cfe(record).unwrap();
+    let client = ClassicClient::from_private_keys_cfe(record, now()).unwrap();
     let mut o = Orchestrator::new(client, id.to_string());
     o.import_kyber_prekeys_cfe(kyber).unwrap();
     o

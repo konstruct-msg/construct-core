@@ -540,24 +540,6 @@ fn sealing_a_first_flight_requires_the_current_handshake() {
     );
 }
 
-/// A device on a clock the test moves, named by its key.
-fn clocked_device(clock: Arc<crate::orchestration::clock::MockClock>) -> (Orchestrator, String) {
-    let mut o =
-        Orchestrator::new_with_clock(ClassicClient::new().unwrap(), "pending".to_string(), clock);
-    o.lifecycle
-        .client
-        .key_manager_mut()
-        .ensure_hybrid_signature_key()
-        .unwrap();
-    o.begin_kyber_spk_rotation().unwrap();
-    assert!(o.commit_kyber_spk_rotation());
-    let id = crate::device_id::derive_device_id(
-        &o.get_registration_bundle_fields().unwrap().identity_public,
-    );
-    o.set_my_user_id(id.clone());
-    (o, id)
-}
-
 /// An unanswered handshake past `MAX_UNANSWERED_HANDSHAKE_AGE_SECS` is not written on: its
 /// first flights could outlive the prekey they are sealed to. The platform's pre-send question
 /// retires it, and a new state is opened as for any missing session.

@@ -9,7 +9,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use construct_core::cfe::{self, CfeMessageType, CfeOrchestratorStateV1, CfePrivateKeysV1};
-use construct_core::crypto::client_api::ClassicClient;
 use construct_core::crypto::kyber_prekey_auth::PqAuthentication;
 use construct_core::crypto::sealed_sender::{SenderCertificate, build_cert_sign_payload};
 use construct_core::device_id::derive_device_id;
@@ -98,7 +97,7 @@ fn save_device(dir: &Path, core: &Orchestrator, peer: &str) {
 fn load_local_keys(dir: &Path, clock: &Arc<FixtureClock>) -> Orchestrator {
     let keys = Zeroizing::new(read(dir, "private.cfe"));
     let record: CfePrivateKeysV1 = cfe::decode_as(&keys, CfeMessageType::PrivateKeys).unwrap();
-    let client = ClassicClient::from_private_keys_cfe(record).unwrap();
+    let client = session_events::client_from_record(record);
     let id = String::from_utf8(read(dir, "device-id")).expect("device id is UTF-8");
     let mut core = Orchestrator::new_with_clock(client, id.clone(), clock.clone());
     assert_eq!(
@@ -146,7 +145,7 @@ fn identity(core: &Orchestrator) -> Vec<u8> {
 }
 
 fn new_device(clock: &Arc<FixtureClock>) -> Orchestrator {
-    let client = ClassicClient::new().unwrap();
+    let client = session_events::new_client();
     let mut core = Orchestrator::new_with_clock(client, String::new(), clock.clone());
     core.set_my_user_id(derive_device_id(&identity(&core)));
     core.ensure_hybrid_signature_key().unwrap();

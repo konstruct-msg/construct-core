@@ -907,26 +907,10 @@ fn the_first_message_coming_round_again_is_a_duplicate() {
 /// must stop answering "in flight" (2026-09-04 18:08).
 #[test]
 fn a_queued_handshake_is_in_flight_only_while_fresh() {
-    let clock = Arc::new(crate::orchestration::clock::MockClock::new(1_000));
+    // Alice judges the age of Bob's prekeys by her own clock, so his starts where hers stands.
+    let clock = Arc::new(MockClock::new(now() * 1_000));
     let (mut alice, alice_id) = named_device();
-    let mut bob = Orchestrator::new_with_clock(
-        ClassicClient::new().unwrap(),
-        "pending".to_string(),
-        clock.clone(),
-    );
-    bob.lifecycle
-        .client
-        .key_manager_mut()
-        .ensure_hybrid_signature_key()
-        .unwrap();
-    bob.begin_kyber_spk_rotation().unwrap();
-    assert!(bob.commit_kyber_spk_rotation());
-    let bob_id = crate::device_id::derive_device_id(
-        &bob.get_registration_bundle_fields()
-            .unwrap()
-            .identity_public,
-    );
-    bob.set_my_user_id(bob_id.clone());
+    let (mut bob, bob_id) = clocked_device(clock.clone());
     let (x3dh, kyber) = bundle_of(&mut bob, false);
     alice
         .init_session_with_bundle(&bob_id, x3dh, kyber, false)
@@ -940,7 +924,7 @@ fn a_queued_handshake_is_in_flight_only_while_fresh() {
 
     assert!(bob.peer_handshake_held(std::slice::from_ref(&alice_id)));
     assert!(!bob.peer_handshake_held(&["someone-else".to_string()]));
-    clock.set_ms(1_000 + crate::orchestration::message_router::PEER_INIT_FRESH_MS + 1);
+    clock.advance_ms(crate::orchestration::message_router::PEER_INIT_FRESH_MS + 1);
     assert!(
         !bob.peer_handshake_held(&[alice_id]),
         "stale is not in flight"
