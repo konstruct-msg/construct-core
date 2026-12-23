@@ -3,7 +3,7 @@
 use rusqlite::{OptionalExtension, Row, ToSql, params};
 
 use crate::error::Result;
-use crate::model::Chat;
+use crate::model::{Chat, MessagePlace};
 use crate::observer::Table;
 
 use super::reactions::delete_reactions_on;
@@ -144,6 +144,37 @@ impl Store {
     /// Zero when the chat is read.
     pub fn set_unread(&self, id: &str, count: i32) -> Result<bool> {
         self.update_chat(id, "unread_count = ?1", "", &[&count])
+    }
+
+    /// The oldest message the chat's unread count covers, `None` when nothing is unread: where the
+    /// "new messages" line stands (construct-docs todo 454). No message is marked read here, so it
+    /// is found by the count, among what raises it: what came in and is shown, and of the calls
+    /// only the missed — an answered one between them is not one of the unread.
+    ///
+    /// Asked before the count is set to zero.
+    pub fn first_unread(&self, id: &str) -> Result<Option<MessagePlace>> {
+        const MISSED: i16 = 1;
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT id, order_key FROM (
+                     SELECT m.id, m.order_key FROM messages m
+                     WHERE m.chat_id = ?1 AND m.is_sent_by_me = 0 AND m.content_type IN (0, 3, 4)
+                       AND NOT EXISTS (SELECT 1 FROM calls c
+                           WHERE m.content_type = 3 AND c.status <> ?2
+                             AND m.id = 'call-' || lower(c.id))
+                     ORDER BY m.order_key DESC, m.id DESC
+                     LIMIT ifnull((SELECT max(0, unread_count) FROM chats WHERE id = ?1), 0)
+                 ) ORDER BY order_key, id LIMIT 1",
+                params![id, MISSED],
+                |row| {
+                    Ok(MessagePlace {
+                        message_id: row.get(0)?,
+                        order_key: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     pub fn set_chat_pinned(&self, id: &str, pinned: bool) -> Result<bool> {
