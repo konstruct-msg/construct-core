@@ -1,6 +1,6 @@
 //! Message rows, delivery state, and full-text search.
 
-use rusqlite::{OptionalExtension, Row, ToSql, params};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 
 use crate::error::Result;
 use crate::model::{DeliveryStatus, Message, SearchHit, delivery};
@@ -10,6 +10,9 @@ use super::delivery::apply_early_receipts;
 use super::reactions::delete_reactions_on;
 use super::sql::phrase;
 use super::{Insert, Store};
+
+/// The search index holds trigrams, so it answers nothing shorter.
+const INDEXED_CHARS: usize = 3;
 
 impl Store {
     /// Add a message unless one with its id is there. `search_text` — what the message says, as
@@ -383,27 +386,28 @@ impl Store {
         Ok(())
     }
 
-    /// Messages whose text contains `query`, newest first. The query is matched as one phrase,
-    /// never parsed as FTS syntax — a user's quote or `OR` is text, not an operator. Fewer than
-    /// three characters find nothing (trigram index).
+    /// Messages of every chat whose text contains `query`, newest first by their own time. The
+    /// query is text, never FTS syntax: a user's quote or `OR` is not an operator.
     pub fn search(&self, query: &str, limit: u32) -> Result<Vec<SearchHit>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT m.id, m.chat_id, m.timestamp FROM message_search s
-             JOIN messages m ON m.rowid = s.rowid
-             WHERE message_search MATCH ?1
-             ORDER BY m.timestamp DESC LIMIT ?2",
-        )?;
-        let rows = stmt
-            .query_map(params![phrase(query), limit], |row| {
-                Ok(SearchHit {
-                    message_id: row.get(0)?,
-                    chat_id: row.get(1)?,
-                    timestamp: row.get(2)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        find(
+            &self.lock(),
+            query,
+            None,
+            "m.timestamp DESC, m.id DESC",
+            limit,
+        )
+    }
+
+    /// The same in one chat, newest first in the transcript's order: stepping through the matches
+    /// goes up the screen.
+    pub fn search_chat(&self, chat_id: &str, query: &str, limit: u32) -> Result<Vec<SearchHit>> {
+        find(
+            &self.lock(),
+            query,
+            Some(chat_id),
+            "m.order_key DESC, m.id DESC",
+            limit,
+        )
     }
 
     fn update_message(
@@ -422,6 +426,58 @@ impl Store {
         }
         Ok(changed)
     }
+}
+
+/// A query too short for the index is looked for in every text: two characters are a whole word in
+/// Japanese, and one is.
+fn find(
+    conn: &Connection,
+    query: &str,
+    chat_id: Option<&str>,
+    order: &str,
+    limit: u32,
+) -> Result<Vec<SearchHit>> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    if query.chars().count() >= INDEXED_CHARS {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT m.id, m.chat_id, m.timestamp FROM message_search s
+             JOIN messages m ON m.rowid = s.rowid
+             WHERE message_search MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2)
+             ORDER BY {order} LIMIT ?3"
+        ))?;
+        let hits = stmt
+            .query_map(params![phrase(query), chat_id, limit], hit)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        return Ok(hits);
+    }
+    let query = query.to_lowercase();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT m.id, m.chat_id, m.timestamp, s.text FROM messages m
+         JOIN message_search s ON s.rowid = m.rowid
+         WHERE ?1 IS NULL OR m.chat_id = ?1
+         ORDER BY {order}"
+    ))?;
+    let mut rows = stmt.query([chat_id])?;
+    let mut hits = Vec::new();
+    while hits.len() < limit as usize
+        && let Some(row) = rows.next()?
+    {
+        let text: String = row.get(3)?;
+        if text.to_lowercase().contains(&query) {
+            hits.push(hit(row)?);
+        }
+    }
+    Ok(hits)
+}
+
+fn hit(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
+    Ok(SearchHit {
+        message_id: row.get(0)?,
+        chat_id: row.get(1)?,
+        timestamp: row.get(2)?,
+    })
 }
 
 /// One message and its search text, unless a message with its id is held; whether it was added.
