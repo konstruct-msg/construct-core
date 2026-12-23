@@ -1770,7 +1770,7 @@ fn test_ad_v2_message_is_refused() {
     // Synthetic message key and wire fields (not derived from the real ratchet chain).
     let message_key = ClassicSuiteProvider::aead_key_from_bytes(vec![0x42u8; 32]);
     let dh_public_key = [0xABu8; 32];
-    let nonce = vec![0u8; 12]; // 12-byte ChaCha20Poly1305 nonce
+    let nonce = [0; 12];
     let message_number: u32 = 7;
 
     let plaintext = b"hello from old client";
@@ -1785,9 +1785,8 @@ fn test_ad_v2_message_is_refused() {
     ad_v2.extend_from_slice(&dh_public_key);
     ad_v2.extend_from_slice(&message_number.to_be_bytes());
 
-    let ciphertext =
-        ClassicSuiteProvider::aead_encrypt(&message_key, &nonce, &padded, Some(&ad_v2))
-            .expect("test AEAD encrypt with v2 AD failed");
+    let ciphertext = ClassicSuiteProvider::aead_encrypt(&message_key, &nonce, &padded, &ad_v2)
+        .expect("test AEAD encrypt with v2 AD failed");
 
     let old_msg = EncryptedRatchetMessage {
         dh_public_key,
@@ -4031,4 +4030,20 @@ fn a_refused_message_changes_nothing() {
     assert_eq!(bob.decrypt(&late, NOW).unwrap(), b"late");
     assert_eq!(bob.decrypt(&turned, NOW).unwrap(), b"turned");
     assert!(bob.last_ratchet_at > 1, "a message that is read moves it");
+}
+
+/// A skipped key of another length in a damaged record is an error for its message, not a crash.
+#[test]
+fn a_damaged_skipped_key_does_not_crash_the_decrypt() {
+    let (mut alice, mut bob) = make_session_pair("alice", "bob");
+    let late = alice.encrypt(b"late", NOW).unwrap();
+    let ahead = alice.encrypt(b"ahead", NOW).unwrap();
+    bob.decrypt(&ahead, NOW).unwrap();
+    let mut record = bob.to_record().unwrap();
+    record.skipped[0].key_bytes = vec![1; 31].into();
+
+    let mut loaded = Dr::from_record(record, NOW).unwrap();
+    assert!(loaded.decrypt(&late, NOW).is_err());
+    let next = alice.encrypt(b"next", NOW).unwrap();
+    assert_eq!(loaded.decrypt(&next, NOW).unwrap(), b"next");
 }

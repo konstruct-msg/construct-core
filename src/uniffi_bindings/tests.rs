@@ -180,7 +180,7 @@ fn a_box_sealed_to_this_device_opens_and_one_sealed_to_another_does_not() {
         b"metadata"
     );
     assert_eq!(
-        crate::crypto::sealed_sender::open_with_x25519_secret(&sealed, &identity_secret(&ours))
+        crate::crypto::x25519_box::open_with_x25519_secret(&sealed, &identity_secret(&ours))
             .unwrap(),
         b"metadata"
     );

@@ -27,14 +27,15 @@
 //! initiator seals every message up to the peer's answer with it, and the responder opens the
 //! second and later ones with it — the one-time Kyber prekey they name was burned by the first.
 
-use chacha20poly1305::aead::{Aead, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, Key, KeyInit, Nonce};
 use hkdf::Hkdf;
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+use crate::byte_reader::ByteReader;
+use crate::crypto::aead_box::{self, NONCE_LEN};
+use crate::crypto::as_key32;
 use crate::error::CryptoError;
 use crate::wire_payload::{HEADER_SIZE, KEM_LEN_OFFSET, KYBER_PREKEY_ID_OFFSET};
 
@@ -44,11 +45,9 @@ const SALT: &[u8] = b"ConstructSEALED-first-v1";
 pub const KEM_CIPHERTEXT_LEN: usize = 1568;
 const ID_LEN: usize = 4;
 const EPH_LEN: usize = 32;
-const NONCE_LEN: usize = 12;
-const AEAD_TAG_LEN: usize = 16;
 const AD_LEN: usize = ID_LEN + KEM_CIPHERTEXT_LEN + EPH_LEN;
 /// What the box adds to the certificate and the wire payload it carries.
-pub const FIRST_FLIGHT_OVERHEAD: usize = ID_LEN + EPH_LEN + NONCE_LEN + AEAD_TAG_LEN + 2;
+pub const FIRST_FLIGHT_OVERHEAD: usize = ID_LEN + EPH_LEN + aead_box::OVERHEAD + 2;
 
 /// The handshake's contribution to the box key: the ML-KEM shared secret under this box's label.
 #[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
@@ -113,60 +112,86 @@ pub fn ciphertext_hash(kem_ciphertext: &[u8]) -> [u8; 32] {
     Sha256::digest(kem_ciphertext).into()
 }
 
+/// The Kyber prekey a wire header names and the length of the ML-KEM ciphertext that follows it.
+fn handshake_in_header(header: &[u8]) -> Option<(u32, usize)> {
+    let prekey_id = header.get(KYBER_PREKEY_ID_OFFSET..)?.first_chunk()?;
+    let kem_len = header.get(KEM_LEN_OFFSET..)?.first_chunk()?;
+    Some((
+        u32::from_le_bytes(*prekey_id),
+        u16::from_le_bytes(*kem_len).into(),
+    ))
+}
+
 /// The handshake a wire payload carries; `None` when it carries none (not a first flight).
 pub fn handshake_of_wire(wire_payload: &[u8]) -> Option<HandshakeRef<'_>> {
-    if wire_payload.len() < HEADER_SIZE {
-        return None;
-    }
-    let kyber_prekey_id = u32::from_le_bytes(
-        wire_payload[KYBER_PREKEY_ID_OFFSET..KYBER_PREKEY_ID_OFFSET + ID_LEN]
-            .try_into()
-            .ok()?,
-    );
-    let kem_len = u16::from_le_bytes(
-        wire_payload[KEM_LEN_OFFSET..KEM_LEN_OFFSET + 2]
-            .try_into()
-            .ok()?,
-    ) as usize;
-    if kem_len != KEM_CIPHERTEXT_LEN || wire_payload.len() <= HEADER_SIZE + kem_len {
+    let mut fields = ByteReader::new(wire_payload);
+    let (kyber_prekey_id, kem_len) = handshake_in_header(fields.take(HEADER_SIZE).ok()?)?;
+    let kem_ciphertext = fields.take(kem_len).ok()?;
+    if kem_len != KEM_CIPHERTEXT_LEN || fields.rest().is_empty() {
         return None;
     }
     Some(HandshakeRef {
         kyber_prekey_id,
-        kem_ciphertext: &wire_payload[HEADER_SIZE..HEADER_SIZE + kem_len],
+        kem_ciphertext,
     })
+}
+
+/// A sealed first flight taken apart, before anything of it is opened.
+struct Parts<'a> {
+    handshake: HandshakeRef<'a>,
+    eph: [u8; EPH_LEN],
+    /// Everything before the nonce: the box's associated data.
+    ad: &'a [u8],
+    sealed: &'a [u8],
+}
+
+impl<'a> Parts<'a> {
+    fn of(first_flight: &'a [u8]) -> Option<Self> {
+        let (ad, sealed) = first_flight.split_at_checked(AD_LEN)?;
+        if sealed.len() < aead_box::OVERHEAD {
+            return None;
+        }
+        let mut fields = ByteReader::new(ad);
+        Some(Self {
+            handshake: HandshakeRef {
+                kyber_prekey_id: u32::from_be_bytes(fields.array().ok()?),
+                kem_ciphertext: fields.take(KEM_CIPHERTEXT_LEN).ok()?,
+            },
+            eph: fields.array().ok()?,
+            ad,
+            sealed,
+        })
+    }
+
+    fn read(first_flight: &'a [u8]) -> Result<Self, CryptoError> {
+        Self::of(first_flight).ok_or_else(|| {
+            CryptoError::InvalidInputError(format!(
+                "first flight too short: {} bytes",
+                first_flight.len()
+            ))
+        })
+    }
 }
 
 /// The handshake a sealed first flight was made with, read before opening it.
 pub fn handshake_of_box(first_flight: &[u8]) -> Result<HandshakeRef<'_>, CryptoError> {
-    if first_flight.len() < AD_LEN + NONCE_LEN + AEAD_TAG_LEN {
-        return Err(CryptoError::InvalidInputError(format!(
-            "first flight too short: {} bytes",
-            first_flight.len()
-        )));
-    }
-    Ok(HandshakeRef {
-        kyber_prekey_id: u32::from_be_bytes(first_flight[..ID_LEN].try_into().unwrap()),
-        kem_ciphertext: &first_flight[ID_LEN..ID_LEN + KEM_CIPHERTEXT_LEN],
-    })
+    Ok(Parts::read(first_flight)?.handshake)
 }
 
-fn box_key(dh: &[u8; 32], ff_key: &FirstFlightKey, eph: &[u8], kem_ciphertext: &[u8]) -> [u8; 32] {
-    let mut ikm = Vec::with_capacity(64);
-    ikm.extend_from_slice(dh);
-    ikm.extend_from_slice(&ff_key.0);
-    let mut info = Vec::with_capacity(EPH_LEN + 32);
-    info.extend_from_slice(eph);
-    info.extend_from_slice(&ciphertext_hash(kem_ciphertext));
-    let hk = Hkdf::<Sha256>::new(Some(SALT), &ikm);
-    ikm.zeroize();
-    let mut key = [0u8; 32];
-    hk.expand(&info, &mut key)
+fn box_key(
+    dh: &[u8; 32],
+    ff_key: &FirstFlightKey,
+    eph: &[u8; EPH_LEN],
+    kem_ciphertext: &[u8],
+) -> Zeroizing<[u8; 32]> {
+    let ikm = Zeroizing::new([*dh, ff_key.0].concat());
+    let info = [*eph, ciphertext_hash(kem_ciphertext)].concat();
+    let mut key = Zeroizing::new([0; 32]);
+    Hkdf::<Sha256>::new(Some(SALT), &ikm)
+        .expand(&info, key.as_mut())
         .expect("HKDF-SHA256 with 32-byte output always succeeds");
     key
 }
-
-use crate::crypto::as_key32 as key32;
 
 /// Seal a first-flight `wire_payload` and the sender `certificate` to `recipient_identity`.
 /// Refuses a wire payload that carries no ML-KEM handshake: there is nothing to key the box with,
@@ -177,20 +202,16 @@ pub fn seal(
     wire_payload: &[u8],
     certificate: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-    let mut eph_seed = [0u8; 32];
-    OsRng.fill_bytes(&mut eph_seed);
-    let mut nonce = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut nonce);
-    let sealed = seal_with(
+    let mut eph_seed = Zeroizing::new([0; 32]);
+    OsRng.fill_bytes(eph_seed.as_mut());
+    seal_with(
         ff_key,
         recipient_identity,
         wire_payload,
         certificate,
         &eph_seed,
-        &nonce,
-    );
-    eph_seed.zeroize();
-    sealed
+        &aead_box::random_nonce(),
+    )
 }
 
 /// `seal` with its randomness given — for the known-answer vector.
@@ -208,12 +229,12 @@ fn seal_with(
     let cert_len = u16::try_from(certificate.len()).map_err(|_| {
         CryptoError::InvalidInputError(format!("certificate too large: {}", certificate.len()))
     })?;
-    let recipient = PublicKey::from(key32(recipient_identity, "recipient identity key")?);
+    let recipient = PublicKey::from(as_key32(recipient_identity, "recipient identity key")?);
 
     let ephemeral = StaticSecret::from(*eph_seed);
     let eph = PublicKey::from(&ephemeral);
     let dh = ephemeral.diffie_hellman(&recipient);
-    let mut key = box_key(
+    let key = box_key(
         dh.as_bytes(),
         ff_key,
         eph.as_bytes(),
@@ -226,27 +247,11 @@ fn seal_with(
     out.extend_from_slice(handshake.kem_ciphertext);
     out.extend_from_slice(eph.as_bytes());
 
-    let kem_end = HEADER_SIZE + KEM_CIPHERTEXT_LEN;
-    let mut body =
-        Vec::with_capacity(2 + certificate.len() + wire_payload.len() - KEM_CIPHERTEXT_LEN);
-    body.extend_from_slice(&cert_len.to_be_bytes());
-    body.extend_from_slice(certificate);
-    body.extend_from_slice(&wire_payload[..HEADER_SIZE]);
-    body.extend_from_slice(&wire_payload[kem_end..]);
-
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
-    key.zeroize();
-    let sealed = cipher
-        .encrypt(
-            Nonce::from_slice(nonce),
-            Payload {
-                msg: &body,
-                aad: &out[..AD_LEN],
-            },
-        )
+    let (header, rest) = wire_payload.split_at(HEADER_SIZE);
+    let after_kem = &rest[KEM_CIPHERTEXT_LEN..];
+    let body = Zeroizing::new([&cert_len.to_be_bytes(), certificate, header, after_kem].concat());
+    let sealed = aead_box::seal_with_nonce(&key, nonce, &out, &body)
         .map_err(|_| CryptoError::AeadEncryptionError("first-flight seal failed".into()))?;
-    body.zeroize();
-    out.extend_from_slice(nonce);
     out.extend_from_slice(&sealed);
     Ok(out)
 }
@@ -265,55 +270,35 @@ pub fn open(
     our_identity_secret: &[u8],
     first_flight: &[u8],
 ) -> Result<OpenedFirstFlight, CryptoError> {
-    let handshake = handshake_of_box(first_flight)?;
-    let eph = &first_flight[ID_LEN + KEM_CIPHERTEXT_LEN..AD_LEN];
-    let nonce = &first_flight[AD_LEN..AD_LEN + NONCE_LEN];
-    let ours = StaticSecret::from(key32(our_identity_secret, "identity secret")?);
-    let dh = ours.diffie_hellman(&PublicKey::from(key32(eph, "ephemeral key")?));
-    let mut key = box_key(dh.as_bytes(), ff_key, eph, handshake.kem_ciphertext);
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
-    key.zeroize();
-    let body = cipher
-        .decrypt(
-            Nonce::from_slice(nonce),
-            Payload {
-                msg: &first_flight[AD_LEN + NONCE_LEN..],
-                aad: &first_flight[..AD_LEN],
-            },
-        )
+    let Parts {
+        handshake,
+        eph,
+        ad,
+        sealed,
+    } = Parts::read(first_flight)?;
+    let ours = StaticSecret::from(as_key32(our_identity_secret, "identity secret")?);
+    let dh = ours.diffie_hellman(&PublicKey::from(eph));
+    let key = box_key(dh.as_bytes(), ff_key, &eph, handshake.kem_ciphertext);
+    let body = aead_box::open(&key, ad, sealed)
         .map_err(|_| CryptoError::AeadDecryptionError("first flight does not open".into()))?;
 
     let malformed = |what: &str| CryptoError::InvalidInputError(format!("first flight: {what}"));
-    if body.len() < 2 {
-        return Err(malformed("no certificate length"));
-    }
-    let cert_len = u16::from_be_bytes([body[0], body[1]]) as usize;
-    let wire_start = 2 + cert_len;
-    if body.len() < wire_start + HEADER_SIZE {
-        return Err(malformed("body too short"));
-    }
-    let header = &body[wire_start..wire_start + HEADER_SIZE];
+    let too_short = |_| malformed("body too short");
+    let mut fields = ByteReader::new(&body);
+    let cert_len = fields
+        .array()
+        .map_err(|_| malformed("no certificate length"))?;
+    let certificate = fields
+        .take(u16::from_be_bytes(cert_len).into())
+        .map_err(too_short)?;
+    let header = fields.take(HEADER_SIZE).map_err(too_short)?;
     // The header inside must name the handshake outside: the ciphertext is put back where it says.
-    let inner_id = u32::from_le_bytes(
-        header[KYBER_PREKEY_ID_OFFSET..KYBER_PREKEY_ID_OFFSET + ID_LEN]
-            .try_into()
-            .unwrap(),
-    );
-    let inner_len = u16::from_le_bytes(
-        header[KEM_LEN_OFFSET..KEM_LEN_OFFSET + 2]
-            .try_into()
-            .unwrap(),
-    ) as usize;
-    if inner_id != handshake.kyber_prekey_id || inner_len != KEM_CIPHERTEXT_LEN {
+    if handshake_in_header(header) != Some((handshake.kyber_prekey_id, KEM_CIPHERTEXT_LEN)) {
         return Err(malformed("inner header names another handshake"));
     }
-    let mut wire_payload = Vec::with_capacity(body.len() - wire_start + KEM_CIPHERTEXT_LEN);
-    wire_payload.extend_from_slice(header);
-    wire_payload.extend_from_slice(handshake.kem_ciphertext);
-    wire_payload.extend_from_slice(&body[wire_start + HEADER_SIZE..]);
     Ok(OpenedFirstFlight {
-        certificate: body[2..wire_start].to_vec(),
-        wire_payload,
+        certificate: certificate.to_vec(),
+        wire_payload: [header, handshake.kem_ciphertext, fields.rest()].concat(),
     })
 }
 
@@ -358,6 +343,22 @@ mod tests {
         let opened = open(&key, secret.as_bytes(), &sealed).unwrap();
         assert_eq!(opened.certificate, cert);
         assert_eq!(opened.wire_payload, w);
+    }
+
+    /// Two boxes around one message share the handshake and nothing after it.
+    ///
+    /// Mutation: a fixed ephemeral seed, or a fixed nonce.
+    #[test]
+    fn two_first_flights_share_neither_key_nor_nonce() {
+        let (_, public) = recipient();
+        let key = FirstFlightKey::from_kem_secret(&[3; 32]);
+        let sealed = || seal(&key, &public, &wire(5, 0xcc), b"c").unwrap();
+        let (a, b) = (sealed(), sealed());
+        let eph = AD_LEN - EPH_LEN..AD_LEN;
+        let nonce = AD_LEN..AD_LEN + NONCE_LEN;
+        assert_eq!(a[..eph.start], b[..eph.start]);
+        assert_ne!(a[eph.clone()], b[eph]);
+        assert_ne!(a[nonce.clone()], b[nonce]);
     }
 
     /// FF-1: the initiator's KEM identity key, the ratchet header and the certificate are not
@@ -441,23 +442,14 @@ mod tests {
         let kem = vec![0xcc; KEM_CIPHERTEXT_LEN];
         let ephemeral = StaticSecret::from([0x11; 32]);
         let eph = PublicKey::from(&ephemeral);
-        let dh = ephemeral.diffie_hellman(&PublicKey::from(key32(recipient_public, "r").unwrap()));
+        let dh =
+            ephemeral.diffie_hellman(&PublicKey::from(as_key32(recipient_public, "r").unwrap()));
         let box_key = box_key(dh.as_bytes(), key, eph.as_bytes(), &kem);
         let mut out = Vec::new();
         out.extend_from_slice(&kyber_id.to_be_bytes());
         out.extend_from_slice(&kem);
         out.extend_from_slice(eph.as_bytes());
-        let nonce = [0x22; NONCE_LEN];
-        let sealed = ChaCha20Poly1305::new(Key::from_slice(&box_key))
-            .encrypt(
-                Nonce::from_slice(&nonce),
-                Payload {
-                    msg: body,
-                    aad: &out[..AD_LEN],
-                },
-            )
-            .unwrap();
-        out.extend_from_slice(&nonce);
+        let sealed = aead_box::seal_with_nonce(&box_key, &[0x22; NONCE_LEN], &out, body).unwrap();
         out.extend_from_slice(&sealed);
         out
     }
@@ -504,7 +496,7 @@ mod tests {
     /// this reddens.
     #[test]
     fn the_handshake_is_read_from_exactly_the_bytes_that_hold_it() {
-        let min = AD_LEN + NONCE_LEN + AEAD_TAG_LEN;
+        let min = AD_LEN + aead_box::OVERHEAD;
         for len in 0..min {
             assert!(
                 handshake_of_box(&vec![0u8; len]).is_err(),

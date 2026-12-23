@@ -16,10 +16,14 @@
 //! version(1) ‖ hint(1) ‖ ratchet_key(32) ‖ id_len(1) ‖ message_id(id_len) ‖ zero pad → 131 bytes
 //! ```
 
-use crate::crypto::sealed_sender::{open_in_domain, seal_in_domain};
+use crate::byte_reader::{ByteReader, CutShort};
+use crate::crypto::x25519_box::{Domain, open_in_domain, seal_in_domain};
 
 /// The domain an error box is sealed under.
-const DOMAIN: &[u8] = b"ConstructDECRYPTERR-v1";
+const DOMAIN: Domain = Domain {
+    salt: b"ConstructDECRYPTERR-v1",
+    info: b"",
+};
 const VERSION: u8 = 1;
 const RATCHET_KEY_LEN: usize = 32;
 /// Longest message id an error can name. A per-device copy id is a UUID, `-fd-` and 16 hex
@@ -102,19 +106,21 @@ impl DecryptionError {
                 bytes.len()
             ));
         }
-        if bytes[0] != VERSION {
-            return Err(format!("DECRYPTION_ERROR: unknown version {}", bytes[0]));
+        let cut = |CutShort(len)| format!("DECRYPTION_ERROR: cut short at {len} bytes");
+        let mut fields = ByteReader::new(bytes);
+        let version = fields.u8().map_err(cut)?;
+        if version != VERSION {
+            return Err(format!("DECRYPTION_ERROR: unknown version {version}"));
         }
-        let hint = DecryptionErrorHint::from_byte(bytes[1]);
-        let ratchet_key = bytes[2..2 + RATCHET_KEY_LEN].to_vec();
-        let id_len = bytes[2 + RATCHET_KEY_LEN] as usize;
+        let hint = DecryptionErrorHint::from_byte(fields.u8().map_err(cut)?);
+        let ratchet_key = fields.take(RATCHET_KEY_LEN).map_err(cut)?.to_vec();
+        let id_len = usize::from(fields.u8().map_err(cut)?);
         if id_len > MAX_MESSAGE_ID_LEN {
             return Err(format!(
                 "DECRYPTION_ERROR: message id length {id_len} out of range"
             ));
         }
-        let start = 3 + RATCHET_KEY_LEN;
-        let message_id = String::from_utf8(bytes[start..start + id_len].to_vec())
+        let message_id = String::from_utf8(fields.take(id_len).map_err(cut)?.to_vec())
             .map_err(|_| "DECRYPTION_ERROR: message id is not UTF-8".to_string())?;
         Ok(Self {
             ratchet_key,
@@ -126,13 +132,13 @@ impl DecryptionError {
     /// Seal this error to the writer's X25519 identity key.
     pub fn seal(&self, recipient_identity: &[u8]) -> Result<Vec<u8>, String> {
         let plaintext = self.encode()?;
-        seal_in_domain(&plaintext, recipient_identity, DOMAIN)
+        seal_in_domain(&plaintext, recipient_identity, &DOMAIN)
             .map_err(|e| format!("DECRYPTION_ERROR: seal failed: {e:?}"))
     }
 
     /// Open an error sealed to us with our X25519 identity secret.
     pub fn open(sealed: &[u8], our_identity_secret: &[u8]) -> Result<Self, String> {
-        let plaintext = open_in_domain(sealed, our_identity_secret, DOMAIN)
+        let plaintext = open_in_domain(sealed, our_identity_secret, &DOMAIN)
             .map_err(|e| format!("DECRYPTION_ERROR: open failed: {e:?}"))?;
         Self::decode(&plaintext)
     }
@@ -186,16 +192,15 @@ mod tests {
     }
 
     /// An error box is not a sender-certificate box, in either direction.
-    /// Mutation: seal under `SEALED_SALT` — this reddens.
+    /// Mutation: seal under the certificate's domain — this reddens.
     #[test]
     fn the_domain_keeps_it_apart_from_the_certificate_box() {
         let (secret, public) = pair(3);
         let sealed = error("m").seal(&public).unwrap();
-        assert!(crate::crypto::sealed_sender::open_with_x25519_secret(&sealed, &secret).is_err());
+        assert!(crate::crypto::x25519_box::open_with_x25519_secret(&sealed, &secret).is_err());
 
         let plain = error("m").encode().unwrap();
-        let cert_box =
-            crate::crypto::sealed_sender::seal_to_x25519_public(&plain, &public).unwrap();
+        let cert_box = crate::crypto::x25519_box::seal_to_x25519_public(&plain, &public).unwrap();
         assert!(DecryptionError::open(&cert_box, &secret).is_err());
     }
 
@@ -210,6 +215,16 @@ mod tests {
         let mut short_key = error("m");
         short_key.ratchet_key = vec![1; 31];
         assert!(short_key.seal(&public).is_err());
+    }
+
+    /// Another version may lay its fields out differently, so it is not read as this one.
+    ///
+    /// Mutation: ignore the version.
+    #[test]
+    fn another_version_is_refused() {
+        let mut plain = error("m").encode().unwrap();
+        plain[0] = VERSION + 1;
+        assert!(DecryptionError::decode(&plain).is_err());
     }
 
     /// A hint this build does not know is no hint, not a refusal.

@@ -1,25 +1,17 @@
-/// ConstructSEALED — sealed sender box + sender-certificate verification
-/// (stealth-sealed-sender-v2 Phase 5: one implementation for both platforms).
-///
-/// Send:   seal_to_x25519_public(plaintext, recipient_pub) → box
-/// Recv:   open_with_x25519_secret(box, our_secret)         → plaintext
-/// Verify: Ed25519(bundle key from well-known) over the variant-0 payload
-///
-/// Box wire format (bit-compatible with the iOS CryptoKit implementation in
-/// `ConstructMessenger/Security/StealthSenderService.swift`):
-///
-///   ephemeral_pub(32) ‖ nonce(12) ‖ ciphertext ‖ tag(16)
-///
-///   key  = HKDF-SHA256(ikm = X25519(ephemeral, identity),
-///                      salt = "ConstructSEALED-v1", info = "") → 32 bytes
-///   AEAD = ChaCha20-Poly1305, random 12-byte nonce
-///
-/// Certificate sign payload (variant 0, Phase 3.4 — must match
-/// identity-service::build_sender_cert_sign_payload and iOS
-/// StealthSenderService.buildCertPayload exactly): direct concatenation, no
-/// separators, issued_at/expires_at as big-endian i64:
-///
-///   user_id ‖ domain ‖ identity_key ‖ device_id ‖ BE64(issued_at) ‖ BE64(expires_at)
+//! Sealed sender: the certificate that names a message's writer, and whether it is believed.
+//!
+//! The certificate travels in an anonymous X25519 box (`crypto::x25519_box`), or, on a session's
+//! first messages, in the hybrid box of [`first_flight`]. Once a session is held, no certificate
+//! travels at all: the sender is found by the envelope's tag ([`envelope`], [`book`]).
+//!
+//! What the server signs (variant 0; `sender_cert_body` in `crypto::server_trust` is the hybrid
+//! one) is the fields one after another, with no separators and the times as big-endian i64. It
+//! must match identity-service `build_sender_cert_sign_payload`:
+//!
+//! ```text
+//! user_id ‖ domain ‖ identity_key ‖ device_id ‖ BE64(issued_at) ‖ BE64(expires_at)
+//! ```
+
 pub mod book;
 mod copy_name;
 pub mod envelope;
@@ -28,123 +20,7 @@ pub mod sealed_inner;
 
 pub use copy_name::SealedCopyName;
 
-use chacha20poly1305::aead::Aead;
-use chacha20poly1305::{ChaCha20Poly1305, Key, KeyInit, Nonce};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-use hkdf::Hkdf;
-use rand_core::{OsRng, RngCore};
-use sha2::Sha256;
-use x25519_dalek::{PublicKey, StaticSecret};
-
-use crate::error::CryptoError;
-
-const SEALED_SALT: &[u8] = b"ConstructSEALED-v1";
-const EPH_LEN: usize = 32;
-const NONCE_LEN: usize = 12;
-const TAG_LEN: usize = 16;
-
-/// Derive the ChaChaPoly key from an X25519 shared secret, under `salt` — the domain a box is
-/// sealed for. A box sealed under one salt does not open under another, so a box meant as one
-/// thing cannot be replayed as another.
-fn derive_key(shared: &[u8; 32], salt: &[u8]) -> [u8; 32] {
-    let hk = Hkdf::<Sha256>::new(Some(salt), shared);
-    let mut key = [0u8; 32];
-    hk.expand(&[], &mut key)
-        .expect("HKDF-SHA256 with 32-byte output always succeeds");
-    key
-}
-
-use crate::crypto::as_key32;
-
-/// Seal arbitrary bytes to an X25519 public key, anonymously.
-///
-/// Named for what it does rather than for its first caller. It has two now — a sender
-/// certificate on its way to a recipient, and a device's own metadata on its way to that
-/// device's siblings — and neither is described by the other's name. There is one
-/// implementation and there must stay one: the box is bit-compatible with the CryptoKit
-/// code in `StealthSenderService.swift`, and a second copy of this that drifted would
-/// produce boxes that open on one platform and not the other.
-///
-/// The recipient is not authenticated, and the sender is not identified: an ephemeral key
-/// is generated per box, so nothing links two boxes to one sender. Anything that needs to
-/// know *who* sealed it carries that inside the plaintext, as the sender certificate does.
-pub fn seal_to_x25519_public(
-    plaintext: &[u8],
-    recipient_public: &[u8],
-) -> Result<Vec<u8>, CryptoError> {
-    seal_in_domain(plaintext, recipient_public, SEALED_SALT)
-}
-
-/// `seal_to_x25519_public` under another domain salt. The box format is the same.
-pub(crate) fn seal_in_domain(
-    plaintext: &[u8],
-    recipient_public: &[u8],
-    salt: &[u8],
-) -> Result<Vec<u8>, CryptoError> {
-    let recipient_pub = PublicKey::from(as_key32(recipient_public, "recipient public key")?);
-
-    let mut eph_seed = [0u8; 32];
-    OsRng.fill_bytes(&mut eph_seed);
-    let ephemeral = StaticSecret::from(eph_seed);
-    let ephemeral_pub = PublicKey::from(&ephemeral);
-
-    let shared = ephemeral.diffie_hellman(&recipient_pub);
-    let key = derive_key(shared.as_bytes(), salt);
-
-    let mut nonce = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut nonce);
-
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
-    let ct_and_tag = cipher
-        .encrypt(Nonce::from_slice(&nonce), plaintext)
-        .map_err(|_| CryptoError::AeadEncryptionError("sealed box seal failed".into()))?;
-
-    let mut boxed = Vec::with_capacity(EPH_LEN + NONCE_LEN + ct_and_tag.len());
-    boxed.extend_from_slice(ephemeral_pub.as_bytes());
-    boxed.extend_from_slice(&nonce);
-    boxed.extend_from_slice(&ct_and_tag);
-    Ok(boxed)
-}
-
-/// Open a sealed box with our X25519 private key. Returns the plaintext.
-///
-/// A box that was not sealed to this key fails the AEAD tag and returns an error — which is
-/// also how a caller holding several boxes finds the one that is its own, by trying each.
-/// That is a supported use: an X25519 and a ChaCha20-Poly1305 open per box, over units of
-/// devices.
-pub fn open_with_x25519_secret(
-    sealed_box: &[u8],
-    our_secret: &[u8],
-) -> Result<Vec<u8>, CryptoError> {
-    open_in_domain(sealed_box, our_secret, SEALED_SALT)
-}
-
-/// `open_with_x25519_secret` for a box sealed by `seal_in_domain` under `salt`.
-pub(crate) fn open_in_domain(
-    sealed_box: &[u8],
-    our_secret: &[u8],
-    salt: &[u8],
-) -> Result<Vec<u8>, CryptoError> {
-    if sealed_box.len() < EPH_LEN + NONCE_LEN + TAG_LEN {
-        return Err(CryptoError::InvalidInputError(format!(
-            "sealed box too short: {} bytes",
-            sealed_box.len()
-        )));
-    }
-
-    let ephemeral_pub = PublicKey::from(as_key32(&sealed_box[..EPH_LEN], "ephemeral key")?);
-    let nonce = &sealed_box[EPH_LEN..EPH_LEN + NONCE_LEN];
-    let ct_and_tag = &sealed_box[EPH_LEN + NONCE_LEN..];
-
-    let our_priv = StaticSecret::from(as_key32(our_secret, "private key")?);
-    let shared = our_priv.diffie_hellman(&ephemeral_pub);
-    let key = derive_key(shared.as_bytes(), salt);
-
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
-    cipher
-        .decrypt(Nonce::from_slice(nonce), ct_and_tag)
-        .map_err(|_| CryptoError::AeadDecryptionError("sealed box open failed".into()))
-}
 
 /// Variant-0 certificate sign payload (Phase 3.4 canonical format).
 pub fn build_cert_sign_payload(
@@ -467,6 +343,7 @@ pub fn decode_sender_certificate(bytes: &[u8]) -> Result<SenderCertificate, Stri
 pub(crate) mod test_support {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+    use rand_core::{OsRng, RngCore};
 
     /// A server key and certificates it signs, for tests that open sessions from a certificate.
     pub struct TestServer {
@@ -527,6 +404,7 @@ mod tests {
     use super::test_support::TestServer;
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+    use rand_core::{OsRng, RngCore};
 
     const NOW: i64 = 1_800_000_000;
 
@@ -604,101 +482,6 @@ mod tests {
         assert_eq!(
             cert.identity_for_opening(&legacy(&keys), expiry + MAX_DELIVERY_AGE_SECS),
             Err(SenderRefusal::Expired)
-        );
-    }
-
-    fn keypair() -> ([u8; 32], PublicKey) {
-        let mut seed = [0u8; 32];
-        OsRng.fill_bytes(&mut seed);
-        let secret = StaticSecret::from(seed);
-        let public = PublicKey::from(&secret);
-        (seed, public)
-    }
-
-    #[test]
-    fn seal_unseal_round_trip() {
-        let (recipient_priv, recipient_pub) = keypair();
-        let cert = b"serialized sender certificate stand-in";
-
-        let boxed = seal_to_x25519_public(cert, recipient_pub.as_bytes()).unwrap();
-        assert_eq!(&boxed[..], &boxed[..]); // structural sanity
-        assert!(boxed.len() >= EPH_LEN + NONCE_LEN + TAG_LEN);
-
-        let opened = open_with_x25519_secret(&boxed, &recipient_priv).unwrap();
-        assert_eq!(opened, cert);
-    }
-
-    #[test]
-    fn unseal_rejects_wrong_recipient() {
-        let (_, recipient_pub) = keypair();
-        let (other_priv, _) = keypair();
-
-        let boxed = seal_to_x25519_public(b"cert", recipient_pub.as_bytes()).unwrap();
-        assert!(open_with_x25519_secret(&boxed, &other_priv).is_err());
-    }
-
-    #[test]
-    fn unseal_rejects_tampered_box() {
-        let (recipient_priv, recipient_pub) = keypair();
-        let mut boxed = seal_to_x25519_public(b"cert", recipient_pub.as_bytes()).unwrap();
-        let last = boxed.len() - 1;
-        boxed[last] ^= 0x01;
-        assert!(open_with_x25519_secret(&boxed, &recipient_priv).is_err());
-    }
-
-    #[test]
-    fn unseal_rejects_truncated_box() {
-        let (recipient_priv, _) = keypair();
-        assert!(
-            open_with_x25519_secret(&[0u8; EPH_LEN + NONCE_LEN + TAG_LEN - 1], &recipient_priv)
-                .is_err()
-        );
-    }
-
-    /// Every length below the smallest box is refused as too short, before any key is read; the
-    /// smallest box — an empty plaintext — opens.
-    ///
-    /// Mutation: `<` → `==` or `<=` in `open_in_domain`, or either `+` → `-` in its bound — this
-    /// reddens (the AEAD answers instead of the length check, or the empty box is refused).
-    #[test]
-    fn a_box_is_at_least_its_overhead_and_an_empty_one_opens() {
-        let (recipient_priv, recipient_pub) = keypair();
-        for len in 0..EPH_LEN + NONCE_LEN + TAG_LEN {
-            assert!(
-                matches!(
-                    open_with_x25519_secret(&vec![0u8; len], &recipient_priv),
-                    Err(CryptoError::InvalidInputError(_))
-                ),
-                "{len} bytes were not refused as too short"
-            );
-        }
-        let empty = seal_to_x25519_public(b"", recipient_pub.as_bytes()).unwrap();
-        assert_eq!(empty.len(), EPH_LEN + NONCE_LEN + TAG_LEN);
-        assert_eq!(
-            open_with_x25519_secret(&empty, &recipient_priv).unwrap(),
-            b""
-        );
-    }
-
-    /// Cross-implementation vector generated by an independent Python
-    /// (`cryptography`) implementation of the same construction — mirrors the
-    /// iOS CryptoKit seal byte-for-byte (X25519 → HKDF-SHA256(salt
-    /// "ConstructSEALED-v1") → ChaChaPoly, eph_pub‖nonce‖ct‖tag).
-    #[test]
-    fn unseal_cross_implementation_vector() {
-        let recipient_priv: [u8; 32] = (1..=32).collect::<Vec<u8>>().try_into().unwrap();
-        let boxed = hex_to_vec(
-            "5714769d116bf76436ae74bc793d2c30ad1903c59ac5273805c7e2698b410c36\
-             000102030405060708090a0b\
-             4fc2d403950d2573faee2d79e64c820578b8997c99e555a130c6ad01bc7e0d37\
-             292a6cd859f41f36598cd0a54dba6a4166e338d42a0f8718a37a6d85f199c5de\
-             72b3475d1a9738db80c8772dd5ad864f",
-        );
-
-        let opened = open_with_x25519_secret(&boxed, &recipient_priv).unwrap();
-        assert_eq!(
-            opened,
-            b"ConstructSEALED cross-impl test vector: serialized cert stand-in"
         );
     }
 
@@ -790,75 +573,6 @@ mod tests {
             &sig.to_bytes(),
             &[0u8; 31]
         ));
-    }
-
-    fn hex_to_vec(s: &str) -> Vec<u8> {
-        let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
-    }
-
-    // ── Sealing a device's metadata to its account's devices ──────────────────
-
-    /// **The property the per-device design was chosen for.** Every device of the account
-    /// opens its own copy, and only its own; a fourth key opens none of them. A shared
-    /// directory key would give the same reading to a device that had been revoked, until
-    /// someone rotated it — this design revokes by leaving a device out of the next re-seal.
-    #[test]
-    fn each_device_opens_its_own_copy_and_no_other() {
-        let devices: Vec<_> = (0..3).map(|_| keypair()).collect();
-        let (stranger_priv, _) = keypair();
-        let metadata = b"name=MacBook;platform=desktop";
-
-        let copies: Vec<Vec<u8>> = devices
-            .iter()
-            .map(|(_, pubk)| seal_to_x25519_public(metadata, pubk.as_bytes()).unwrap())
-            .collect();
-
-        for (i, (secret, _)) in devices.iter().enumerate() {
-            let opened: Vec<_> = copies
-                .iter()
-                .filter_map(|c| open_with_x25519_secret(c, secret).ok())
-                .collect();
-            assert_eq!(
-                opened.len(),
-                1,
-                "device {i} must open exactly one copy — it opened {}",
-                opened.len()
-            );
-            assert_eq!(opened[0], metadata);
-        }
-
-        assert!(
-            copies
-                .iter()
-                .all(|c| open_with_x25519_secret(c, &stranger_priv).is_err()),
-            "a key outside the account opened a copy"
-        );
-    }
-
-    /// Trying every copy is the intended way to find your own, so a failure to open must be
-    /// an ordinary error and never a panic — the caller runs this over every copy in the blob.
-    #[test]
-    fn a_copy_for_someone_else_fails_without_panicking() {
-        let (_, theirs) = keypair();
-        let (our_priv, _) = keypair();
-        let boxed = seal_to_x25519_public(b"not for us", theirs.as_bytes()).unwrap();
-        assert!(open_with_x25519_secret(&boxed, &our_priv).is_err());
-    }
-
-    /// Two seals of the same bytes to the same device must differ: the ephemeral key and the
-    /// nonce are fresh per box. Equal boxes would let the server see that a device's metadata
-    /// had not changed between two re-seals, which is exactly the kind of thing a blob it
-    /// promised not to parse should not tell it.
-    #[test]
-    fn two_seals_of_one_value_are_not_equal() {
-        let (_, pubk) = keypair();
-        let a = seal_to_x25519_public(b"name=iPhone", pubk.as_bytes()).unwrap();
-        let b = seal_to_x25519_public(b"name=iPhone", pubk.as_bytes()).unwrap();
-        assert_ne!(a, b);
     }
 
     // ── The delegated hybrid signature (decisions/server-keys-rooted-offline-and-hybrid.md) ──

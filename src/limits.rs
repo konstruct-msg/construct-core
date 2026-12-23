@@ -1,8 +1,5 @@
 //! Fixed limits shared by the prekey and Double Ratchet paths. No runtime configuration.
 
-/// ChaCha20-Poly1305 nonce length used by the Double Ratchet (bytes).
-pub(crate) const CHACHA_NONCE_LENGTH: usize = 12;
-
 /// Maximum skipped keys held per session, separately for the classical and PQ chains.
 pub(crate) const MAX_SKIPPED_MESSAGES: u32 = 1_000;
 

@@ -1,6 +1,7 @@
 use super::ad::{AdHeader, associated_data};
 use super::*;
 use crate::crypto::SuiteID;
+use crate::crypto::aead_box;
 use crate::crypto::handshake::InitiatorState;
 use crate::crypto::provider::CryptoProvider;
 use crate::limits;
@@ -315,8 +316,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         let message_number = self.sending_chain_length;
         self.sending_chain_length = next_number;
 
-        let nonce = P::generate_nonce(limits::CHACHA_NONCE_LENGTH)
-            .map_err(|e| format!("Nonce generation failed: {}", e))?;
+        let nonce = aead_box::random_nonce();
 
         // Convert dh_ratchet_public to [u8; 32] first
         let dh_public_key_vec = self.dh_ratchet_public.as_ref().to_vec();
@@ -374,22 +374,16 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             "ENCRYPT AD built"
         );
 
-        let ciphertext = P::aead_encrypt(
-            &message_key,
-            &nonce,
-            &padded_plaintext,
-            Some(&associated_data),
-        )
-        .map_err(|e| {
-            tracing::error!(
-                target: "crypto::double_ratchet",
-                error = %e,
-                padded_plaintext_len = padded_plaintext.len(),
-                nonce_len = nonce.len(),
-                "AEAD encryption failed"
-            );
-            format!("Encryption failed: {}", e)
-        })?;
+        let ciphertext = P::aead_encrypt(&message_key, &nonce, &padded_plaintext, &associated_data)
+            .map_err(|e| {
+                tracing::error!(
+                    target: "crypto::double_ratchet",
+                    error = %e,
+                    padded_plaintext_len = padded_plaintext.len(),
+                    "AEAD encryption failed"
+                );
+                format!("Encryption failed: {}", e)
+            })?;
 
         trace!(
             target: "crypto::double_ratchet",

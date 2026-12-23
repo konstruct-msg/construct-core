@@ -799,7 +799,6 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         trace!(
             target: "crypto::double_ratchet",
             msg_num = %encrypted.message_number,
-            nonce_len = %encrypted.nonce.len(),
             ciphertext_len = %encrypted.ciphertext.len(),
             "Decrypting with message key"
         );
@@ -892,7 +891,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             message_key,
             &encrypted.nonce,
             &encrypted.ciphertext,
-            Some(&associated_data),
+            &associated_data,
         )
         .map_err(|e| {
             // Privacy-safe diagnostic: log field lengths, not values. A local_user_id/contact_id

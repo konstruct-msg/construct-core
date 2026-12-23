@@ -228,7 +228,7 @@ impl<P: CryptoProvider> Client<P> {
             .key_manager
             .identity_secret_key()
             .map_err(|e| e.to_string())?;
-        crate::crypto::sealed_sender::open_with_x25519_secret(sealed_box, secret.as_ref())
+        crate::crypto::x25519_box::open_with_x25519_secret(sealed_box, secret.as_ref())
             .map_err(|e| e.to_string())
     }
 

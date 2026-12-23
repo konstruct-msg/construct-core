@@ -1,5 +1,6 @@
 //! `CryptoProvider`: the primitives the X25519 handshake and ratchet are written over.
 
+use crate::crypto::aead_box::NONCE_LEN;
 use crate::error::CryptoError;
 use core::fmt::Debug;
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -70,25 +71,24 @@ pub trait CryptoProvider: Clone + Send + Sync + 'static {
     /// `key`: The symmetric encryption key.
     /// `nonce`: The unique nonce for this encryption.
     /// `plaintext`: The data to encrypt.
-    /// `associated_data`: Optional associated data (authenticated but not encrypted).
+    /// `associated_data`: Associated data (authenticated but not encrypted).
     fn aead_encrypt(
         key: &Self::AeadKey,
-        nonce: &[u8],
+        nonce: &[u8; NONCE_LEN],
         plaintext: &[u8],
-        associated_data: Option<&[u8]>,
+        associated_data: &[u8],
     ) -> Result<Vec<u8>, CryptoError>;
 
     /// Performs AEAD decryption.
     /// `key`: The symmetric encryption key.
     /// `nonce`: The unique nonce used for encryption.
     /// `ciphertext`: The encrypted data.
-    /// `associated_data`: Optional associated data.
+    /// `associated_data`: Associated data.
     fn aead_decrypt(
-        // Corrected typo: aead_decryp to aead_decrypt
         key: &Self::AeadKey,
-        nonce: &[u8],
+        nonce: &[u8; NONCE_LEN],
         ciphertext: &[u8],
-        associated_data: Option<&[u8]>,
+        associated_data: &[u8],
     ) -> Result<Vec<u8>, CryptoError>;
 
     /// Derives a key from input key material using HKDF.
@@ -107,9 +107,6 @@ pub trait CryptoProvider: Clone + Send + Sync + 'static {
 
     /// Derives a message key and the next chain key from the current chain key.
     fn kdf_ck(chain_key: &Self::AeadKey) -> Result<(Self::AeadKey, Self::AeadKey), CryptoError>;
-
-    /// Generates a cryptographically secure random nonce of a specified length.
-    fn generate_nonce(len: usize) -> Result<Vec<u8>, CryptoError>;
 
     /// Returns the SuiteID associated with this CryptoProvider.
     fn suite_id() -> u16;

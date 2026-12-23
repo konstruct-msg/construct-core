@@ -54,6 +54,7 @@ use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 
 use super::device_fingerprint::qr_fingerprint;
+use crate::byte_reader::ByteReader;
 use crate::crypto::hybrid_signature;
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
@@ -164,23 +165,15 @@ impl DeviceCertificate {
 
     /// `None` for anything but a version-1 certificate of the exact length.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != CERT_LEN || bytes[0] != DEVICE_CERT_VERSION {
+        let mut fields = ByteReader::new(bytes);
+        if bytes.len() != CERT_LEN || fields.u8() != Ok(DEVICE_CERT_VERSION) {
             return None;
         }
-        let mut at = 1;
-        let signer_device_id: [u8; DEVICE_ID_LEN] =
-            bytes[at..at + DEVICE_ID_LEN].try_into().ok()?;
-        at += DEVICE_ID_LEN;
-        let issued_at = u64::from_be_bytes(bytes[at..at + 8].try_into().ok()?);
-        at += 8;
-        let signer_hybrid_public = bytes[at..at + hybrid_signature::PUBLIC_KEY_LEN].to_vec();
-        at += hybrid_signature::PUBLIC_KEY_LEN;
-        let signature = bytes[at..].to_vec();
         Some(Self {
-            signer_device_id,
-            issued_at,
-            signer_hybrid_public,
-            signature,
+            signer_device_id: fields.array().ok()?,
+            issued_at: u64::from_be_bytes(fields.array().ok()?),
+            signer_hybrid_public: fields.take(hybrid_signature::PUBLIC_KEY_LEN).ok()?.to_vec(),
+            signature: fields.rest().to_vec(),
         })
     }
 }
