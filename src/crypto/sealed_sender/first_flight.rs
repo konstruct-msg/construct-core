@@ -34,9 +34,9 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::byte_reader::ByteReader;
+use crate::crypto::Error;
 use crate::crypto::aead_box::{self, NONCE_LEN};
 use crate::crypto::as_key32;
-use crate::error::CryptoError;
 use crate::wire_payload::{HEADER_SIZE, KEM_LEN_OFFSET, KYBER_PREKEY_ID_OFFSET};
 
 const FF_KEY_INFO: &[u8] = b"construct-first-flight-v1";
@@ -68,9 +68,9 @@ impl FirstFlightKey {
         Self(key)
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
         let key: [u8; 32] = bytes.try_into().map_err(|_| {
-            CryptoError::InvalidInputError(format!(
+            Error::InvalidInput(format!(
                 "first-flight key must be 32 bytes, got {}",
                 bytes.len()
             ))
@@ -163,9 +163,9 @@ impl<'a> Parts<'a> {
         })
     }
 
-    fn read(first_flight: &'a [u8]) -> Result<Self, CryptoError> {
+    fn read(first_flight: &'a [u8]) -> Result<Self, Error> {
         Self::of(first_flight).ok_or_else(|| {
-            CryptoError::InvalidInputError(format!(
+            Error::InvalidInput(format!(
                 "first flight too short: {} bytes",
                 first_flight.len()
             ))
@@ -174,7 +174,7 @@ impl<'a> Parts<'a> {
 }
 
 /// The handshake a sealed first flight was made with, read before opening it.
-pub fn handshake_of_box(first_flight: &[u8]) -> Result<HandshakeRef<'_>, CryptoError> {
+pub fn handshake_of_box(first_flight: &[u8]) -> Result<HandshakeRef<'_>, Error> {
     Ok(Parts::read(first_flight)?.handshake)
 }
 
@@ -201,7 +201,7 @@ pub fn seal(
     recipient_identity: &[u8],
     wire_payload: &[u8],
     certificate: &[u8],
-) -> Result<Vec<u8>, CryptoError> {
+) -> Result<Vec<u8>, Error> {
     let mut eph_seed = Zeroizing::new([0; 32]);
     OsRng.fill_bytes(eph_seed.as_mut());
     seal_with(
@@ -222,12 +222,11 @@ fn seal_with(
     certificate: &[u8],
     eph_seed: &[u8; 32],
     nonce: &[u8; NONCE_LEN],
-) -> Result<Vec<u8>, CryptoError> {
-    let handshake = handshake_of_wire(wire_payload).ok_or_else(|| {
-        CryptoError::InvalidInputError("not a first flight: no ML-KEM handshake".into())
-    })?;
+) -> Result<Vec<u8>, Error> {
+    let handshake = handshake_of_wire(wire_payload)
+        .ok_or_else(|| Error::InvalidInput("not a first flight: no ML-KEM handshake".into()))?;
     let cert_len = u16::try_from(certificate.len()).map_err(|_| {
-        CryptoError::InvalidInputError(format!("certificate too large: {}", certificate.len()))
+        Error::InvalidInput(format!("certificate too large: {}", certificate.len()))
     })?;
     let recipient = PublicKey::from(as_key32(recipient_identity, "recipient identity key")?);
 
@@ -251,7 +250,7 @@ fn seal_with(
     let after_kem = &rest[KEM_CIPHERTEXT_LEN..];
     let body = Zeroizing::new([&cert_len.to_be_bytes(), certificate, header, after_kem].concat());
     let sealed = aead_box::seal_with_nonce(&key, nonce, &out, &body)
-        .map_err(|_| CryptoError::AeadEncryptionError("first-flight seal failed".into()))?;
+        .map_err(|_| Error::Encryption("first-flight seal failed".into()))?;
     out.extend_from_slice(&sealed);
     Ok(out)
 }
@@ -269,7 +268,7 @@ pub fn open(
     ff_key: &FirstFlightKey,
     our_identity_secret: &[u8],
     first_flight: &[u8],
-) -> Result<OpenedFirstFlight, CryptoError> {
+) -> Result<OpenedFirstFlight, Error> {
     let Parts {
         handshake,
         eph,
@@ -280,9 +279,9 @@ pub fn open(
     let dh = ours.diffie_hellman(&PublicKey::from(eph));
     let key = box_key(dh.as_bytes(), ff_key, &eph, handshake.kem_ciphertext);
     let body = aead_box::open(&key, ad, sealed)
-        .map_err(|_| CryptoError::AeadDecryptionError("first flight does not open".into()))?;
+        .map_err(|_| Error::Decryption("first flight does not open".into()))?;
 
-    let malformed = |what: &str| CryptoError::InvalidInputError(format!("first flight: {what}"));
+    let malformed = |what: &str| Error::InvalidInput(format!("first flight: {what}"));
     let too_short = |_| malformed("body too short");
     let mut fields = ByteReader::new(&body);
     let cert_len = fields
@@ -454,14 +453,14 @@ mod tests {
         out
     }
 
-    fn opened_body(body: &[u8]) -> Result<OpenedFirstFlight, CryptoError> {
+    fn opened_body(body: &[u8]) -> Result<OpenedFirstFlight, Error> {
         let (secret, public) = recipient();
         let key = FirstFlightKey::from_kem_secret(&[3; 32]);
         open(&key, secret.as_bytes(), &box_around(&key, &public, 5, body))
     }
 
-    fn refused_as(result: Result<OpenedFirstFlight, CryptoError>, what: &str) -> bool {
-        matches!(result, Err(CryptoError::InvalidInputError(m)) if m.contains(what))
+    fn refused_as(result: Result<OpenedFirstFlight, Error>, what: &str) -> bool {
+        matches!(result, Err(Error::InvalidInput(m)) if m.contains(what))
     }
 
     #[test]

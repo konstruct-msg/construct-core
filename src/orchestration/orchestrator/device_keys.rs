@@ -11,7 +11,7 @@ impl Orchestrator {
     /// Typed registration bundle fields (no JSON).
     pub fn get_registration_bundle_fields(
         &self,
-    ) -> crate::utils::error::Result<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle> {
+    ) -> crate::crypto::Result<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle> {
         self.lifecycle.export_x3dh_registration_bundle()
     }
 
@@ -20,7 +20,7 @@ impl Orchestrator {
     // secret is borrowed here and never copied out.
 
     /// Ed25519 over `message` with this device's signing key: device auth.
-    pub fn sign_with_device_key(&self, message: &[u8]) -> crate::utils::error::Result<Vec<u8>> {
+    pub fn sign_with_device_key(&self, message: &[u8]) -> crate::crypto::Result<Vec<u8>> {
         self.lifecycle.sign_with_device_key(message)
     }
 
@@ -84,7 +84,7 @@ impl Orchestrator {
 
     /// The MLS signer: this device's Ed25519 pair. Not in the UDL — it goes straight into an
     /// `MlsStore`, which holds it for the store's lifetime and never returns it.
-    pub fn mls_signer(&self) -> crate::utils::error::Result<(Vec<u8>, Vec<u8>)> {
+    pub fn mls_signer(&self) -> crate::crypto::Result<(Vec<u8>, Vec<u8>)> {
         self.lifecycle.mls_signer()
     }
 
@@ -118,13 +118,13 @@ impl Orchestrator {
         &self,
         vault_key: &[u8; 32],
         created_at: i64,
-    ) -> crate::utils::error::Result<Vec<u8>> {
+    ) -> crate::crypto::Result<Vec<u8>> {
         self.lifecycle
             .seal_own_recovery_bundle(vault_key, created_at)
     }
 
     // Hybrid signature key ownership (centralized; all crypto key material lives here)
-    pub fn ensure_hybrid_signature_key(&mut self) -> crate::utils::error::Result<Vec<u8>> {
+    pub fn ensure_hybrid_signature_key(&mut self) -> crate::crypto::Result<Vec<u8>> {
         self.lifecycle.ensure_hybrid_signature_key()
     }
 
@@ -132,7 +132,7 @@ impl Orchestrator {
         self.lifecycle.hybrid_signature_public_key()
     }
 
-    pub fn sign_hybrid(&self, message: &[u8]) -> crate::utils::error::Result<Vec<u8>> {
+    pub fn sign_hybrid(&self, message: &[u8]) -> crate::crypto::Result<Vec<u8>> {
         self.lifecycle.sign_hybrid(message)
     }
 
@@ -192,7 +192,7 @@ impl Orchestrator {
         &mut self,
         suite_id: u8,
         public_key: &[u8],
-    ) -> crate::utils::error::Result<Vec<u8>> {
+    ) -> crate::crypto::Result<Vec<u8>> {
         self.lifecycle.sign_hybrid_prekey(suite_id, public_key)
     }
 
@@ -201,7 +201,7 @@ impl Orchestrator {
     pub fn import_hybrid_signature_private_key(
         &mut self,
         priv_bytes: Vec<u8>,
-    ) -> crate::utils::error::Result<()> {
+    ) -> crate::crypto::Result<()> {
         self.lifecycle
             .import_hybrid_signature_private_key(priv_bytes)
     }
@@ -228,7 +228,7 @@ impl Orchestrator {
     pub fn generate_kyber_one_time_prekeys(
         &mut self,
         count: u32,
-    ) -> crate::utils::error::Result<Vec<crate::crypto::kyber_prekeys::KyberPrekeyUpload>> {
+    ) -> crate::crypto::Result<Vec<crate::crypto::kyber_prekeys::KyberPrekeyUpload>> {
         self.lifecycle.generate_kyber_one_time_prekeys(count)
     }
 
@@ -243,7 +243,7 @@ impl Orchestrator {
 
     pub fn begin_kyber_spk_rotation(
         &mut self,
-    ) -> crate::utils::error::Result<crate::crypto::kyber_prekeys::KyberPrekeyUpload> {
+    ) -> crate::crypto::Result<crate::crypto::kyber_prekeys::KyberPrekeyUpload> {
         self.lifecycle.begin_kyber_spk_rotation()
     }
 
@@ -257,7 +257,7 @@ impl Orchestrator {
 
     pub fn current_kyber_spk_upload(
         &self,
-    ) -> crate::utils::error::Result<Option<crate::crypto::kyber_prekeys::KyberPrekeyUpload>> {
+    ) -> crate::crypto::Result<Option<crate::crypto::kyber_prekeys::KyberPrekeyUpload>> {
         self.lifecycle.current_kyber_spk_upload()
     }
 
@@ -265,7 +265,7 @@ impl Orchestrator {
         &self,
         key_id: u32,
         ciphertext: &[u8],
-    ) -> crate::utils::error::Result<crate::crypto::SecretBytes> {
+    ) -> crate::crypto::Result<crate::crypto::SecretBytes> {
         self.lifecycle.kyber_prekey_decapsulate(key_id, ciphertext)
     }
 
@@ -295,7 +295,7 @@ impl Orchestrator {
     /// saves the key record and the Kyber blob before it sends the keys.
     pub fn begin_spk_rotation(
         &mut self,
-    ) -> crate::utils::error::Result<crate::crypto::keys::SpkRotation> {
+    ) -> crate::crypto::Result<crate::crypto::keys::SpkRotation> {
         self.lifecycle.begin_spk_rotation()
     }
 

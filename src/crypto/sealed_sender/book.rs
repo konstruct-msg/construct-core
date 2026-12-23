@@ -18,7 +18,7 @@
 use super::envelope::{DirectionKeys, EnvelopeKind, EnvelopePair};
 use super::first_flight::{FiledFirstFlightKey, FirstFlightKey};
 use crate::byte_reader::ByteReader;
-use crate::error::CryptoError;
+use crate::crypto::Error;
 
 /// How long a retired pair still names its writer: the server's queue window — after it nothing
 /// written on the pair can still arrive.
@@ -175,13 +175,13 @@ impl EnvelopeBook {
         session_id: &str,
         kind: EnvelopeKind,
         payload: &[u8],
-    ) -> Result<Vec<u8>, CryptoError> {
+    ) -> Result<Vec<u8>, Error> {
         let entry = self
             .entries
             .iter()
             .find(|e| e.session_id == session_id)
             .ok_or_else(|| {
-                CryptoError::InvalidInputError(format!(
+                Error::InvalidInput(format!(
                     "no envelope keys for session {}",
                     crate::utils::diagnostics::id_prefix(session_id)
                 ))
@@ -194,7 +194,7 @@ impl EnvelopeBook {
 
     /// Seal a DECRYPTION_ERROR back along a pair, retired or not: answering a writer whose state we
     /// lost is what a retired pair is kept for.
-    pub fn seal_reply(&self, session_id: &str, payload: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    pub fn seal_reply(&self, session_id: &str, payload: &[u8]) -> Result<Vec<u8>, Error> {
         self.seal(session_id, EnvelopeKind::DecryptionError, payload)
     }
 

@@ -29,8 +29,8 @@ use hkdf::Hkdf;
 use rand_core::OsRng;
 use sha2::{Digest, Sha512};
 
+use crate::crypto::Error;
 use crate::crypto::x25519_box::{Domain, seal_in_domain};
-use crate::error::CryptoError;
 
 pub mod wallet;
 
@@ -80,19 +80,14 @@ pub fn finalize(
     evaluated_bytes: &[u8; 32],
     blind_factor_bytes: &[u8; 32],
     nonce: &[u8; 32],
-) -> Result<[u8; 32], CryptoError> {
+) -> Result<[u8; 32], Error> {
     let z = CompressedRistretto::from_slice(evaluated_bytes)
-        .map_err(|_| {
-            CryptoError::InvalidInputError("pp finalize: bad evaluated point length".into())
-        })?
+        .map_err(|_| Error::InvalidInput("pp finalize: bad evaluated point length".into()))?
         .decompress()
-        .ok_or_else(|| {
-            CryptoError::InvalidInputError("pp finalize: evaluated point not on curve".into())
-        })?;
+        .ok_or_else(|| Error::InvalidInput("pp finalize: evaluated point not on curve".into()))?;
 
-    let r = Option::<Scalar>::from(Scalar::from_canonical_bytes(*blind_factor_bytes)).ok_or_else(
-        || CryptoError::InvalidInputError("pp finalize: blind factor not canonical".into()),
-    )?;
+    let r = Option::<Scalar>::from(Scalar::from_canonical_bytes(*blind_factor_bytes))
+        .ok_or_else(|| Error::InvalidInput("pp finalize: blind factor not canonical".into()))?;
 
     let r_inv = r.invert();
     let n = r_inv * z; // = k * T
@@ -108,23 +103,16 @@ pub fn finalize(
 ///
 /// `k_scalar_bytes` — 32-byte little-endian canonical scalar (TOKEN_ISSUER_KEY)
 /// `blinded_bytes`  — 32-byte compressed Ristretto point from client
-pub fn evaluate(
-    k_scalar_bytes: &[u8; 32],
-    blinded_bytes: &[u8; 32],
-) -> Result<[u8; 32], CryptoError> {
+pub fn evaluate(k_scalar_bytes: &[u8; 32], blinded_bytes: &[u8; 32]) -> Result<[u8; 32], Error> {
     let k =
         Option::<Scalar>::from(Scalar::from_canonical_bytes(*k_scalar_bytes)).ok_or_else(|| {
-            CryptoError::InvalidInputError("pp evaluate: issuer key not canonical scalar".into())
+            Error::InvalidInput("pp evaluate: issuer key not canonical scalar".into())
         })?;
 
     let blinded = CompressedRistretto::from_slice(blinded_bytes)
-        .map_err(|_| {
-            CryptoError::InvalidInputError("pp evaluate: bad blinded point length".into())
-        })?
+        .map_err(|_| Error::InvalidInput("pp evaluate: bad blinded point length".into()))?
         .decompress()
-        .ok_or_else(|| {
-            CryptoError::InvalidInputError("pp evaluate: blinded point not on curve".into())
-        })?;
+        .ok_or_else(|| Error::InvalidInput("pp evaluate: blinded point not on curve".into()))?;
 
     let z = k * blinded;
     Ok(z.compress().to_bytes())
@@ -137,11 +125,9 @@ pub fn server_verify(
     token: &[u8; 32],
     nonce: &[u8; 32],
     k_scalar_bytes: &[u8; 32],
-) -> Result<bool, CryptoError> {
-    let k =
-        Option::<Scalar>::from(Scalar::from_canonical_bytes(*k_scalar_bytes)).ok_or_else(|| {
-            CryptoError::InvalidInputError("pp verify: issuer key not canonical scalar".into())
-        })?;
+) -> Result<bool, Error> {
+    let k = Option::<Scalar>::from(Scalar::from_canonical_bytes(*k_scalar_bytes))
+        .ok_or_else(|| Error::InvalidInput("pp verify: issuer key not canonical scalar".into()))?;
 
     let t = hash_to_ristretto(nonce);
     let n = k * t;
@@ -151,11 +137,9 @@ pub fn server_verify(
 }
 
 /// Derive server pubkey K = k * B from the issuer scalar.
-pub fn issuer_pubkey(k_scalar_bytes: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
-    let k =
-        Option::<Scalar>::from(Scalar::from_canonical_bytes(*k_scalar_bytes)).ok_or_else(|| {
-            CryptoError::InvalidInputError("pp pubkey: issuer key not canonical".into())
-        })?;
+pub fn issuer_pubkey(k_scalar_bytes: &[u8; 32]) -> Result<[u8; 32], Error> {
+    let k = Option::<Scalar>::from(Scalar::from_canonical_bytes(*k_scalar_bytes))
+        .ok_or_else(|| Error::InvalidInput("pp pubkey: issuer key not canonical".into()))?;
 
     let pubkey = RistrettoPoint::multiscalar_mul(
         &[k],
@@ -338,7 +322,7 @@ pub fn pp_verify_dleq(
 pub fn pp_seal_token_bytes(
     token: Vec<u8>,
     server_encryption_key: Vec<u8>,
-) -> Result<Vec<u8>, CryptoError> {
+) -> Result<Vec<u8>, Error> {
     seal_in_domain(&token, &server_encryption_key, &TOKEN_BOX)
 }
 

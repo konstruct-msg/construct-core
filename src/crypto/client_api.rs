@@ -46,7 +46,7 @@ impl<P: CryptoProvider> Client<P> {
         let mut key_manager = KeyManager::<P>::new();
         key_manager
             .initialize(now)
-            .map_err(|e| format!("Failed to initialize key manager: {:?}", e))?;
+            .map_err(|e| format!("Failed to initialize key manager: {e}"))?;
 
         Ok(Self::with_keys(key_manager))
     }
@@ -64,24 +64,21 @@ impl<P: CryptoProvider> Client<P> {
     /// Our public keys, as a peer takes them to open a session with us.
     pub(crate) fn export_x3dh_registration_bundle(
         &self,
-    ) -> crate::utils::error::Result<X3DHPublicKeyBundle> {
+    ) -> crate::crypto::Result<X3DHPublicKeyBundle> {
         self.key_manager.export_registration_bundle()
     }
 
-    pub(crate) fn mls_signer(&self) -> crate::utils::error::Result<(Vec<u8>, Vec<u8>)> {
+    pub(crate) fn mls_signer(&self) -> crate::crypto::Result<(Vec<u8>, Vec<u8>)> {
         let bundle = self.export_x3dh_registration_bundle()?;
         let private = self.key_manager.signing_secret_key_bytes()?;
         Ok((private, bundle.verifying_key))
     }
 
-    pub(crate) fn sign_with_device_key(
-        &self,
-        message: &[u8],
-    ) -> crate::utils::error::Result<Vec<u8>> {
+    pub(crate) fn sign_with_device_key(&self, message: &[u8]) -> crate::crypto::Result<Vec<u8>> {
         self.key_manager.sign(message)
     }
 
-    pub(crate) fn ensure_hybrid_signature_key(&mut self) -> crate::utils::error::Result<Vec<u8>> {
+    pub(crate) fn ensure_hybrid_signature_key(&mut self) -> crate::crypto::Result<Vec<u8>> {
         self.key_manager.ensure_hybrid_signature_key()
     }
 
@@ -89,7 +86,7 @@ impl<P: CryptoProvider> Client<P> {
         self.key_manager.hybrid_signature_public_key()
     }
 
-    pub(crate) fn sign_hybrid(&self, message: &[u8]) -> crate::utils::error::Result<Vec<u8>> {
+    pub(crate) fn sign_hybrid(&self, message: &[u8]) -> crate::crypto::Result<Vec<u8>> {
         self.key_manager.sign_hybrid(message)
     }
 
@@ -97,25 +94,25 @@ impl<P: CryptoProvider> Client<P> {
         &mut self,
         suite_id: u8,
         public_key: &[u8],
-    ) -> crate::utils::error::Result<Vec<u8>> {
+    ) -> crate::crypto::Result<Vec<u8>> {
         self.key_manager.sign_hybrid_prekey(suite_id, public_key)
     }
 
     pub(crate) fn import_hybrid_signature_private_key(
         &mut self,
         priv_bytes: Vec<u8>,
-    ) -> crate::utils::error::Result<()> {
+    ) -> crate::crypto::Result<()> {
         self.key_manager.set_hybrid_signature_private(priv_bytes)
     }
 
-    pub(crate) fn kem_identity_public(&self) -> crate::utils::error::Result<Vec<u8>> {
+    pub(crate) fn kem_identity_public(&self) -> crate::crypto::Result<Vec<u8>> {
         self.key_manager.kem_identity_public()
     }
 
     pub(crate) fn kem_identity_decapsulate(
         &self,
         ciphertext: &[u8],
-    ) -> crate::utils::error::Result<crate::crypto::SecretBytes> {
+    ) -> crate::crypto::Result<crate::crypto::SecretBytes> {
         self.key_manager.kem_identity_decapsulate(ciphertext)
     }
 
@@ -123,7 +120,7 @@ impl<P: CryptoProvider> Client<P> {
         &self,
         key_id: u32,
         ciphertext: &[u8],
-    ) -> crate::utils::error::Result<crate::crypto::SecretBytes> {
+    ) -> crate::crypto::Result<crate::crypto::SecretBytes> {
         self.key_manager
             .decapsulate_with_kyber_prekey(key_id, ciphertext)
     }
@@ -172,7 +169,7 @@ impl<P: CryptoProvider> Client<P> {
         &self,
         vault_key: &[u8; 32],
         created_at: i64,
-    ) -> crate::utils::error::Result<Vec<u8>> {
+    ) -> crate::crypto::Result<Vec<u8>> {
         use crate::crypto::social_recovery::{self, RecoveryBundle};
         use zeroize::Zeroize;
 
@@ -370,7 +367,7 @@ impl<P: CryptoProvider> Client<P> {
         let local_identity_priv = self
             .key_manager
             .identity_secret_key()
-            .map_err(|e| format!("Failed to get identity key: {:?}", e))?;
+            .map_err(|e| format!("Failed to get identity key: {e}"))?;
 
         let opened = open_as_initiator::<P>(
             local_identity_priv,
@@ -472,7 +469,7 @@ impl<P: CryptoProvider> Client<P> {
         let local_identity = self
             .key_manager
             .identity_secret_key()
-            .map_err(|e| format!("Failed to get identity key: {:?}", e))?
+            .map_err(|e| format!("Failed to get identity key: {e}"))?
             .clone();
 
         // Try current prekey first, then fall back to older prekeys (in case the
@@ -907,7 +904,7 @@ impl<P: CryptoProvider> Client<P> {
     pub(crate) fn begin_spk_rotation(
         &mut self,
         now: u64,
-    ) -> crate::utils::error::Result<crate::crypto::keys::SpkRotation> {
+    ) -> crate::crypto::Result<crate::crypto::keys::SpkRotation> {
         self.key_manager.begin_spk_rotation(now)
     }
 
@@ -925,7 +922,7 @@ impl<P: CryptoProvider> Client<P> {
     pub fn generate_one_time_prekeys(&mut self, count: u32) -> Result<Vec<(u32, Vec<u8>)>, String> {
         self.key_manager
             .generate_one_time_prekeys(count)
-            .map_err(|e| format!("Failed to generate OTPKs: {:?}", e))
+            .map_err(|e| format!("Failed to generate OTPKs: {e}"))
     }
 
     /// How many one-time prekeys are stored locally (not yet consumed by incoming sessions).
@@ -959,7 +956,7 @@ impl<P: CryptoProvider> Client<P> {
     pub(crate) fn begin_kyber_spk_rotation(
         &mut self,
         now: u64,
-    ) -> crate::utils::error::Result<KyberPrekeyUpload> {
+    ) -> crate::crypto::Result<KyberPrekeyUpload> {
         self.key_manager.begin_kyber_spk_rotation(now)
     }
 
@@ -973,7 +970,7 @@ impl<P: CryptoProvider> Client<P> {
 
     pub(crate) fn current_kyber_spk_upload(
         &self,
-    ) -> crate::utils::error::Result<Option<KyberPrekeyUpload>> {
+    ) -> crate::crypto::Result<Option<KyberPrekeyUpload>> {
         self.key_manager.current_kyber_spk_upload()
     }
 
@@ -981,7 +978,7 @@ impl<P: CryptoProvider> Client<P> {
         &mut self,
         count: u32,
         now: u64,
-    ) -> crate::utils::error::Result<Vec<KyberPrekeyUpload>> {
+    ) -> crate::crypto::Result<Vec<KyberPrekeyUpload>> {
         self.key_manager.generate_kyber_one_time_prekeys(count, now)
     }
 
@@ -1196,7 +1193,7 @@ impl ClassicClient {
                 keys.spk_id,
                 keys.hybrid_sig_priv.map(|b| b.into_vec()),
             )
-            .map_err(|e| format!("Failed to initialize key manager from keys: {e:?}"))?;
+            .map_err(|e| format!("Failed to initialize key manager from keys: {e}"))?;
         for e in keys.old_spks {
             let id = e.spk_id;
             key_manager
@@ -1208,12 +1205,12 @@ impl ClassicClient {
                     e.retired_at,
                     now,
                 )
-                .map_err(|err| format!("Failed to restore old prekey {id}: {err:?}"))?;
+                .map_err(|err| format!("Failed to restore old prekey {id}: {err}"))?;
         }
         if let Some(pending) = keys.pending_spk {
             key_manager
                 .restore_pending_prekey(pending)
-                .map_err(|e| format!("Failed to restore the pending prekey: {e:?}"))?;
+                .map_err(|e| format!("Failed to restore the pending prekey: {e}"))?;
         }
 
         Ok(Self::with_keys(key_manager))

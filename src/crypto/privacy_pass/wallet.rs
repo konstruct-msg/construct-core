@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{blind, finalize, pp_seal_token_bytes, pp_verify_dleq};
 use crate::cfe::{self, CfeError, CfeMessageType};
-use crate::error::CryptoError;
+use crate::crypto::Error;
 use crate::utils::secret_bytes::SecretBytes;
 use construct_rules::sending::privacy_pass::{BATCH, MAX};
 
@@ -178,7 +178,7 @@ impl Wallet {
     /// The oldest token, sealed to `server_token_key`; `None` when the wallet is empty. A seal that
     /// fails (a key that is not one) keeps the token and returns the error: an unsealed token is never
     /// handed out.
-    pub fn spend(&mut self, server_token_key: &[u8]) -> Result<Option<Spent>, CryptoError> {
+    pub fn spend(&mut self, server_token_key: &[u8]) -> Result<Option<Spent>, Error> {
         let Some(record) = self.tokens.front() else {
             return Ok(None);
         };

@@ -1,7 +1,7 @@
+use crate::crypto::Error;
 use crate::crypto::SecretBytes;
 use crate::crypto::aead_box::{self, NONCE_LEN};
 use crate::crypto::provider::CryptoProvider;
-use crate::error::CryptoError;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use hkdf::Hkdf;
 use rand::rngs::OsRng;
@@ -14,10 +14,10 @@ use zeroize::Zeroizing;
 pub struct ClassicSuiteProvider;
 
 /// A key read from a damaged record may have any length; the cipher would panic on it.
-fn aead_key(key: &SecretBytes) -> Result<&[u8; 32], CryptoError> {
-    key.expose().try_into().map_err(|_| {
-        CryptoError::InvalidInputError(format!("AEAD key must be 32 bytes, got {}", key.len()))
-    })
+fn aead_key(key: &SecretBytes) -> Result<&[u8; 32], Error> {
+    key.expose()
+        .try_into()
+        .map_err(|_| Error::InvalidInput(format!("AEAD key must be 32 bytes, got {}", key.len())))
 }
 
 impl CryptoProvider for ClassicSuiteProvider {
@@ -27,7 +27,7 @@ impl CryptoProvider for ClassicSuiteProvider {
     type SignaturePrivateKey = crate::crypto::SecretBytes;
     type AeadKey = crate::crypto::SecretBytes;
 
-    fn generate_kem_keys() -> Result<(Self::KemPrivateKey, Self::KemPublicKey), CryptoError> {
+    fn generate_kem_keys() -> Result<(Self::KemPrivateKey, Self::KemPublicKey), Error> {
         let private_key = StaticSecret::random_from_rng(OsRng);
         let public_key = KemPublicKeyDalek::from(&private_key);
         Ok((
@@ -38,11 +38,11 @@ impl CryptoProvider for ClassicSuiteProvider {
 
     fn from_private_key_to_public_key(
         private_key: &Self::KemPrivateKey,
-    ) -> Result<Self::KemPublicKey, CryptoError> {
+    ) -> Result<Self::KemPublicKey, Error> {
         let bytes_slice: &[u8] = private_key.as_ref();
-        let bytes: &[u8; 32] = bytes_slice.try_into().map_err(|_| {
-            CryptoError::InvalidInputError("Invalid KEM private key length".to_string())
-        })?;
+        let bytes: &[u8; 32] = bytes_slice
+            .try_into()
+            .map_err(|_| Error::InvalidInput("Invalid KEM private key length".to_string()))?;
         let static_secret = StaticSecret::from(*bytes);
         let public_key = KemPublicKeyDalek::from(&static_secret);
         Ok(public_key.to_bytes().to_vec())
@@ -71,7 +71,7 @@ impl CryptoProvider for ClassicSuiteProvider {
     }
 
     fn generate_signature_keys()
-    -> Result<(Self::SignaturePrivateKey, Self::SignaturePublicKey), CryptoError> {
+    -> Result<(Self::SignaturePrivateKey, Self::SignaturePublicKey), Error> {
         let signing_key = SigningKey::generate(&mut OsRng);
         let verifying_key = signing_key.verifying_key();
         Ok((
@@ -82,24 +82,21 @@ impl CryptoProvider for ClassicSuiteProvider {
 
     fn from_signature_private_to_public(
         private_key: &Self::SignaturePrivateKey,
-    ) -> Result<Self::SignaturePublicKey, CryptoError> {
+    ) -> Result<Self::SignaturePublicKey, Error> {
         let bytes_slice: &[u8] = private_key.as_ref();
-        let bytes: &[u8; 32] = bytes_slice.try_into().map_err(|_| {
-            CryptoError::InvalidInputError("Invalid signing key length".to_string())
-        })?;
+        let bytes: &[u8; 32] = bytes_slice
+            .try_into()
+            .map_err(|_| Error::InvalidInput("Invalid signing key length".to_string()))?;
         let signing_key = SigningKey::from_bytes(bytes);
         let verifying_key = signing_key.verifying_key();
         Ok(verifying_key.to_bytes().to_vec())
     }
 
-    fn sign(
-        private_key: &Self::SignaturePrivateKey,
-        message: &[u8],
-    ) -> Result<Vec<u8>, CryptoError> {
+    fn sign(private_key: &Self::SignaturePrivateKey, message: &[u8]) -> Result<Vec<u8>, Error> {
         let bytes_slice: &[u8] = private_key.as_ref();
-        let bytes: &[u8; 32] = bytes_slice.try_into().map_err(|_| {
-            CryptoError::InvalidInputError("Invalid signing key length".to_string())
-        })?;
+        let bytes: &[u8; 32] = bytes_slice
+            .try_into()
+            .map_err(|_| Error::InvalidInput("Invalid signing key length".to_string()))?;
         let signing_key = SigningKey::from_bytes(bytes);
         let signature = signing_key.sign(message);
         Ok(signature.to_bytes().to_vec())
@@ -109,43 +106,43 @@ impl CryptoProvider for ClassicSuiteProvider {
         public_key: &Self::SignaturePublicKey,
         message: &[u8],
         signature: &[u8],
-    ) -> Result<(), CryptoError> {
+    ) -> Result<(), Error> {
         let vk_slice: &[u8] = public_key.as_ref();
-        let vk_bytes: &[u8; 32] = vk_slice.try_into().map_err(|_| {
-            CryptoError::InvalidInputError("Invalid verifying key length".to_string())
-        })?;
+        let vk_bytes: &[u8; 32] = vk_slice
+            .try_into()
+            .map_err(|_| Error::InvalidInput("Invalid verifying key length".to_string()))?;
         let verifying_key = VerifyingKey::from_bytes(vk_bytes)
-            .map_err(|e| CryptoError::InvalidInputError(format!("Invalid verifying key: {}", e)))?;
+            .map_err(|e| Error::InvalidInput(format!("Invalid verifying key: {}", e)))?;
 
         let sig_bytes: &[u8; 64] = signature
             .try_into()
-            .map_err(|_| CryptoError::InvalidInputError("Invalid signature length".to_string()))?;
+            .map_err(|_| Error::InvalidInput("Invalid signature length".to_string()))?;
         let signature_obj = Signature::from_bytes(sig_bytes);
 
         verifying_key
             .verify(message, &signature_obj)
-            .map_err(|e| CryptoError::SignatureVerificationError(e.to_string()))
+            .map_err(|e| Error::SignatureVerification(e.to_string()))
     }
 
     fn kem_decapsulate(
         private_key: &Self::KemPrivateKey,
         ciphertext: &[u8],
-    ) -> Result<Vec<u8>, CryptoError> {
+    ) -> Result<Vec<u8>, Error> {
         let pk_slice: &[u8] = private_key.as_ref();
-        let bytes: &[u8; 32] = pk_slice.try_into().map_err(|_| {
-            CryptoError::InvalidInputError("Invalid KEM private key length".to_string())
-        })?;
+        let bytes: &[u8; 32] = pk_slice
+            .try_into()
+            .map_err(|_| Error::InvalidInput("Invalid KEM private key length".to_string()))?;
         let static_secret = StaticSecret::from(*bytes);
 
-        let ct_bytes: &[u8; 32] = ciphertext.try_into().map_err(|_| {
-            CryptoError::InvalidInputError("Invalid KEM ciphertext length".to_string())
-        })?;
+        let ct_bytes: &[u8; 32] = ciphertext
+            .try_into()
+            .map_err(|_| Error::InvalidInput("Invalid KEM ciphertext length".to_string()))?;
         let ephemeral_public_key = KemPublicKeyDalek::from(*ct_bytes);
 
         let shared_secret = static_secret.diffie_hellman(&ephemeral_public_key);
         if !shared_secret.was_contributory() {
             // A low-order peer point makes the shared secret all zero whatever our key is.
-            return Err(CryptoError::InvalidInputError(
+            return Err(Error::InvalidInput(
                 "X25519 peer key is of low order".to_string(),
             ));
         }
@@ -157,9 +154,9 @@ impl CryptoProvider for ClassicSuiteProvider {
         nonce: &[u8; NONCE_LEN],
         plaintext: &[u8],
         associated_data: &[u8],
-    ) -> Result<Vec<u8>, CryptoError> {
+    ) -> Result<Vec<u8>, Error> {
         aead_box::encrypt(aead_key(key)?, nonce, associated_data, plaintext)
-            .map_err(|e| CryptoError::AeadEncryptionError(e.to_string()))
+            .map_err(|e| Error::Encryption(e.to_string()))
     }
 
     fn aead_decrypt(
@@ -167,32 +164,27 @@ impl CryptoProvider for ClassicSuiteProvider {
         nonce: &[u8; NONCE_LEN],
         ciphertext: &[u8],
         associated_data: &[u8],
-    ) -> Result<Vec<u8>, CryptoError> {
+    ) -> Result<Vec<u8>, Error> {
         aead_box::decrypt(aead_key(key)?, nonce, associated_data, ciphertext)
-            .map_err(|e| CryptoError::AeadDecryptionError(e.to_string()))
+            .map_err(|e| Error::Decryption(e.to_string()))
     }
 
-    fn hkdf_derive_key(
-        salt: &[u8],
-        ikm: &[u8],
-        info: &[u8],
-        len: usize,
-    ) -> Result<Vec<u8>, CryptoError> {
+    fn hkdf_derive_key(salt: &[u8], ikm: &[u8], info: &[u8], len: usize) -> Result<Vec<u8>, Error> {
         let hkdf = Hkdf::<Sha256>::new(Some(salt), ikm);
         let mut okm = vec![0u8; len];
         hkdf.expand(info, &mut okm)
-            .map_err(|e| CryptoError::KeyDerivationError(e.to_string()))?;
+            .map_err(|e| Error::KeyDerivation(e.to_string()))?;
         Ok(okm)
     }
 
     fn kdf_rk(
         root_key: &Self::AeadKey,
         dh_output: &[u8],
-    ) -> Result<(Self::AeadKey, Self::AeadKey), CryptoError> {
+    ) -> Result<(Self::AeadKey, Self::AeadKey), Error> {
         let hkdf = Hkdf::<Sha256>::new(Some(root_key.as_ref()), dh_output);
         let mut output = Zeroizing::new([0u8; 64]);
         hkdf.expand(b"Double-Ratchet-Root-Key-Expansion", output.as_mut())
-            .map_err(|e| CryptoError::KeyDerivationError(e.to_string()))?;
+            .map_err(|e| Error::KeyDerivation(e.to_string()))?;
 
         let new_root_key = SecretBytes::from_slice(&output[..32]);
         let chain_key = SecretBytes::from_slice(&output[32..]);
@@ -200,11 +192,11 @@ impl CryptoProvider for ClassicSuiteProvider {
         Ok((new_root_key, chain_key))
     }
 
-    fn kdf_ck(chain_key: &Self::AeadKey) -> Result<(Self::AeadKey, Self::AeadKey), CryptoError> {
+    fn kdf_ck(chain_key: &Self::AeadKey) -> Result<(Self::AeadKey, Self::AeadKey), Error> {
         let hkdf = Hkdf::<Sha256>::new(Some(chain_key.as_ref()), b"");
         let mut output = Zeroizing::new([0u8; 64]);
         hkdf.expand(b"Double-Ratchet-Chain-Key-Expansion", output.as_mut())
-            .map_err(|e| CryptoError::KeyDerivationError(e.to_string()))?;
+            .map_err(|e| Error::KeyDerivation(e.to_string()))?;
 
         let message_key = SecretBytes::from_slice(&output[..32]);
         let next_chain = SecretBytes::from_slice(&output[32..]);

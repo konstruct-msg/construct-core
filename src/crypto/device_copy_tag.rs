@@ -59,7 +59,7 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 
-use crate::error::CryptoError;
+use crate::crypto::Error;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -87,7 +87,7 @@ use crate::crypto::as_key32;
 fn pair_secret(
     our_identity_private: &[u8],
     peer_identity_public: &[u8],
-) -> Result<[u8; 32], CryptoError> {
+) -> Result<[u8; 32], Error> {
     let our_priv = StaticSecret::from(as_key32(our_identity_private, "identity private key")?);
     let peer_pub = PublicKey::from(as_key32(peer_identity_public, "peer identity public key")?);
 
@@ -125,7 +125,7 @@ pub fn device_copy_tag(
     target_device_id: &str,
     our_identity_private: &[u8],
     peer_identity_public: &[u8],
-) -> Result<String, CryptoError> {
+) -> Result<String, Error> {
     let secret = pair_secret(our_identity_private, peer_identity_public)?;
     let mut mac = <HmacSha256 as Mac>::new_from_slice(&secret)
         .expect("HMAC-SHA256 accepts a key of any length");
