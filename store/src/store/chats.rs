@@ -153,20 +153,18 @@ impl Store {
     ///
     /// Asked before the count is set to zero.
     pub fn first_unread(&self, id: &str) -> Result<Option<MessagePlace>> {
-        const MISSED: i16 = 1;
         Ok(self
             .lock()
             .query_row(
-                "SELECT id, order_key FROM (
-                     SELECT m.id, m.order_key FROM messages m
-                     WHERE m.chat_id = ?1 AND m.is_sent_by_me = 0 AND m.content_type IN (0, 3, 4)
-                       AND NOT EXISTS (SELECT 1 FROM calls c
-                           WHERE m.content_type = 3 AND c.status <> ?2
-                             AND m.id = 'call-' || lower(c.id))
-                     ORDER BY m.order_key DESC, m.id DESC
-                     LIMIT ifnull((SELECT max(0, unread_count) FROM chats WHERE id = ?1), 0)
-                 ) ORDER BY order_key, id LIMIT 1",
-                params![id, MISSED],
+                &format!(
+                    "SELECT id, order_key FROM (
+                         SELECT m.id, m.order_key FROM messages m
+                         WHERE m.chat_id = ?1 AND {RAISES_UNREAD}
+                         ORDER BY m.order_key DESC, m.id DESC
+                         LIMIT ifnull((SELECT max(0, unread_count) FROM chats WHERE id = ?1), 0)
+                     ) ORDER BY order_key, id LIMIT 1"
+                ),
+                [id],
                 |row| {
                     Ok(MessagePlace {
                         message_id: row.get(0)?,
@@ -175,6 +173,21 @@ impl Store {
                 },
             )
             .optional()?)
+    }
+
+    /// How many messages of the chat that raise its unread count stand after `after`, all of them
+    /// for `None`: the number on an open chat's "down" button, where `after` is the last one the
+    /// reader has had on screen. The chat's own count is zero by then.
+    pub fn incoming_after(&self, chat_id: &str, after: Option<&MessagePlace>) -> Result<u32> {
+        let after = after.map_or(("", ""), |p| (&p.order_key, &p.message_id));
+        Ok(self.lock().query_row(
+            &format!(
+                "SELECT count(*) FROM messages m
+                 WHERE m.chat_id = ?1 AND (m.order_key, m.id) > (?2, ?3) AND {RAISES_UNREAD}"
+            ),
+            params![chat_id, after.0, after.1],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn set_chat_pinned(&self, id: &str, pinned: bool) -> Result<bool> {
@@ -210,6 +223,12 @@ impl Store {
             .unwrap_or(false))
     }
 }
+
+/// A message `m` that counted as unread when it came: it came in and is shown, and of the calls
+/// only a missed one (`status` 1).
+const RAISES_UNREAD: &str = "m.is_sent_by_me = 0 AND m.content_type IN (0, 3, 4)
+    AND NOT EXISTS (SELECT 1 FROM calls c
+        WHERE m.content_type = 3 AND c.status <> 1 AND m.id = 'call-' || lower(c.id))";
 
 pub(super) const CHAT_COLUMNS: &str =
     "id, peer_id, last_message_text, last_message_time, is_pinned, unread_count";

@@ -121,6 +121,34 @@ fn an_answered_call_and_a_service_row_are_not_among_the_unread() {
     assert_eq!(first_unread(&store, 3).as_deref(), Some("m1"));
 }
 
+/// The "down" button of an open chat: its count is zero, and what stands below the reader is not.
+#[test]
+fn what_came_in_after_a_place_is_counted() {
+    let store = store_with_chats(&["c", "other"]);
+    incoming(&store, "m1", "k1", TEXT);
+    incoming(&store, "a", "k2", TEXT);
+    incoming(&store, "b", "k2", TEXT);
+    own(&store, "mine", "k3");
+    incoming(&store, "profile", "k4", PROFILE);
+    incoming(&store, "m5", "k5", UNSUPPORTED);
+    let row = message("elsewhere", "other", "k9");
+    store.insert_message(&row, None).unwrap();
+
+    let after = |order_key: &str, id: &str| {
+        let place = MessagePlace {
+            message_id: id.into(),
+            order_key: order_key.into(),
+        };
+        store.incoming_after("c", Some(&place)).unwrap()
+    };
+    assert_eq!(store.incoming_after("c", None).unwrap(), 4);
+    assert_eq!(after("k1", "m1"), 3);
+    assert_eq!(after("k2", "a"), 2);
+    assert_eq!(after("k2", "b"), 1);
+    assert_eq!(after("k5", "m5"), 0);
+    assert_eq!(store.incoming_after("nobody", None).unwrap(), 0);
+}
+
 // MARK: - Where a text is
 
 fn say(store: &Store, id: &str, chat: &str, order_key: &str, timestamp: i64, text: &str) {

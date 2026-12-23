@@ -3569,6 +3569,10 @@ interface LocalStore {
     /// Null when nothing is unread, so it is asked before the count is set to zero.
     [Throws=LocalStoreError]
     LocalMessagePlace? first_unread(string id);
+    /// How many messages that raise the unread count stand after `after`, all of them for null:
+    /// the number on an open chat's "down" button. `after` is the last one the reader has seen.
+    [Throws=LocalStoreError]
+    u32 incoming_after(string chat_id, LocalMessagePlace? after);
     [Throws=LocalStoreError]
     boolean set_chat_pinned(string id, boolean pinned);
     /// Pinned first, then most recent, chats with no message last.

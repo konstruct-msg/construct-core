@@ -606,6 +606,10 @@ impl LocalStore {
     pub fn first_unread(&self, id: String) -> Result<Option<LocalMessagePlace>> {
         Ok(self.with(|s| s.first_unread(&id))?.map(Into::into))
     }
+    pub fn incoming_after(&self, chat_id: String, after: Option<LocalMessagePlace>) -> Result<u32> {
+        let after = after.map(Into::into);
+        self.with(|s| s.incoming_after(&chat_id, after.as_ref()))
+    }
     pub fn set_chat_pinned(&self, id: String, pinned: bool) -> Result<bool> {
         self.with(|s| s.set_chat_pinned(&id, pinned))
     }
