@@ -92,6 +92,10 @@ namespace construct_core {
     sequence<u64> media_retry_delays_ms(MediaTransferDirection direction);
     /// Whether a gRPC status allows the next media attempt within that schedule.
     boolean media_retryable_status(u32 code);
+    /// A GIF or WebP as it is sent: the blocks that draw, time and repeat its frames, without
+    /// comments, EXIF, XMP or anything after the end (construct-rules `media::picture`). Null when
+    /// `data` is neither format or is broken.
+    PictureFile? picture_file(bytes data);
 
     /// Why the server refused this device: from the gRPC status code and the first value of the
     /// `construct-device-refusal` trailer. Only UNAUTHENTICATED (16) carries one; never the text.
@@ -377,6 +381,19 @@ enum DeviceRefusalKind {
 };
 
 /// The direction of a media transfer relative to this client.
+/// A GIF or WebP with the picture and nothing else (`picture_file`).
+dictionary PictureFile {
+    string mime_type;
+    bytes bytes;
+    /// The canvas as the file states it.
+    u32 width;
+    u32 height;
+    /// How long each frame stays, in order; one entry for a still picture.
+    sequence<u32> delays_ms;
+    /// More than one frame, on a canvas a client decodes. Otherwise its first frame is shown.
+    boolean plays;
+};
+
 enum MediaTransferDirection {
     "Upload",
     "Download",
