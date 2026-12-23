@@ -57,7 +57,7 @@ def main():
             if args.held_outputs:
                 with (args.output/f'{side}-held-{trial}.jsonl').open('w') as out:
                     subprocess.run([str(alloc_targets[side]/'release/examples/allocation_profile'),'--held-outputs'],cwd=roots[side],stdout=out,check=True)
-    selected = r'save/SF/k(0|100|500|900)_p0$|save/SF/k500_p3$|payload/PE/(50|65536)$'
+    selected = r'save/SF/k(0|100|500|900)_p0$|save/SF/k500_p3$|payload/PE/(50|65000)$'
     for trial in range(1,args.repeats+1):
         order = ['before','after'] if trial%2 else ['after','before']
         for side in order:

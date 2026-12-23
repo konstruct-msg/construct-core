@@ -203,7 +203,7 @@ fn main() {
         return;
     }
     let verify_only = std::env::args().any(|a| a == "--verify");
-    for len in [50, 512, 4096, 65536] {
+    for len in [50, 512, 4096, 65_000] {
         let mut pair = Pair::new();
         let plaintext = vec![b'a'; len];
         let message_id = format!("measured-{len}");
