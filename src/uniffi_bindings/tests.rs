@@ -6,6 +6,7 @@ use crate::crypto::SuiteID;
 use crate::crypto::client_api::ClassicClient;
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
+use crate::utils::time::now;
 
 use super::protocol::{check_bundle_freshness_at, parse_fetched_bundle};
 use super::*;
@@ -74,7 +75,7 @@ fn pq_bundle(core: &OrchestratorCore) -> BinaryKeyBundle {
 
 /// Unix seconds for a timestamp `days` in the past (used to fake a stale SPK).
 fn unix_secs_days_ago(days: u64) -> u64 {
-    crate::utils::time::now().saturating_sub(days * 24 * 3600)
+    now().saturating_sub(days * 24 * 3600)
 }
 
 /// An orchestrator core named by the device id its identity key derives to — what a real
@@ -99,7 +100,7 @@ fn certified(
     recipient: &OrchestratorCore,
 ) -> SenderCertificate {
     recipient.set_trusted_server_keys(vec![server.verifying_key()]);
-    let now = crate::utils::time::now() as i64;
+    let now = now() as i64;
     let identity = sender
         .get_registration_bundle_fields()
         .unwrap()
@@ -1107,7 +1108,7 @@ fn a_replayed_bundle_is_a_typed_refusal_with_both_epochs() {
     let alice = make_orchestrator("alice_user_id");
     alice.ensure_hybrid_signature_key().unwrap();
     let bob = make_orchestrator("bob_user_id");
-    let now = crate::utils::time::now();
+    let now = now();
     let mut bundle = pq_bundle(&bob);
     bundle.suite_id = 1;
     bundle.spk_uploaded_at = now;
@@ -1148,7 +1149,7 @@ fn test_reopen_session_replaces_only_once_the_new_one_exists() {
     // The initiator's KEM identity key derives from its hybrid key.
     alice.ensure_hybrid_signature_key().unwrap();
     let bob = make_orchestrator("bob_user_id");
-    let now = crate::utils::time::now();
+    let now = now();
     let mut bundle = pq_bundle(&bob);
     bundle.suite_id = 1;
     bundle.spk_uploaded_at = now;
@@ -1213,7 +1214,7 @@ fn test_pqxdh_v2_through_the_exported_api() {
         .unwrap()
         .pop()
         .unwrap();
-    let now = crate::utils::time::now();
+    let now = now();
     bob_bundle.suite_id = 1; // server bundles advertise the CLASSIC crypto suite
     bob_bundle.one_time_prekey_public = Some(bob_otpk.public_key);
     bob_bundle.one_time_prekey_id = Some(bob_otpk.key_id);
@@ -1290,7 +1291,7 @@ fn test_responder_refuses_before_the_server_keys_are_set() {
     let server = crate::crypto::sealed_sender::test_support::TestServer::new();
     alice.init_session(bob_id.clone(), pq_bundle(&bob)).unwrap();
     let wire = alice.encrypt_to_wire(bob_id, b"hi".to_vec()).unwrap();
-    let now = crate::utils::time::now() as i64;
+    let now = now() as i64;
     let cert = server.certify(
         &alice
             .get_registration_bundle_fields()
@@ -1366,8 +1367,8 @@ fn test_encrypt_without_session_fails() {
 #[test]
 fn test_direct_client_api_e2e() {
     // Create Alice and Bob
-    let mut alice = ClassicClient::new().unwrap();
-    let mut bob = ClassicClient::new().unwrap();
+    let mut alice = ClassicClient::new(now()).unwrap();
+    let mut bob = ClassicClient::new(now()).unwrap();
     alice.set_local_user_id("alice".to_string());
     bob.set_local_user_id("bob".to_string());
 
@@ -1387,12 +1388,12 @@ fn test_direct_client_api_e2e() {
     );
 
     // Alice creates session with Bob
-    alice.init_session("bob", &bob_bundle, 0).unwrap();
+    alice.init_session("bob", &bob_bundle, 0, now()).unwrap();
     eprintln!("[DIRECT TEST] Alice created session with Bob");
 
     // Alice encrypts message
     let plaintext1 = b"Hello Bob!";
-    let encrypted1 = alice.encrypt_message("bob", plaintext1).unwrap();
+    let encrypted1 = alice.encrypt_message("bob", plaintext1, now()).unwrap();
     eprintln!(
         "[DIRECT TEST] Alice encrypted message, dh_key: {}",
         hex::encode(encrypted1.dh_public_key)
@@ -1400,7 +1401,14 @@ fn test_direct_client_api_e2e() {
 
     // Bob creates receiving session
     let (_session_id, decrypted1) = bob
-        .init_receiving_session("alice", &alice_bundle.identity_public, &encrypted1, 0, None)
+        .init_receiving_session(
+            "alice",
+            &alice_bundle.identity_public,
+            &encrypted1,
+            0,
+            None,
+            now(),
+        )
         .unwrap();
 
     eprintln!("[DIRECT TEST] Bob received and decrypted!");
@@ -1467,10 +1475,16 @@ fn generate_private_keys_makes_new_keys_and_bad_records_are_rejected() {
 /// Mutation: pass `vec![]` for `old_spks` in `from_private_keys_cfe` — this reddens.
 #[test]
 fn restoring_from_the_key_record_keeps_old_spks() {
-    let mut client = ClassicClient::new().unwrap();
+    let mut client = ClassicClient::new(now()).unwrap();
     client.ensure_hybrid_signature_key().unwrap();
-    client.key_manager_mut().rotate_signed_prekey().unwrap();
-    client.key_manager_mut().rotate_signed_prekey().unwrap();
+    client
+        .key_manager_mut()
+        .rotate_signed_prekey(now())
+        .unwrap();
+    client
+        .key_manager_mut()
+        .rotate_signed_prekey(now())
+        .unwrap();
     let record = client.to_private_keys_cfe().unwrap();
     assert_eq!(record.old_spks.len(), 2, "both rotations leave history");
     assert!(record.hybrid_sig_priv.is_some());
@@ -1559,7 +1573,7 @@ fn a_pq_bundle_without_a_kyber_spk_epoch_is_refused() {
 #[test]
 fn a_fetched_bundle_carries_its_stale_age_to_the_orchestrator() {
     use crate::crypto::client_api::SPK_MAX_AGE_SECS;
-    let old = crate::utils::time::now() - SPK_MAX_AGE_SECS - 100;
+    let old = now() - SPK_MAX_AGE_SECS - 100;
 
     let fresh = parse_fetched_bundle(&freshness_bundle()).unwrap();
     assert_eq!(fresh.stale_age_secs, None);

@@ -8,10 +8,12 @@ use crate::crypto::provider::CryptoProvider;
 use crate::crypto::sealed_sender::SenderCertificate;
 use crate::crypto::sealed_sender::test_support::TestServer;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
+use crate::orchestration::clock::MockClock;
+use crate::utils::time::now;
 
 /// A device with core-owned Kyber keys: hybrid identity, a committed SPK, one-time keys.
 fn device(name: &str) -> Orchestrator {
-    let mut o = Orchestrator::new(ClassicClient::new().unwrap(), name.to_string());
+    let mut o = Orchestrator::new(ClassicClient::new(now()).unwrap(), name.to_string());
     o.lifecycle
         .client
         .key_manager_mut()
@@ -106,6 +108,27 @@ fn named_device() -> (Orchestrator, String) {
     (o, id)
 }
 
+/// A device on a clock the test moves, named by its key.
+fn clocked_device(clock: Arc<MockClock>) -> (Orchestrator, String) {
+    let mut o = Orchestrator::new_with_clock(
+        ClassicClient::new(clock.now_secs()).unwrap(),
+        "pending".to_string(),
+        clock,
+    );
+    o.lifecycle
+        .client
+        .key_manager_mut()
+        .ensure_hybrid_signature_key()
+        .unwrap();
+    o.begin_kyber_spk_rotation().unwrap();
+    assert!(o.commit_kyber_spk_rotation());
+    let id = crate::device_id::derive_device_id(
+        &o.get_registration_bundle_fields().unwrap().identity_public,
+    );
+    o.set_my_user_id(id.clone());
+    (o, id)
+}
+
 /// Alice and Bob, each named by the device id its identity key derives to. Until 2026-09-27
 /// this fixed Bob as the lower id, the RESPONDER of any heal; nothing is ranked any more.
 fn named_pair() -> ((Orchestrator, String), (Orchestrator, String)) {
@@ -169,7 +192,7 @@ fn trusting_server(bob: &mut Orchestrator) -> TestServer {
 }
 
 fn now_secs() -> i64 {
-    crate::utils::time::now() as i64
+    now() as i64
 }
 
 /// `sender`'s certificate as `server` would issue it now.
@@ -281,6 +304,7 @@ fn deliver_envelope(
     (opened, actions)
 }
 
+mod ageing;
 mod delivery;
 mod loss_window;
 mod opening;

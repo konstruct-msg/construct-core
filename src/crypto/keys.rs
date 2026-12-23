@@ -8,7 +8,6 @@ use crate::crypto::CryptoProvider;
 use crate::crypto::SuiteID;
 use crate::crypto::handshake::signing;
 use crate::utils::error::{ConstructError, Result};
-use crate::utils::time;
 use ed25519_dalek::SigningKey;
 use rand::RngCore;
 use std::collections::HashMap;
@@ -204,10 +203,10 @@ impl<P: CryptoProvider> KeyManager<P> {
     }
 
     /// Инициализировать с новыми ключами
-    pub fn initialize(&mut self) -> Result<()> {
+    pub fn initialize(&mut self, now: u64) -> Result<()> {
         self.identity_key = Some(P::generate_kem_keys().map_err(ConstructError::Crypto)?);
         self.signing_key = Some(P::generate_signature_keys().map_err(ConstructError::Crypto)?);
-        self.current_signed_prekey = Some(self.generate_signed_prekey()?);
+        self.current_signed_prekey = Some(self.generate_signed_prekey(now)?);
         Ok(())
     }
 
@@ -338,7 +337,7 @@ impl<P: CryptoProvider> KeyManager<P> {
     }
 
     /// A new signed prekey with the next id, signed by the identity signing key.
-    fn generate_signed_prekey(&mut self) -> Result<PrekeyStore<P>> {
+    fn generate_signed_prekey(&mut self, now: u64) -> Result<PrekeyStore<P>> {
         let (signing_key, _) = self.signing_key.as_ref().ok_or_else(|| {
             ConstructError::Crypto(crate::error::CryptoError::Other(
                 "Signing key not initialized".to_string(),
@@ -357,7 +356,7 @@ impl<P: CryptoProvider> KeyManager<P> {
         Ok(PrekeyStore {
             key_pair,
             signature,
-            created_at: time::now() as i64,
+            created_at: now as i64,
             key_id,
             retired_at: None,
         })
@@ -369,9 +368,9 @@ impl<P: CryptoProvider> KeyManager<P> {
     /// them and whose answer was lost is asked to take the same ones.
     ///
     /// The hybrid key must already exist, as for `kyber_prekey_upload`.
-    pub(crate) fn begin_spk_rotation(&mut self) -> Result<SpkRotation> {
-        let kyber = self.begin_kyber_spk_rotation()?;
-        let classic = self.begin_signed_prekey_rotation()?;
+    pub(crate) fn begin_spk_rotation(&mut self, now: u64) -> Result<SpkRotation> {
+        let kyber = self.begin_kyber_spk_rotation(now)?;
+        let classic = self.begin_signed_prekey_rotation(now)?;
         let (key_id, public_key, signature) = (
             classic.key_id,
             classic.key_pair.1.as_ref().to_vec(),
@@ -395,25 +394,30 @@ impl<P: CryptoProvider> KeyManager<P> {
     /// ids: they are current, and the old ones are kept for first messages still in flight.
     /// `false`, and nothing changes, when that classic key is not the pending one. The Kyber key
     /// may have become current before: its first publish sends the same pending key.
-    pub(crate) fn commit_spk_rotation(&mut self, classic_key_id: u32, kyber_key_id: u32) -> bool {
-        if !self.commit_signed_prekey_rotation(classic_key_id) {
+    pub(crate) fn commit_spk_rotation(
+        &mut self,
+        classic_key_id: u32,
+        kyber_key_id: u32,
+        now: u64,
+    ) -> bool {
+        if !self.commit_signed_prekey_rotation(classic_key_id, now) {
             return false;
         }
         if self.kyber_prekeys.pending_spk_id() == Some(kyber_key_id) {
-            self.commit_kyber_spk_rotation();
+            self.commit_kyber_spk_rotation(now);
         }
         true
     }
 
-    fn begin_signed_prekey_rotation(&mut self) -> Result<&PrekeyStore<P>> {
+    fn begin_signed_prekey_rotation(&mut self, now: u64) -> Result<&PrekeyStore<P>> {
         let pending = match self.pending_signed_prekey.take() {
             Some(pending) => pending,
-            None => self.generate_signed_prekey()?,
+            None => self.generate_signed_prekey(now)?,
         };
         Ok(self.pending_signed_prekey.insert(pending))
     }
 
-    fn commit_signed_prekey_rotation(&mut self, key_id: u32) -> bool {
+    fn commit_signed_prekey_rotation(&mut self, key_id: u32, now: u64) -> bool {
         let Some(pending) = self
             .pending_signed_prekey
             .take_if(|pending| pending.key_id == key_id)
@@ -421,18 +425,18 @@ impl<P: CryptoProvider> KeyManager<P> {
             return false;
         };
         if let Some(mut old) = self.current_signed_prekey.replace(pending) {
-            old.retired_at = Some(time::now() as i64);
+            old.retired_at = Some(now as i64);
             self.old_prekeys.insert(old.key_id, old);
         }
-        self.cleanup_old_prekeys(SPK_RETENTION_AFTER_ROTATION_SECS as i64);
+        self.cleanup_old_prekeys(SPK_RETENTION_AFTER_ROTATION_SECS as i64, now);
         true
     }
 
     /// The classic half alone, begun and committed: for tests of what a rotation leaves behind.
     #[cfg(test)]
-    pub(crate) fn rotate_signed_prekey(&mut self) -> Result<()> {
-        let key_id = self.begin_signed_prekey_rotation()?.key_id;
-        assert!(self.commit_signed_prekey_rotation(key_id));
+    pub(crate) fn rotate_signed_prekey(&mut self, now: u64) -> Result<()> {
+        let key_id = self.begin_signed_prekey_rotation(now)?.key_id;
+        assert!(self.commit_signed_prekey_rotation(key_id, now));
         Ok(())
     }
 
@@ -460,8 +464,8 @@ impl<P: CryptoProvider> KeyManager<P> {
     }
 
     /// Очистка старых prekeys
-    fn cleanup_old_prekeys(&mut self, max_age_seconds: i64) {
-        let now = time::now() as i64;
+    fn cleanup_old_prekeys(&mut self, max_age_seconds: i64, now: u64) {
+        let now = now as i64;
         self.old_prekeys.retain(|_, prekey| {
             now - prekey.retired_at.unwrap_or(prekey.created_at) < max_age_seconds
         });
@@ -686,9 +690,9 @@ impl<P: CryptoProvider> KeyManager<P> {
     pub fn generate_kyber_one_time_prekeys(
         &mut self,
         count: u32,
+        now: u64,
     ) -> Result<Vec<crate::crypto::kyber_prekeys::KyberPrekeyUpload>> {
         self.require_hybrid_key()?;
-        let now = time::now();
         let keys = self
             .kyber_prekeys
             .generate_otpks(count, now)
@@ -714,18 +718,19 @@ impl<P: CryptoProvider> KeyManager<P> {
     /// Start a Kyber SPK rotation: the record to upload. Rotate together with the classic SPK.
     pub fn begin_kyber_spk_rotation(
         &mut self,
+        now: u64,
     ) -> Result<crate::crypto::kyber_prekeys::KyberPrekeyUpload> {
         self.require_hybrid_key()?;
         let prekey = self
             .kyber_prekeys
-            .begin_spk_rotation(time::now())
+            .begin_spk_rotation(now)
             .map_err(Self::crypto_err)?;
         self.kyber_prekey_upload(&prekey)
     }
 
     /// The server confirmed the pending Kyber SPK. `false` if nothing was pending.
-    pub fn commit_kyber_spk_rotation(&mut self) -> bool {
-        self.kyber_prekeys.commit_spk_rotation(time::now())
+    pub fn commit_kyber_spk_rotation(&mut self, now: u64) -> bool {
+        self.kyber_prekeys.commit_spk_rotation(now)
     }
 
     pub fn rollback_kyber_spk_rotation(&mut self) {
@@ -804,16 +809,16 @@ impl<P: CryptoProvider> KeyManager<P> {
     pub(crate) fn import_kyber_prekeys_cfe(
         &mut self,
         data: &[u8],
+        now: u64,
     ) -> std::result::Result<(), CfeError> {
         let record = cfe::decode_as::<CfeKyberPrekeysV1>(data, CfeMessageType::KyberPrivateKeys)?;
-        self.import_kyber_prekeys(&record);
+        self.import_kyber_prekeys(&record, now);
         Ok(())
     }
 
     /// Replace the Kyber prekeys from a snapshot (`KyberPrivateKeys` CFE).
-    pub fn import_kyber_prekeys(&mut self, record: &CfeKyberPrekeysV1) {
-        self.kyber_prekeys =
-            crate::crypto::kyber_prekeys::KyberPrekeyStore::from_cfe(record, time::now());
+    pub fn import_kyber_prekeys(&mut self, record: &CfeKyberPrekeysV1, now: u64) {
+        self.kyber_prekeys = crate::crypto::kyber_prekeys::KyberPrekeyStore::from_cfe(record, now);
     }
 
     /// Checked before a key is generated, so a refusal leaves no unsigned key in the store.
@@ -877,9 +882,10 @@ impl<P: CryptoProvider> KeyManager<P> {
         key_id: u32,
         created_at: i64,
         retired_at: Option<i64>,
+        now: u64,
     ) -> Result<()> {
         let max_age = SPK_RETENTION_AFTER_ROTATION_SECS as i64;
-        let now = time::now() as i64;
+        let now = now as i64;
         let retired_at = retired_at.unwrap_or(now);
         if now - retired_at >= max_age {
             return Ok(());
@@ -1107,6 +1113,7 @@ mod tests {
     mod spk_retention {
         use crate::crypto::keys::{KeyManager, SPK_RETENTION_AFTER_ROTATION_SECS};
         use crate::crypto::suites::classic::ClassicSuiteProvider;
+        use crate::utils::time::NOW;
 
         type Km = KeyManager<ClassicSuiteProvider>;
 
@@ -1126,7 +1133,7 @@ mod tests {
         #[test]
         fn a_restored_spk_survives_its_first_rotation() {
             let mut original = Km::new();
-            original.initialize().unwrap();
+            original.initialize(NOW).unwrap();
             let identity = original.identity_secret_key_bytes().unwrap();
             let signing = original.signing_secret_key_bytes().unwrap();
             let spk = original.current_signed_prekey().unwrap();
@@ -1138,7 +1145,7 @@ mod tests {
                 .initialize_from_keys_with_id(identity, signing, spk_secret, spk_sig, spk_id)
                 .unwrap();
             let before = restored.current_signed_prekey_id().unwrap();
-            restored.rotate_signed_prekey().unwrap();
+            restored.rotate_signed_prekey(NOW).unwrap();
             assert_ne!(restored.current_signed_prekey_id().unwrap(), before);
             assert!(
                 restored.get_prekey(before).is_some(),
@@ -1148,16 +1155,23 @@ mod tests {
 
         #[test]
         fn a_restored_old_spk_is_judged_by_its_retirement() {
-            let now = crate::utils::time::now() as i64;
+            let now = NOW as i64;
             let day = 24 * 3600;
             let mut km = Km::new();
-            km.initialize().unwrap();
+            km.initialize(NOW).unwrap();
             let spk = km.current_signed_prekey().unwrap();
             let (spk_secret, spk_sig) = (spk.key_pair.0.as_ref().to_vec(), spk.signature.clone());
 
             // Created long ago, retired yesterday: kept.
-            km.add_old_prekey(spk_secret.clone(), spk_sig.clone(), 50, 0, Some(now - day))
-                .unwrap();
+            km.add_old_prekey(
+                spk_secret.clone(),
+                spk_sig.clone(),
+                50,
+                0,
+                Some(now - day),
+                NOW,
+            )
+            .unwrap();
             assert!(km.get_prekey(50).is_some());
             // Retired 15 days ago: past the window.
             km.add_old_prekey(
@@ -1166,11 +1180,13 @@ mod tests {
                 51,
                 now,
                 Some(now - 15 * day),
+                NOW,
             )
             .unwrap();
             assert!(km.get_prekey(51).is_none());
             // Written before `retired_at` existed: a full window from now.
-            km.add_old_prekey(spk_secret, spk_sig, 52, 0, None).unwrap();
+            km.add_old_prekey(spk_secret, spk_sig, 52, 0, None, NOW)
+                .unwrap();
             assert!(km.get_prekey(52).is_some());
         }
     }
@@ -1179,12 +1195,13 @@ mod tests {
         use crate::crypto::hybrid_signature;
         use crate::crypto::keys::*;
         use crate::crypto::suites::classic::ClassicSuiteProvider;
+        use crate::utils::time::NOW;
 
         type Km = KeyManager<ClassicSuiteProvider>;
 
         fn initialized() -> Km {
             let mut km = Km::new();
-            km.initialize().unwrap();
+            km.initialize(NOW).unwrap();
             km
         }
 
@@ -1276,11 +1293,12 @@ mod tests {
             let spk = km.current_signed_prekey().unwrap();
             let (secret, sig) = (spk.key_pair.0.as_ref().to_vec(), spk.signature.clone());
             let high = km.current_signed_prekey_id().unwrap() + 50;
-            km.add_old_prekey(secret.clone(), sig.clone(), high, 0, None)
+            km.add_old_prekey(secret.clone(), sig.clone(), high, 0, None, NOW)
                 .unwrap();
-            km.add_old_prekey(secret, sig, high + 1, 0, None).unwrap();
+            km.add_old_prekey(secret, sig, high + 1, 0, None, NOW)
+                .unwrap();
             assert_eq!(km.old_prekeys_count(), 2);
-            km.rotate_signed_prekey().unwrap();
+            km.rotate_signed_prekey(NOW).unwrap();
             assert!(km.current_signed_prekey_id().unwrap() > high + 1);
             assert_eq!(
                 km.old_prekeys_count(),
@@ -1291,22 +1309,28 @@ mod tests {
 
         /// A retired signed prekey is kept for its window from retirement and dropped at its end.
         ///
-        /// Mutation: `cleanup_old_prekeys` → `()`, `-` → `/`, or `<` → `<=` — this reddens (the
-        /// last only when the test runs within one second, which it does).
+        /// Mutation: `cleanup_old_prekeys` → `()`, `-` → `/`, or `<` → `<=` — this reddens.
         #[test]
         fn a_retired_signed_prekey_is_dropped_when_its_window_ends() {
             let day = 24 * 3600;
-            let now = time::now() as i64;
+            let now = NOW as i64;
             let mut km = initialized();
             let spk = km.current_signed_prekey().unwrap();
             let (secret, sig) = (spk.key_pair.0.as_ref().to_vec(), spk.signature.clone());
-            km.add_old_prekey(secret.clone(), sig.clone(), 60, 0, Some(now - 10 * day))
+            km.add_old_prekey(
+                secret.clone(),
+                sig.clone(),
+                60,
+                0,
+                Some(now - 10 * day),
+                NOW,
+            )
+            .unwrap();
+            km.add_old_prekey(secret, sig, 61, 0, Some(now - day), NOW)
                 .unwrap();
-            km.add_old_prekey(secret, sig, 61, 0, Some(now - day))
-                .unwrap();
-            km.cleanup_old_prekeys(11 * day);
+            km.cleanup_old_prekeys(11 * day, NOW);
             assert!(km.get_prekey(60).is_some(), "inside the window");
-            km.cleanup_old_prekeys(10 * day);
+            km.cleanup_old_prekeys(10 * day, NOW);
             assert!(km.get_prekey(60).is_none(), "the window has ended");
             assert!(km.get_prekey(61).is_some());
         }
@@ -1363,11 +1387,11 @@ mod tests {
         fn a_rolled_back_kyber_rotation_leaves_nothing_to_commit() {
             let mut km = initialized();
             km.ensure_hybrid_signature_key().unwrap();
-            let first = km.begin_kyber_spk_rotation().unwrap();
-            assert!(km.commit_kyber_spk_rotation());
-            km.begin_kyber_spk_rotation().unwrap();
+            let first = km.begin_kyber_spk_rotation(NOW).unwrap();
+            assert!(km.commit_kyber_spk_rotation(NOW));
+            km.begin_kyber_spk_rotation(NOW).unwrap();
             km.rollback_kyber_spk_rotation();
-            assert!(!km.commit_kyber_spk_rotation());
+            assert!(!km.commit_kyber_spk_rotation(NOW));
             assert_eq!(
                 km.current_kyber_spk_upload().unwrap().unwrap().public_key,
                 first.public_key
@@ -1382,10 +1406,11 @@ mod tests {
             check_kyber_prekey_signature_v2,
         };
         use crate::crypto::suites::classic::ClassicSuiteProvider;
+        use crate::utils::time::NOW;
 
         fn manager() -> KeyManager<ClassicSuiteProvider> {
             let mut km = KeyManager::<ClassicSuiteProvider>::new();
-            km.initialize().unwrap();
+            km.initialize(NOW).unwrap();
             km.ensure_hybrid_signature_key().unwrap();
             km
         }
@@ -1397,8 +1422,8 @@ mod tests {
             let mut km = manager();
             let vk: Vec<u8> = <_ as AsRef<[u8]>>::as_ref(km.verifying_key().unwrap()).to_vec();
             let hybrid = km.hybrid_signature_public_key().unwrap();
-            let mut records = km.generate_kyber_one_time_prekeys(2).unwrap();
-            records.push(km.begin_kyber_spk_rotation().unwrap());
+            let mut records = km.generate_kyber_one_time_prekeys(2, NOW).unwrap();
+            records.push(km.begin_kyber_spk_rotation(NOW).unwrap());
             for r in &records {
                 assert_eq!(r.public_key.len(), 1568);
                 assert_eq!(
@@ -1429,9 +1454,9 @@ mod tests {
         #[test]
         fn without_a_hybrid_key_nothing_is_generated() {
             let mut km = KeyManager::<ClassicSuiteProvider>::new();
-            km.initialize().unwrap();
-            assert!(km.generate_kyber_one_time_prekeys(1).is_err());
-            assert!(km.begin_kyber_spk_rotation().is_err());
+            km.initialize(NOW).unwrap();
+            assert!(km.generate_kyber_one_time_prekeys(1, NOW).is_err());
+            assert!(km.begin_kyber_spk_rotation(NOW).is_err());
             assert_eq!(
                 km.kyber_prekeys().otpk_count(),
                 0,
@@ -1443,9 +1468,12 @@ mod tests {
         #[test]
         fn decapsulation_by_id_and_current_spk() {
             let mut km = manager();
-            let otpk = km.generate_kyber_one_time_prekeys(1).unwrap().remove(0);
-            let spk = km.begin_kyber_spk_rotation().unwrap();
-            assert!(km.commit_kyber_spk_rotation());
+            let otpk = km
+                .generate_kyber_one_time_prekeys(1, NOW)
+                .unwrap()
+                .remove(0);
+            let spk = km.begin_kyber_spk_rotation(NOW).unwrap();
+            assert!(km.commit_kyber_spk_rotation(NOW));
 
             for (id, public) in [(otpk.key_id, &otpk.public_key), (0, &spk.public_key)] {
                 let enc = crate::crypto::pq_x3dh::mlkem1024_encapsulate(public).unwrap();

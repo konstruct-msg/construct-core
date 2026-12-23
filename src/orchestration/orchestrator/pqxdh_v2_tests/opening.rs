@@ -161,7 +161,7 @@ fn a_changed_kem_identity_key_is_refused_and_the_held_session_kept() {
         .key_manager_mut()
         .set_hybrid_signature_private(another_hybrid_key())
         .unwrap();
-    alice.lifecycle.client.remove_session("bob");
+    alice.lifecycle.client.remove_session("bob", now());
     open(&mut alice, &mut bob, false);
     let renewal = alice.encrypt_text_for("bob", b"renewal").unwrap();
     let err = respond(&mut bob, &alice, "alice", &renewal).unwrap_err();
@@ -180,7 +180,7 @@ fn the_proof_survives_a_restart_on_both_sides() {
 
     let restart = |o: &mut Orchestrator, peer: &str| {
         let bytes = o.lifecycle.export_session_bytes_for(peer).unwrap();
-        o.lifecycle.client.remove_session(peer);
+        o.lifecycle.client.remove_session(peer, now());
         o.lifecycle.import_session_bytes(peer, &bytes).unwrap();
     };
     restart(&mut alice, "bob");
@@ -231,7 +231,7 @@ fn the_kem_identity_key_is_restored_with_the_private_keys() {
     let alice = device("alice");
     let client = &alice.lifecycle.client;
     let restored =
-        ClassicClient::from_private_keys_cfe(client.to_private_keys_cfe().unwrap()).unwrap();
+        ClassicClient::from_private_keys_cfe(client.to_private_keys_cfe().unwrap(), now()).unwrap();
     assert_eq!(
         restored.key_manager().kem_identity_public().unwrap(),
         client.key_manager().kem_identity_public().unwrap()
@@ -442,7 +442,7 @@ fn a_burned_one_time_key_cannot_open_a_second_session() {
     let msg0 = alice.encrypt_text_for("bob", b"once").unwrap();
     let key_id = crate::wire_payload::unpack(&msg0).unwrap().kyber_otpk_id;
     assert_eq!(respond(&mut bob, &alice, "alice", &msg0).unwrap(), b"once");
-    bob.lifecycle.client.remove_session("alice");
+    bob.lifecycle.client.remove_session("alice", now());
     let err = respond(&mut bob, &alice, "alice", &msg0).unwrap_err();
     assert_eq!(
         err,
@@ -515,7 +515,7 @@ fn a_session_in_its_first_flights_without_their_key_is_refused() {
         );
         let bytes = o.lifecycle.export_session_bytes_for(peer).unwrap();
         let session_id = o.lifecycle.active_session_id(peer).unwrap();
-        o.lifecycle.client.remove_session(peer);
+        o.lifecycle.client.remove_session(peer, now());
         o.lifecycle
             .client
             .envelopes_mut()
@@ -537,7 +537,7 @@ fn the_header_survives_a_session_restore() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
     let saved = alice.lifecycle.export_session_bytes_for("bob").unwrap();
-    alice.lifecycle.client.remove_session("bob");
+    alice.lifecycle.client.remove_session("bob", now());
     alice.lifecycle.import_session_bytes("bob", &saved).unwrap();
     let msg0 = alice.encrypt_text_for("bob", b"after restart").unwrap();
     assert!(
@@ -561,7 +561,7 @@ fn classical(me: &mut Orchestrator, peer: &mut Orchestrator, contact_id: &str) {
     let (x3dh, _) = bundle_of(peer, false);
     me.lifecycle
         .client
-        .init_session_with_pq(contact_id, &x3dh, 0, false, None)
+        .init_session_with_pq(contact_id, &x3dh, 0, false, None, now())
         .unwrap();
     assert_eq!(
         me.get_session_health(contact_id).unwrap().pq_handshake,
@@ -589,7 +589,7 @@ fn diagnostics_report_only_the_active_session() {
         .to_record()
         .unwrap();
     legacy.suite_id = SuiteID::CLASSIC.as_u16() as u8;
-    let legacy = DoubleRatchetSession::from_record(legacy).unwrap();
+    let legacy = DoubleRatchetSession::from_record(legacy, now()).unwrap();
     alice.lifecycle.client.import_session("carol", legacy);
 
     open(&mut alice, &mut bob, false);
@@ -633,8 +633,8 @@ fn deferred_v1(me: &mut Orchestrator, peer: &mut Orchestrator, contact_id: &str)
         .to_record()
         .unwrap();
     record.pq_handshake = Some(PqHandshake::DeferredV1.as_u8());
-    let session = DoubleRatchetSession::from_record(record).unwrap();
-    me.lifecycle.client.remove_session(contact_id);
+    let session = DoubleRatchetSession::from_record(record, now()).unwrap();
+    me.lifecycle.client.remove_session(contact_id, now());
     me.lifecycle.client.import_session(contact_id, session);
     assert_eq!(
         me.get_session_health(contact_id).unwrap().pq_handshake,
@@ -1000,7 +1000,7 @@ fn fresh(
 /// is allowed to be stale.
 fn stale(peer: &mut Orchestrator, age_secs: u64) -> SessionBundle {
     let (mut x3dh, kyber) = bundle_of(peer, true);
-    x3dh.spk_uploaded_at = crate::utils::time::now() - age_secs;
+    x3dh.spk_uploaded_at = now() - age_secs;
     SessionBundle {
         x3dh,
         kyber,

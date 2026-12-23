@@ -94,12 +94,14 @@ pub(super) fn client_from_key_record(
         crate::cfe::CfeMessageType::PrivateKeys,
     )
     .map_err(|e| serialization_failed(context, e))?;
-    ClassicClient::from_private_keys_cfe(decoded).map_err(|_| CryptoError::InitializationFailed)
+    ClassicClient::from_private_keys_cfe(decoded, crate::utils::time::now())
+        .map_err(|_| CryptoError::InitializationFailed)
 }
 
 /// Fresh device keys — identity, signing, a signed prekey — as a key record.
 pub fn generate_private_keys() -> Result<Vec<u8>, CryptoError> {
-    let client = ClassicClient::new().map_err(|_| CryptoError::InitializationFailed)?;
+    let client = ClassicClient::new(crate::utils::time::now())
+        .map_err(|_| CryptoError::InitializationFailed)?;
     let record = client
         .to_private_keys_cfe()
         .map_err(|_| CryptoError::InvalidKeyData)?;

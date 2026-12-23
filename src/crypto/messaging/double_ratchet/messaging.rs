@@ -29,6 +29,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         contact_id: String,
         local_user_id: String,
         suite_id: SuiteID,
+        now: u64,
     ) -> Result<Self, String> {
         use tracing::debug;
 
@@ -102,11 +103,11 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             pending_pq_exchange: None,
             pending_pq_ciphertext: None,
             pq_pending_since: 0,
-            pq_epoch_since: time::now(),
+            pq_epoch_since: now,
             session_id: shared_session_id,
             contact_id,
             local_user_id,
-            last_ratchet_at: time::now(),
+            last_ratchet_at: now,
             peer_ad_version: AD_VERSION_LEGACY,
             pq_authentication: PqAuthentication::Classic,
             pq_applied: Some(false),
@@ -131,6 +132,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         first_message: &EncryptedRatchetMessage,
         contact_id: String,
         local_user_id: String,
+        now: u64,
     ) -> Result<(Self, Vec<u8>), String> {
         use tracing::debug;
 
@@ -220,11 +222,11 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             pending_pq_exchange: None,
             pending_pq_ciphertext: None,
             pq_pending_since: 0,
-            pq_epoch_since: time::now(),
+            pq_epoch_since: now,
             session_id: shared_session_id,
             contact_id: contact_id.clone(),
             local_user_id,
-            last_ratchet_at: time::now(),
+            last_ratchet_at: now,
             peer_ad_version: AD_VERSION_LEGACY,
             pq_authentication: PqAuthentication::Classic,
             pq_applied: Some(false),
@@ -238,7 +240,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             "Decrypting first message from Alice"
         );
 
-        let plaintext = session.decrypt(first_message)?;
+        let plaintext = session.decrypt(first_message, now)?;
 
         debug!(
             target: "crypto::double_ratchet",
@@ -257,7 +259,11 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// 2. Increment sending_chain_length
     /// 3. Encrypt: ciphertext = AEAD(msg_key, nonce, plaintext)
     /// 4. Return EncryptedMessage with current DH public key
-    pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<EncryptedRatchetMessage, String> {
+    pub fn encrypt(
+        &mut self,
+        plaintext: &[u8],
+        now: u64,
+    ) -> Result<EncryptedRatchetMessage, String> {
         use tracing::trace;
 
         trace!(
@@ -283,7 +289,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         // epoch's send chain, and name both (epoch, index) so the receiver takes the same key
         // (see pq_send_key, mix_pq_message_key).
         // PQR-1 first: an epoch past its age gets a proposal on this very message.
-        self.maybe_start_pq_exchange_by_age()?;
+        self.maybe_start_pq_exchange_by_age(now)?;
         let (pq_message_epoch, pq_key_index, mut pq_key) = self.pq_send_key()?;
 
         let (message_key, next_chain_key) = P::kdf_ck(&self.sending_chain_key).map_err(|e| {
@@ -435,8 +441,12 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// - At most `max_skipped_messages` skipped keys are kept; a full store drops its oldest keys
     ///   and never refuses a message (memory bound, as libsignal's `MAX_MESSAGE_KEYS`).
     /// - Keys older than `max_skipped_message_age_seconds` are cleaned up.
-    pub fn decrypt(&mut self, encrypted: &EncryptedRatchetMessage) -> Result<Vec<u8>, String> {
-        self.decrypt_with_identity_secret(encrypted, None)
+    pub fn decrypt(
+        &mut self,
+        encrypted: &EncryptedRatchetMessage,
+        now: u64,
+    ) -> Result<Vec<u8>, String> {
+        self.decrypt_with_identity_secret(encrypted, None, now)
     }
 
     /// `decrypt`, with the secret the responder encapsulated to our KEM identity key when the
@@ -446,13 +456,14 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         &mut self,
         encrypted: &EncryptedRatchetMessage,
         identity_secret: Option<&[u8]>,
+        now: u64,
     ) -> Result<Vec<u8>, String> {
         // The ratchet moves on a copy, which replaces the session only once the message has been
         // read, as in libsignal (`try_decrypt_with_all_sessions`). A refused message — tampered
         // with, forged, meant for another state — therefore changes nothing, whatever the ratchet
         // had done by then.
         let mut next = self.clone();
-        let plaintext = next.decrypt_message(encrypted, identity_secret)?;
+        let plaintext = next.decrypt_message(encrypted, identity_secret, now)?;
         // The peer answered: the responder has the session, the handshake header is done.
         // (A first-flight message never decrypts at the initiator — it is the initiator's own.)
         next.prekey_header = None;
@@ -468,8 +479,9 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     pub(crate) fn encrypt_with_prekey_header(
         &mut self,
         plaintext: &[u8],
+        now: u64,
     ) -> Result<(EncryptedRatchetMessage, Option<PrekeyHeader>), String> {
-        let message = self.encrypt(plaintext)?;
+        let message = self.encrypt(plaintext, now)?;
         Ok((message, self.prekey_header.clone()))
     }
 
@@ -485,12 +497,13 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         &mut self,
         encrypted: &EncryptedRatchetMessage,
         identity_secret: Option<&[u8]>,
+        now: u64,
     ) -> Result<Vec<u8>, String> {
         // Evicting every 100 received messages is cheap and keeps no expired key for long.
         if self.receiving_chain_length.is_multiple_of(100)
             && !(self.skipped_message_keys.is_empty() && self.pq_skipped_keys.is_empty())
         {
-            self.evict_skipped_keys_older_than(limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS);
+            self.evict_skipped_keys_older_than(limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS, now);
         }
 
         tracing::debug!(
@@ -509,8 +522,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         // reordering across a DH turn ended the session (TODO 189).
         if let Some(key) = self.take_skipped_key(&encrypted.dh_public_key, encrypted.message_number)
         {
-            let plaintext = self.decrypt_with_key(&key, encrypted)?;
-            self.commit_pq_post_decrypt(encrypted);
+            let plaintext = self.decrypt_with_key(&key, encrypted, now)?;
+            self.commit_pq_post_decrypt(encrypted, now);
             return Ok(plaintext);
         }
 
@@ -527,11 +540,11 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         if needs_ratchet {
             if let Some(old_remote) = &self.remote_dh_public {
                 let old_chain = old_remote.as_ref().to_vec();
-                self.skip_receiving_keys(&old_chain, encrypted.previous_chain_length, 0)?;
+                self.skip_receiving_keys(&old_chain, encrypted.previous_chain_length, 0, now)?;
                 self.remember_left_chain(old_chain);
             }
             let remote_dh_public = Self::bytes_to_kem_public_key(&encrypted.dh_public_key)?;
-            self.perform_dh_ratchet(&remote_dh_public, identity_secret)?;
+            self.perform_dh_ratchet(&remote_dh_public, identity_secret, now)?;
         }
 
         // 3. Up to the message's own key. A full store drops its oldest keys — including any just
@@ -539,11 +552,11 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         let number = encrypted.message_number;
         self.make_room_for_skipped(number.saturating_sub(self.receiving_chain_length));
         let keep_from = number.saturating_sub(Self::max_skipped());
-        self.skip_receiving_keys(&encrypted.dh_public_key, number, keep_from)?;
+        self.skip_receiving_keys(&encrypted.dh_public_key, number, keep_from, now)?;
         let key = self.next_receiving_key()?;
 
-        let plaintext = self.decrypt_with_key(&key, encrypted)?;
-        self.commit_pq_post_decrypt(encrypted);
+        let plaintext = self.decrypt_with_key(&key, encrypted, now)?;
+        self.commit_pq_post_decrypt(encrypted, now);
         if needs_ratchet {
             self.complete_identity_proof();
         }

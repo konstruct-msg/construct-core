@@ -17,6 +17,8 @@ use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 
 type Provider = ClassicSuiteProvider;
 
+const NOW: u64 = 1_800_000_000;
+
 // ── Shared setup ──────────────────────────────────────────────────────────────
 
 /// Perform a full X3DH handshake and return two initialised DR sessions.
@@ -61,10 +63,11 @@ fn setup_sessions() -> (
         "bob".to_string(),
         "alice".to_string(),
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
 
-    let init_msg = alice_session.encrypt(b"__init__").unwrap();
+    let init_msg = alice_session.encrypt(b"__init__", NOW).unwrap();
 
     let alice_ephemeral_pub = Provider::kem_public_key_from_bytes(init_msg.dh_public_key.to_vec());
     let root_key_bob = X3DHProtocol::<Provider>::perform_as_responder(
@@ -83,6 +86,7 @@ fn setup_sessions() -> (
         &init_msg,
         "alice".to_string(),
         "bob".to_string(),
+        NOW,
     )
     .unwrap();
 
@@ -105,7 +109,7 @@ fn bench_encrypt(c: &mut Criterion) {
             // Set up a fresh session for each benchmark *group*, then iterate.
             // We re-create once per benchmark group because encrypt mutates state.
             let (mut alice, _) = setup_sessions();
-            b.iter(|| alice.encrypt(pt).expect("encrypt failed"));
+            b.iter(|| alice.encrypt(pt, NOW).expect("encrypt failed"));
         });
     }
     group.finish();
@@ -127,15 +131,15 @@ fn bench_decrypt(c: &mut Criterion) {
             let (mut alice, mut bob) = setup_sessions();
             const BATCH: usize = 1000;
             let mut ciphertexts: std::collections::VecDeque<_> = (0..BATCH)
-                .map(|_| alice.encrypt(pt).expect("pre-encrypt failed"))
+                .map(|_| alice.encrypt(pt, NOW).expect("pre-encrypt failed"))
                 .collect();
             b.iter(|| {
                 if ciphertexts.is_empty() {
                     // Refill when exhausted (rare in short bench runs).
-                    ciphertexts.extend((0..BATCH).map(|_| alice.encrypt(pt).unwrap()));
+                    ciphertexts.extend((0..BATCH).map(|_| alice.encrypt(pt, NOW).unwrap()));
                 }
                 let msg = ciphertexts.pop_front().unwrap();
-                bob.decrypt(&msg).expect("decrypt failed")
+                bob.decrypt(&msg, NOW).expect("decrypt failed")
             });
         });
     }
@@ -149,8 +153,8 @@ fn bench_roundtrip(c: &mut Criterion) {
         let (mut alice, mut bob) = setup_sessions();
         let pt = vec![0x42u8; 128];
         b.iter(|| {
-            let ct = alice.encrypt(&pt).expect("encrypt");
-            bob.decrypt(&ct).expect("decrypt")
+            let ct = alice.encrypt(&pt, NOW).expect("encrypt");
+            bob.decrypt(&ct, NOW).expect("decrypt")
         });
     });
     group.finish();
@@ -192,7 +196,7 @@ fn bench_session_serialize(c: &mut Criterion) {
     group.bench_function("from_record", |b| {
         let record = alice.to_record().expect("to_record failed");
         b.iter(|| {
-            DoubleRatchetSession::<Provider>::from_record(record.clone())
+            DoubleRatchetSession::<Provider>::from_record(record.clone(), NOW)
                 .expect("from_record failed")
         });
     });

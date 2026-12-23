@@ -7,7 +7,7 @@ use crate::crypto::keys::build_prologue;
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::limits;
-use crate::utils::time;
+use crate::utils::time::NOW;
 
 // ── Shared test helper ────────────────────────────────────────────────────
 //
@@ -99,12 +99,13 @@ fn test_alice_bob_full_exchange() {
         "bob".to_string(),
         "alice".to_string(),
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
 
     // Alice sends first message
     let plaintext1 = b"Hello Bob!";
-    let encrypted1 = alice_session.encrypt(plaintext1).unwrap();
+    let encrypted1 = alice_session.encrypt(plaintext1, NOW).unwrap();
 
     // Bob extracts Alice's ephemeral public from first message
     // and performs X3DH as responder
@@ -130,6 +131,7 @@ fn test_alice_bob_full_exchange() {
             &encrypted1,
             "alice".to_string(),
             "bob".to_string(),
+            NOW,
         )
         .unwrap();
 
@@ -138,10 +140,10 @@ fn test_alice_bob_full_exchange() {
 
     // Bob replies
     let plaintext2 = b"Hi Alice!";
-    let encrypted2 = bob_session.encrypt(plaintext2).unwrap();
+    let encrypted2 = bob_session.encrypt(plaintext2, NOW).unwrap();
 
     // Alice decrypts Bob's reply
-    let decrypted2 = alice_session.decrypt(&encrypted2).unwrap();
+    let decrypted2 = alice_session.decrypt(&encrypted2, NOW).unwrap();
     assert_eq!(decrypted2, plaintext2);
 }
 
@@ -194,13 +196,14 @@ fn test_out_of_order_messages() {
         "bob".to_string(),
         "alice".to_string(),
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
 
     // Alice sends 3 messages
-    let msg1 = alice.encrypt(b"Message 1").unwrap();
-    let msg2 = alice.encrypt(b"Message 2").unwrap();
-    let msg3 = alice.encrypt(b"Message 3").unwrap();
+    let msg1 = alice.encrypt(b"Message 1", NOW).unwrap();
+    let msg2 = alice.encrypt(b"Message 2", NOW).unwrap();
+    let msg3 = alice.encrypt(b"Message 3", NOW).unwrap();
 
     // Bob receives messages out of order: 1, 3, 2
     let alice_ephemeral_pub =
@@ -223,6 +226,7 @@ fn test_out_of_order_messages() {
         &msg1,
         "alice".to_string(),
         "bob".to_string(),
+        NOW,
     )
     .unwrap();
 
@@ -230,11 +234,11 @@ fn test_out_of_order_messages() {
     assert_eq!(dec1, b"Message 1");
 
     // Receive msg3 before msg2 - should work with skipped keys
-    let dec3 = bob.decrypt(&msg3).unwrap();
+    let dec3 = bob.decrypt(&msg3, NOW).unwrap();
     assert_eq!(dec3, b"Message 3");
 
     // Now receive msg2 - should use skipped key
-    let dec2 = bob.decrypt(&msg2).unwrap();
+    let dec2 = bob.decrypt(&msg2, NOW).unwrap();
     assert_eq!(dec2, b"Message 2");
 }
 
@@ -281,10 +285,11 @@ fn test_decrypt_rollback_on_failure() {
         "bob".to_string(),
         "alice".to_string(),
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
 
-    let msg0 = alice.encrypt(b"Init").unwrap();
+    let msg0 = alice.encrypt(b"Init", NOW).unwrap();
 
     let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
     let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
@@ -303,11 +308,12 @@ fn test_decrypt_rollback_on_failure() {
         &msg0,
         "alice".to_string(),
         "bob".to_string(),
+        NOW,
     )
     .unwrap();
 
     // Bob sends a valid reply
-    let reply = bob.encrypt(b"Real reply").unwrap();
+    let reply = bob.encrypt(b"Real reply", NOW).unwrap();
 
     // Craft a corrupted message with Bob's DH key but garbage ciphertext.
     // This triggers a DH ratchet in Alice (new remote DH key) + AEAD failure.
@@ -315,10 +321,10 @@ fn test_decrypt_rollback_on_failure() {
     corrupt.ciphertext = vec![0xDE; corrupt.ciphertext.len()];
 
     // Alice tries to decrypt the corrupted message — should fail
-    assert!(alice.decrypt(&corrupt).is_err());
+    assert!(alice.decrypt(&corrupt, NOW).is_err());
 
     // Alice decrypts the REAL reply — should succeed because state was rolled back
-    let dec = alice.decrypt(&reply).unwrap();
+    let dec = alice.decrypt(&reply, NOW).unwrap();
     assert_eq!(dec, b"Real reply");
 }
 
@@ -362,10 +368,11 @@ fn test_max_message_jump_dos_guard() {
         "bob".to_string(),
         "alice".to_string(),
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
 
-    let msg0 = alice.encrypt(b"Hi").unwrap();
+    let msg0 = alice.encrypt(b"Hi", NOW).unwrap();
     let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
     let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
         &bob_priv,
@@ -382,11 +389,12 @@ fn test_max_message_jump_dos_guard() {
         &msg0,
         "alice".to_string(),
         "bob".to_string(),
+        NOW,
     )
     .unwrap();
 
     // Alice sends one message normally so Bob has a receiving chain set up.
-    let legit = alice.encrypt(b"legitimate").unwrap();
+    let legit = alice.encrypt(b"legitimate", NOW).unwrap();
 
     // Craft a message with msg_num strictly beyond receiving_chain_length + max_jump.
     let max_jump = limits::MAX_MESSAGE_JUMP;
@@ -395,13 +403,13 @@ fn test_max_message_jump_dos_guard() {
     // regardless of Bob's current receiving_chain_length.
     malicious.message_number = max_jump * 2;
 
-    let err = bob.decrypt(&malicious);
+    let err = bob.decrypt(&malicious, NOW);
     assert!(err.is_err(), "Expected DoS guard to reject large jump");
     let msg = err.unwrap_err();
     assert!(msg.contains("jump"), "Error should mention jump: {}", msg);
 
     // Bob's state must still be intact — legitimate message decrypts fine.
-    let dec = bob.decrypt(&legit).unwrap();
+    let dec = bob.decrypt(&legit, NOW).unwrap();
     assert_eq!(dec, b"legitimate");
 }
 
@@ -445,10 +453,11 @@ fn test_cleanup_on_deserialize() {
         "bob".to_string(),
         "alice".to_string(),
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
 
-    let msg0 = alice.encrypt(b"Hi").unwrap();
+    let msg0 = alice.encrypt(b"Hi", NOW).unwrap();
     let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
     let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
         &bob_priv,
@@ -465,14 +474,15 @@ fn test_cleanup_on_deserialize() {
         &msg0,
         "alice".to_string(),
         "bob".to_string(),
+        NOW,
     )
     .unwrap();
 
     // Alice sends 3 messages; Bob only receives the 3rd → 2 skipped keys stored.
-    let _m1 = alice.encrypt(b"skipped 1").unwrap();
-    let _m2 = alice.encrypt(b"skipped 2").unwrap();
-    let m3 = alice.encrypt(b"received 3").unwrap();
-    bob.decrypt(&m3).unwrap();
+    let _m1 = alice.encrypt(b"skipped 1", NOW).unwrap();
+    let _m2 = alice.encrypt(b"skipped 2", NOW).unwrap();
+    let m3 = alice.encrypt(b"received 3", NOW).unwrap();
+    bob.decrypt(&m3, NOW).unwrap();
 
     let skipped_before = bob.skipped_message_keys.len();
     assert_eq!(
@@ -487,7 +497,7 @@ fn test_cleanup_on_deserialize() {
     }
 
     // Deserialize — cleanup should run automatically on restore.
-    let bob2 = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(snap).unwrap();
+    let bob2 = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(snap, NOW).unwrap();
     assert_eq!(
         bob2.skipped_message_keys.len(),
         0,
@@ -528,10 +538,11 @@ fn test_ad_symmetric_with_realistic_uuid_ids() {
         bob_uuid.to_string(),   // contact_id
         alice_uuid.to_string(), // local_user_id
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
 
-    let msg0 = alice.encrypt(b"Hello Bob - UUID IDs!").unwrap();
+    let msg0 = alice.encrypt(b"Hello Bob - UUID IDs!", NOW).unwrap();
 
     let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
     let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
@@ -551,6 +562,7 @@ fn test_ad_symmetric_with_realistic_uuid_ids() {
             &msg0,
             alice_uuid.to_string(), // contact_id = Alice's UUID (matches alice.local_user_id)
             bob_uuid.to_string(),   // local_user_id
+            NOW,
         )
         .unwrap();
 
@@ -560,14 +572,14 @@ fn test_ad_symmetric_with_realistic_uuid_ids() {
     );
 
     // Continue the conversation to verify the ratchet stays in sync.
-    let msg1 = bob.encrypt(b"Hi Alice!").unwrap();
-    assert_eq!(alice.decrypt(&msg1).unwrap(), b"Hi Alice!");
+    let msg1 = bob.encrypt(b"Hi Alice!", NOW).unwrap();
+    assert_eq!(alice.decrypt(&msg1, NOW).unwrap(), b"Hi Alice!");
 
-    let msg2 = alice.encrypt(b"Message 2").unwrap();
-    assert_eq!(bob.decrypt(&msg2).unwrap(), b"Message 2");
+    let msg2 = alice.encrypt(b"Message 2", NOW).unwrap();
+    assert_eq!(bob.decrypt(&msg2, NOW).unwrap(), b"Message 2");
 
-    let msg3 = bob.encrypt(b"Message 3").unwrap();
-    assert_eq!(alice.decrypt(&msg3).unwrap(), b"Message 3");
+    let msg3 = bob.encrypt(b"Message 3", NOW).unwrap();
+    assert_eq!(alice.decrypt(&msg3, NOW).unwrap(), b"Message 3");
 }
 
 /// AD is a strong binding: ANY mismatch between initiator's `local_user_id` and
@@ -600,10 +612,11 @@ fn test_ad_mismatch_inconsistent_ids_fails() {
         bob_id.to_string(),
         alice_local_id.to_string(), // local_user_id: Alice's self-view
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
 
-    let msg0 = alice.encrypt(b"mismatch test").unwrap();
+    let msg0 = alice.encrypt(b"mismatch test", NOW).unwrap();
 
     let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
     let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
@@ -623,6 +636,7 @@ fn test_ad_mismatch_inconsistent_ids_fails() {
         &msg0,
         alice_id_as_seen_by_bob.to_string(), // ≠ alice_local_id
         bob_id.to_string(),
+        NOW,
     );
 
     assert!(
@@ -677,11 +691,12 @@ fn test_ad_mismatch_across_identifier_spaces_fails() {
         bob_device_id.to_string(),   // contact_id — device space, correct
         alice_device_id.to_string(), // local_user_id — device space, correct
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
 
     let msg0 = alice
-        .encrypt(b"This AEAD tag will not verify on Bob's side")
+        .encrypt(b"This AEAD tag will not verify on Bob's side", NOW)
         .unwrap();
 
     let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
@@ -703,6 +718,7 @@ fn test_ad_mismatch_across_identifier_spaces_fails() {
         &msg0,
         alice_account_uuid.to_string(), // contact_id — account space, the intruder
         bob_device_id.to_string(),
+        NOW,
     );
 
     assert!(
@@ -741,10 +757,11 @@ fn test_ad_symmetric_any_consistent_format_works() {
         bob_id.to_string(),
         alice_id.to_string(),
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
 
-    let msg0 = alice.encrypt(b"consistent short IDs").unwrap();
+    let msg0 = alice.encrypt(b"consistent short IDs", NOW).unwrap();
 
     let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
     let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
@@ -763,6 +780,7 @@ fn test_ad_symmetric_any_consistent_format_works() {
         &msg0,
         alice_id.to_string(),
         bob_id.to_string(),
+        NOW,
     )
     .unwrap();
 
@@ -789,10 +807,11 @@ fn test_ad_same_id_both_sides_accidentally_works() {
         shared_id.to_string(), // contact_id
         shared_id.to_string(), // local_user_id (same — not production-valid but tests AD symmetry)
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
 
-    let msg0 = alice.encrypt(b"same ID both sides").unwrap();
+    let msg0 = alice.encrypt(b"same ID both sides", NOW).unwrap();
 
     let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
     let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
@@ -812,6 +831,7 @@ fn test_ad_same_id_both_sides_accidentally_works() {
         &msg0,
         shared_id.to_string(),
         shared_id.to_string(),
+        NOW,
     );
     assert!(
         result.is_ok(),
@@ -838,10 +858,11 @@ fn test_ad_mismatch_empty_local_user_id_fails() {
         bob_uuid.to_string(),
         "".to_string(), // empty — cryptoLocalUserId returned "" (nil cachedUserId)
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
 
-    let msg0 = alice.encrypt(b"empty id test").unwrap();
+    let msg0 = alice.encrypt(b"empty id test", NOW).unwrap();
 
     let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
     let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
@@ -861,6 +882,7 @@ fn test_ad_mismatch_empty_local_user_id_fails() {
         &msg0,
         alice_uuid.to_string(), // contact_id = Alice's UUID (non-empty)
         bob_uuid.to_string(),
+        NOW,
     );
 
     assert!(
@@ -892,10 +914,11 @@ fn test_ad_mismatch_wrong_contact_id_same_format_fails() {
         bob_uuid.to_string(),
         alice_uuid.to_string(),
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
 
-    let msg0 = alice.encrypt(b"only for bob, not carol").unwrap();
+    let msg0 = alice.encrypt(b"only for bob, not carol", NOW).unwrap();
 
     let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
     let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
@@ -915,6 +938,7 @@ fn test_ad_mismatch_wrong_contact_id_same_format_fails() {
         &msg0,
         carol_uuid.to_string(), // WRONG — should be alice_uuid
         bob_uuid.to_string(),
+        NOW,
     );
 
     assert!(
@@ -955,9 +979,10 @@ fn make_session_pair(
         bob_uuid.to_string(),   // contact_id
         alice_uuid.to_string(), // local_user_id
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
-    let msg0 = alice.encrypt(b"session-init-ping").unwrap();
+    let msg0 = alice.encrypt(b"session-init-ping", NOW).unwrap();
 
     let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
     let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
@@ -975,6 +1000,7 @@ fn make_session_pair(
         &msg0,
         alice_uuid.to_string(), // contact_id = Alice's UUID (the initiator)
         bob_uuid.to_string(),   // local_user_id = Bob's UUID (the responder)
+        NOW,
     )
     .unwrap();
 
@@ -994,18 +1020,18 @@ fn test_state_fingerprint_stable_across_roundtrip_and_detects_divergence() {
     let (mut alice, mut bob) = make_session_pair(alice_uuid, bob_uuid);
 
     // Exchange both ways to advance the chains (and cross a DH ratchet).
-    let m1 = alice.encrypt(b"hello 1").unwrap();
-    bob.decrypt(&m1).unwrap();
-    let m2 = bob.encrypt(b"reply 1").unwrap();
-    alice.decrypt(&m2).unwrap();
-    let m3 = alice.encrypt(b"hello 2").unwrap();
-    bob.decrypt(&m3).unwrap();
+    let m1 = alice.encrypt(b"hello 1", NOW).unwrap();
+    bob.decrypt(&m1, NOW).unwrap();
+    let m2 = bob.encrypt(b"reply 1", NOW).unwrap();
+    alice.decrypt(&m2, NOW).unwrap();
+    let m3 = alice.encrypt(b"hello 2", NOW).unwrap();
+    bob.decrypt(&m3, NOW).unwrap();
 
     let fp_alice = alice.state_fingerprint();
 
     // (1) Persist round-trip must preserve the fingerprint.
     let restored =
-        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(alice.to_record().unwrap())
+        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(alice.to_record().unwrap(), NOW)
             .unwrap();
     assert_eq!(
         fp_alice,
@@ -1019,7 +1045,7 @@ fn test_state_fingerprint_stable_across_roundtrip_and_detects_divergence() {
         bob.state_fingerprint(),
         "two peers at different ratchet positions must have different fingerprints"
     );
-    alice.encrypt(b"hello 3").unwrap();
+    alice.encrypt(b"hello 3", NOW).unwrap();
     assert_ne!(
         fp_alice,
         alice.state_fingerprint(),
@@ -1043,7 +1069,7 @@ fn crash_reload(
 ) -> DoubleRatchetSession<ClassicSuiteProvider> {
     let fp = s.state_fingerprint();
     let restored =
-        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(s.to_record().unwrap())
+        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(s.to_record().unwrap(), NOW)
             .expect("crash-reload: from_record failed");
     assert_eq!(
         fp,
@@ -1065,18 +1091,18 @@ fn soak_crash_reload_every_boundary_alternating() {
     for i in 0..200u32 {
         let msg = format!("msg-{i}").into_bytes();
         if i % 2 == 0 {
-            let ct = alice.encrypt(&msg).expect("A encrypt");
+            let ct = alice.encrypt(&msg, NOW).expect("A encrypt");
             alice = crash_reload(&alice); // crash the sender right after send
             let pt = bob
-                .decrypt(&ct)
+                .decrypt(&ct, NOW)
                 .unwrap_or_else(|e| panic!("A->B decrypt failed at {i}: {e}"));
             bob = crash_reload(&bob); // crash the receiver right after receive
             assert_eq!(pt, msg, "A->B plaintext mismatch at step {i}");
         } else {
-            let ct = bob.encrypt(&msg).expect("B encrypt");
+            let ct = bob.encrypt(&msg, NOW).expect("B encrypt");
             bob = crash_reload(&bob);
             let pt = alice
-                .decrypt(&ct)
+                .decrypt(&ct, NOW)
                 .unwrap_or_else(|e| panic!("B->A decrypt failed at {i}: {e}"));
             alice = crash_reload(&alice);
             assert_eq!(pt, msg, "B->A plaintext mismatch at step {i}");
@@ -1100,7 +1126,7 @@ fn soak_crash_reload_out_of_order_burst() {
     let sent: Vec<(Vec<u8>, EncryptedRatchetMessage)> = (0..BURST)
         .map(|i| {
             let m = format!("burst-{i}").into_bytes();
-            let ct = alice.encrypt(&m).expect("A encrypt burst");
+            let ct = alice.encrypt(&m, NOW).expect("A encrypt burst");
             (m, ct)
         })
         .collect();
@@ -1109,7 +1135,7 @@ fn soak_crash_reload_out_of_order_burst() {
     // Deliver newest-first; reload Bob between each receive.
     for (idx, (m, ct)) in sent.iter().enumerate().rev() {
         let pt = bob
-            .decrypt(ct)
+            .decrypt(ct, NOW)
             .unwrap_or_else(|e| panic!("out-of-order decrypt failed for burst msg {idx}: {e}"));
         assert_eq!(
             &pt, m,
@@ -1144,28 +1170,29 @@ fn fault_stale_receiver_reload_recovers_on_redelivery() {
 
     let mut bob_saved = bob.to_record().unwrap();
     for i in 0..3u32 {
-        let ct = alice.encrypt(format!("warm-{i}").as_bytes()).unwrap();
-        bob.decrypt(&ct).unwrap();
+        let ct = alice.encrypt(format!("warm-{i}").as_bytes(), NOW).unwrap();
+        bob.decrypt(&ct, NOW).unwrap();
         bob_saved = bob.to_record().unwrap(); // save succeeds
     }
 
     // Fateful message: Bob decrypts it, but the save is DROPPED (bob_saved not updated).
     let x = b"the-dropped-one".to_vec();
-    let ctx = alice.encrypt(&x).unwrap();
-    assert_eq!(bob.decrypt(&ctx).unwrap(), x);
+    let ctx = alice.encrypt(&x, NOW).unwrap();
+    assert_eq!(bob.decrypt(&ctx, NOW).unwrap(), x);
 
     // Crash → reload the stale snapshot (message X never recorded).
-    let mut bob = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(bob_saved).unwrap();
+    let mut bob =
+        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(bob_saved, NOW).unwrap();
 
     // Server redelivers X (never durably ACKed). Stale Bob must re-consume it.
     let pt = bob
-        .decrypt(&ctx)
+        .decrypt(&ctx, NOW)
         .expect("stale receiver must recover by re-decrypting the redelivered message");
     assert_eq!(pt, x);
 
     // Session continues healthy: Alice's next message (chain X+1) decrypts on the recovered Bob.
-    let ct_next = alice.encrypt(b"after").unwrap();
-    assert_eq!(bob.decrypt(&ct_next).unwrap(), b"after");
+    let ct_next = alice.encrypt(b"after", NOW).unwrap();
+    assert_eq!(bob.decrypt(&ct_next, NOW).unwrap(), b"after");
 }
 
 /// Dropped save on the SENDER → WEDGES (documents the unrecoverable desync).
@@ -1181,25 +1208,26 @@ fn fault_stale_sender_reload_wedges_desync() {
 
     let mut alice_saved = alice.to_record().unwrap();
     for i in 0..3u32 {
-        let ct = alice.encrypt(format!("warm-{i}").as_bytes()).unwrap();
-        bob.decrypt(&ct).unwrap();
+        let ct = alice.encrypt(format!("warm-{i}").as_bytes(), NOW).unwrap();
+        bob.decrypt(&ct, NOW).unwrap();
         alice_saved = alice.to_record().unwrap(); // save succeeds
     }
 
     // Alice sends X (chain advances), Bob receives the real X. Alice's save is DROPPED.
-    let ctx = alice.encrypt(b"real-X").unwrap();
-    assert_eq!(bob.decrypt(&ctx).unwrap(), b"real-X");
+    let ctx = alice.encrypt(b"real-X", NOW).unwrap();
+    assert_eq!(bob.decrypt(&ctx, NOW).unwrap(), b"real-X");
 
     // Crash → Alice reloads the stale snapshot (as if X was never sent).
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(alice_saved).unwrap();
+    let mut alice =
+        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(alice_saved, NOW).unwrap();
 
     // Alice sends fresh content Y — but on the stale chain it reuses X's message number.
-    let cty = alice.encrypt(b"new-Y").unwrap();
+    let cty = alice.encrypt(b"new-Y", NOW).unwrap();
 
     // Bob already consumed that number in-order and is one position ahead. The reused-number
     // message does not decrypt → documented, currently-unrecoverable desync.
     assert!(
-        bob.decrypt(&cty).is_err(),
+        bob.decrypt(&cty, NOW).is_err(),
         "EXPECTED CURRENT BEHAVIOUR: a stale-sender reload reuses a consumed message number, so the \
          peer cannot decrypt (mid-session desync that healing does not cover). If this ever starts \
          passing, the recovery story changed — update this characterisation test."
@@ -1234,9 +1262,10 @@ fn test_concurrent_init_loser_switches_to_responder() {
         bob_uuid.to_string(),
         alice_uuid.to_string(),
         SuiteID::CLASSIC,
+        NOW,
     )
     .unwrap();
-    let msg0_from_alice = alice.encrypt(b"concurrent-init-ping").unwrap();
+    let msg0_from_alice = alice.encrypt(b"concurrent-init-ping", NOW).unwrap();
 
     // ── Bob: LOSE side — receives Alice's msg0 and switches to RESPONDER ──
     // Bob's own initiator session (created simultaneously) is discarded here.
@@ -1258,6 +1287,7 @@ fn test_concurrent_init_loser_switches_to_responder() {
             &msg0_from_alice,
             alice_uuid.to_string(), // contact_id = Alice's UUID (the initiator)
             bob_uuid.to_string(),   // local_user_id = Bob's UUID (the responder)
+            NOW,
         )
         .unwrap();
     assert_eq!(
@@ -1266,16 +1296,22 @@ fn test_concurrent_init_loser_switches_to_responder() {
     );
 
     // ── Bidirectional exchange after tie-break resolution ─────────────────
-    let bob_reply = bob.encrypt(b"tie-break ok, bob here").unwrap();
-    let alice_msg2 = alice.encrypt(b"alice second message").unwrap();
-    let bob_msg3 = bob.encrypt(b"bob second message").unwrap();
+    let bob_reply = bob.encrypt(b"tie-break ok, bob here", NOW).unwrap();
+    let alice_msg2 = alice.encrypt(b"alice second message", NOW).unwrap();
+    let bob_msg3 = bob.encrypt(b"bob second message", NOW).unwrap();
 
     assert_eq!(
-        alice.decrypt(&bob_reply).unwrap(),
+        alice.decrypt(&bob_reply, NOW).unwrap(),
         b"tie-break ok, bob here"
     );
-    assert_eq!(bob.decrypt(&alice_msg2).unwrap(), b"alice second message");
-    assert_eq!(alice.decrypt(&bob_msg3).unwrap(), b"bob second message");
+    assert_eq!(
+        bob.decrypt(&alice_msg2, NOW).unwrap(),
+        b"alice second message"
+    );
+    assert_eq!(
+        alice.decrypt(&bob_msg3, NOW).unwrap(),
+        b"bob second message"
+    );
 }
 
 /// Session replacement (END_SESSION equivalent): after exchanging messages in
@@ -1292,29 +1328,29 @@ fn test_session_replacement_creates_independent_state() {
 
     // ── Session 1 ─────────────────────────────────────────────────────────
     let (mut alice1, mut bob1) = make_session_pair(alice_uuid, bob_uuid);
-    let old_msg = alice1.encrypt(b"old session message").unwrap();
-    assert_eq!(bob1.decrypt(&old_msg).unwrap(), b"old session message");
+    let old_msg = alice1.encrypt(b"old session message", NOW).unwrap();
+    assert_eq!(bob1.decrypt(&old_msg, NOW).unwrap(), b"old session message");
 
     // ── Session 2 (END_SESSION → fresh X3DH re-init) ──────────────────────
     let (mut alice2, mut bob2) = make_session_pair(alice_uuid, bob_uuid);
 
-    let new_msg = alice2.encrypt(b"new session message").unwrap();
+    let new_msg = alice2.encrypt(b"new session message", NOW).unwrap();
     assert_eq!(
-        bob2.decrypt(&new_msg).unwrap(),
+        bob2.decrypt(&new_msg, NOW).unwrap(),
         b"new session message",
         "session-2 message must decrypt in session-2"
     );
 
     // Cross-session must fail
-    let old_msg2 = alice1.encrypt(b"old session msg2").unwrap();
+    let old_msg2 = alice1.encrypt(b"old session msg2", NOW).unwrap();
     assert!(
-        bob2.decrypt(&old_msg2).is_err(),
+        bob2.decrypt(&old_msg2, NOW).is_err(),
         "session-1 message must NOT decrypt in session-2"
     );
 
-    let new_msg2 = alice2.encrypt(b"new session msg2").unwrap();
+    let new_msg2 = alice2.encrypt(b"new session msg2", NOW).unwrap();
     assert!(
-        bob1.decrypt(&new_msg2).is_err(),
+        bob1.decrypt(&new_msg2, NOW).is_err(),
         "session-2 message must NOT decrypt in session-1"
     );
 }
@@ -1329,30 +1365,30 @@ fn test_serialize_midconversation_no_desync() {
     let (mut alice, mut bob) = make_session_pair(alice_uuid, bob_uuid);
 
     // Phase 1: exchange before "crash"
-    let a1 = alice.encrypt(b"pre-crash 1").unwrap();
-    let a2 = alice.encrypt(b"pre-crash 2").unwrap();
-    let b1 = bob.encrypt(b"pre-crash reply 1").unwrap();
+    let a1 = alice.encrypt(b"pre-crash 1", NOW).unwrap();
+    let a2 = alice.encrypt(b"pre-crash 2", NOW).unwrap();
+    let b1 = bob.encrypt(b"pre-crash reply 1", NOW).unwrap();
 
-    bob.decrypt(&a1).unwrap();
-    bob.decrypt(&a2).unwrap();
-    alice.decrypt(&b1).unwrap();
+    bob.decrypt(&a1, NOW).unwrap();
+    bob.decrypt(&a2, NOW).unwrap();
+    alice.decrypt(&b1, NOW).unwrap();
 
     // Simulate app restart: serialize → deserialize
     let (mut alice, mut bob) = (
-        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(alice.to_record().unwrap())
+        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(alice.to_record().unwrap(), NOW)
             .unwrap(),
-        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(bob.to_record().unwrap())
+        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(bob.to_record().unwrap(), NOW)
             .unwrap(),
     );
 
     // Phase 2: exchange after restore
-    let a3 = alice.encrypt(b"post-crash 3").unwrap();
-    let b2 = bob.encrypt(b"post-crash reply 2").unwrap();
-    let a4 = alice.encrypt(b"post-crash 4").unwrap();
+    let a3 = alice.encrypt(b"post-crash 3", NOW).unwrap();
+    let b2 = bob.encrypt(b"post-crash reply 2", NOW).unwrap();
+    let a4 = alice.encrypt(b"post-crash 4", NOW).unwrap();
 
-    assert_eq!(bob.decrypt(&a3).unwrap(), b"post-crash 3");
-    assert_eq!(alice.decrypt(&b2).unwrap(), b"post-crash reply 2");
-    assert_eq!(bob.decrypt(&a4).unwrap(), b"post-crash 4");
+    assert_eq!(bob.decrypt(&a3, NOW).unwrap(), b"post-crash 3");
+    assert_eq!(alice.decrypt(&b2, NOW).unwrap(), b"post-crash reply 2");
+    assert_eq!(bob.decrypt(&a4, NOW).unwrap(), b"post-crash 4");
 }
 
 /// Long one-sided flood: Alice sends 100 messages without Bob responding.
@@ -1368,12 +1404,15 @@ fn test_long_one_sided_flood_then_reply() {
 
     let mut messages = Vec::with_capacity(COUNT);
     for i in 0..COUNT {
-        messages.push((i, alice.encrypt(format!("flood-{i}").as_bytes()).unwrap()));
+        messages.push((
+            i,
+            alice.encrypt(format!("flood-{i}").as_bytes(), NOW).unwrap(),
+        ));
     }
 
     for (i, msg) in &messages {
         assert_eq!(
-            bob.decrypt(msg).unwrap(),
+            bob.decrypt(msg, NOW).unwrap(),
             format!("flood-{i}").as_bytes(),
             "flood message {i} must decrypt correctly"
         );
@@ -1387,8 +1426,8 @@ fn test_long_one_sided_flood_then_reply() {
     );
 
     // Session remains usable
-    let ack = bob.encrypt(b"all 100 received").unwrap();
-    assert_eq!(alice.decrypt(&ack).unwrap(), b"all 100 received");
+    let ack = bob.encrypt(b"all 100 received", NOW).unwrap();
+    assert_eq!(alice.decrypt(&ack, NOW).unwrap(), b"all 100 received");
 }
 
 /// Replay attack: feed the same encrypted message to decrypt twice.
@@ -1402,21 +1441,21 @@ fn test_replay_attack_fails_gracefully() {
 
     let (mut alice, mut bob) = make_session_pair(alice_uuid, bob_uuid);
 
-    let msg = alice.encrypt(b"original message").unwrap();
+    let msg = alice.encrypt(b"original message", NOW).unwrap();
 
     // First decrypt: succeeds
-    assert_eq!(bob.decrypt(&msg).unwrap(), b"original message");
+    assert_eq!(bob.decrypt(&msg, NOW).unwrap(), b"original message");
 
     // Replay: must fail (chain advanced; consumed key not in skipped_message_keys)
     assert!(
-        bob.decrypt(&msg).is_err(),
+        bob.decrypt(&msg, NOW).is_err(),
         "Replaying a consumed message must fail"
     );
 
     // Session is still usable after the replay attempt
-    let msg2 = alice.encrypt(b"after replay attempt").unwrap();
+    let msg2 = alice.encrypt(b"after replay attempt", NOW).unwrap();
     assert_eq!(
-        bob.decrypt(&msg2).unwrap(),
+        bob.decrypt(&msg2, NOW).unwrap(),
         b"after replay attempt",
         "Session must remain functional after a replay failure"
     );
@@ -1437,13 +1476,13 @@ fn test_alternating_10_round_exchange_no_desync() {
         let alice_batch: Vec<_> = (0..5_u32)
             .map(|i| {
                 let plain = format!("r{round}-a{i}");
-                let enc = alice.encrypt(plain.as_bytes()).unwrap();
+                let enc = alice.encrypt(plain.as_bytes(), NOW).unwrap();
                 (plain, enc)
             })
             .collect();
         for (plain, enc) in &alice_batch {
             assert_eq!(
-                bob.decrypt(enc).unwrap(),
+                bob.decrypt(enc, NOW).unwrap(),
                 plain.as_bytes(),
                 "round {round}: bob decrypt failed"
             );
@@ -1453,13 +1492,13 @@ fn test_alternating_10_round_exchange_no_desync() {
         let bob_batch: Vec<_> = (0..5_u32)
             .map(|i| {
                 let plain = format!("r{round}-b{i}");
-                let enc = bob.encrypt(plain.as_bytes()).unwrap();
+                let enc = bob.encrypt(plain.as_bytes(), NOW).unwrap();
                 (plain, enc)
             })
             .collect();
         for (plain, enc) in &bob_batch {
             assert_eq!(
-                alice.decrypt(enc).unwrap(),
+                alice.decrypt(enc, NOW).unwrap(),
                 plain.as_bytes(),
                 "round {round}: alice decrypt failed"
             );
@@ -1486,10 +1525,10 @@ fn test_cross_session_message_rejected_by_ad() {
     let (mut alice1, _bob1) = make_session_pair(alice_uuid, bob_uuid);
     let (_alice2, mut bob2) = make_session_pair(alice_uuid, bob_uuid);
 
-    let msg_from_session1 = alice1.encrypt(b"belongs to session 1").unwrap();
+    let msg_from_session1 = alice1.encrypt(b"belongs to session 1", NOW).unwrap();
 
     assert!(
-        bob2.decrypt(&msg_from_session1).is_err(),
+        bob2.decrypt(&msg_from_session1, NOW).is_err(),
         "session-1 ciphertext must be rejected by session-2 (session_id in AD differs)"
     );
 }
@@ -1507,10 +1546,10 @@ fn fill_skipped_store(
 ) -> Vec<EncryptedRatchetMessage> {
     let limit = limits::MAX_SKIPPED_MESSAGES as usize;
     let sent: Vec<_> = (0..=limit)
-        .map(|i| alice.encrypt(format!("msg-{i}").as_bytes()).unwrap())
+        .map(|i| alice.encrypt(format!("msg-{i}").as_bytes(), NOW).unwrap())
         .collect();
     assert_eq!(
-        bob.decrypt(&sent[limit]).unwrap(),
+        bob.decrypt(&sent[limit], NOW).unwrap(),
         format!("msg-{limit}").as_bytes()
     );
     assert_eq!(bob.skipped_message_keys.len(), limit);
@@ -1529,21 +1568,21 @@ fn test_gap_wider_than_the_skipped_store_is_read_and_keeps_its_newest_keys() {
     );
     let limit = limits::MAX_SKIPPED_MESSAGES as usize;
     let sent: Vec<_> = (0..=limit + 1)
-        .map(|i| alice.encrypt(format!("msg-{i}").as_bytes()).unwrap())
+        .map(|i| alice.encrypt(format!("msg-{i}").as_bytes(), NOW).unwrap())
         .collect();
 
     assert_eq!(
-        bob.decrypt(&sent[limit + 1]).unwrap(),
+        bob.decrypt(&sent[limit + 1], NOW).unwrap(),
         format!("msg-{}", limit + 1).as_bytes()
     );
     assert_eq!(bob.skipped_message_keys.len(), limit);
     assert_eq!(
-        bob.decrypt(&sent[limit]).unwrap(),
+        bob.decrypt(&sent[limit], NOW).unwrap(),
         format!("msg-{limit}").as_bytes()
     );
-    assert_eq!(bob.decrypt(&sent[1]).unwrap(), b"msg-1");
+    assert_eq!(bob.decrypt(&sent[1], NOW).unwrap(), b"msg-1");
     assert!(
-        bob.decrypt(&sent[0]).is_err(),
+        bob.decrypt(&sent[0], NOW).is_err(),
         "the oldest position of the gap is the one not kept"
     );
 }
@@ -1561,15 +1600,15 @@ fn test_full_skipped_store_drops_its_oldest_key_for_a_new_gap() {
     );
     let limit = limits::MAX_SKIPPED_MESSAGES as usize;
     let sent = fill_skipped_store(&mut alice, &mut bob);
-    let skipped = alice.encrypt(b"skipped").unwrap();
-    let arriving = alice.encrypt(b"arriving").unwrap();
+    let skipped = alice.encrypt(b"skipped", NOW).unwrap();
+    let arriving = alice.encrypt(b"arriving", NOW).unwrap();
 
-    assert_eq!(bob.decrypt(&arriving).unwrap(), b"arriving");
+    assert_eq!(bob.decrypt(&arriving, NOW).unwrap(), b"arriving");
     assert_eq!(bob.skipped_message_keys.len(), limit);
-    assert_eq!(bob.decrypt(&skipped).unwrap(), b"skipped");
-    assert_eq!(bob.decrypt(&sent[1]).unwrap(), b"msg-1");
+    assert_eq!(bob.decrypt(&skipped, NOW).unwrap(), b"skipped");
+    assert_eq!(bob.decrypt(&sent[1], NOW).unwrap(), b"msg-1");
     assert!(
-        bob.decrypt(&sent[0]).is_err(),
+        bob.decrypt(&sent[0], NOW).is_err(),
         "the oldest key made the room"
     );
 }
@@ -1586,14 +1625,14 @@ fn test_message_that_does_not_decrypt_evicts_no_skipped_key() {
     );
     let limit = limits::MAX_SKIPPED_MESSAGES as usize;
     let sent = fill_skipped_store(&mut alice, &mut bob);
-    let _skipped = alice.encrypt(b"skipped").unwrap();
-    let mut forged = alice.encrypt(b"forged").unwrap();
+    let _skipped = alice.encrypt(b"skipped", NOW).unwrap();
+    let mut forged = alice.encrypt(b"forged", NOW).unwrap();
     let last = forged.ciphertext.len() - 1;
     forged.ciphertext[last] ^= 0x01;
 
-    assert!(bob.decrypt(&forged).is_err());
+    assert!(bob.decrypt(&forged, NOW).is_err());
     assert_eq!(bob.skipped_message_keys.len(), limit);
-    assert_eq!(bob.decrypt(&sent[0]).unwrap(), b"msg-0");
+    assert_eq!(bob.decrypt(&sent[0], NOW).unwrap(), b"msg-0");
 }
 
 /// The PQ half keeps the same bound and drops its oldest the same way; a store over the bound
@@ -1611,26 +1650,26 @@ fn test_full_pq_skipped_store_drops_its_oldest_key_and_stays_loadable() {
     let limit = limits::MAX_SKIPPED_MESSAGES as usize;
     let epoch = alice.current_pq_epoch;
     let sent: Vec<_> = (0..=limit + 1)
-        .map(|i| alice.encrypt(format!("msg-{i}").as_bytes()).unwrap())
+        .map(|i| alice.encrypt(format!("msg-{i}").as_bytes(), NOW).unwrap())
         .collect();
     assert!(sent.iter().all(|m| m.pq_message_epoch == epoch));
     assert_eq!(
-        bob.decrypt(&sent[limit + 1]).unwrap(),
+        bob.decrypt(&sent[limit + 1], NOW).unwrap(),
         format!("msg-{}", limit + 1).as_bytes()
     );
     assert_eq!(bob.pq_skipped_keys.len(), limit);
 
-    let skipped = alice.encrypt(b"skipped").unwrap();
-    let arriving = alice.encrypt(b"arriving").unwrap();
-    assert_eq!(bob.decrypt(&arriving).unwrap(), b"arriving");
+    let skipped = alice.encrypt(b"skipped", NOW).unwrap();
+    let arriving = alice.encrypt(b"arriving", NOW).unwrap();
+    assert_eq!(bob.decrypt(&arriving, NOW).unwrap(), b"arriving");
     assert_eq!(bob.pq_skipped_keys.len(), limit);
 
     let reloaded =
-        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(bob.to_record().unwrap())
+        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(bob.to_record().unwrap(), NOW)
             .unwrap();
     assert_eq!(reloaded.current_pq_epoch, bob.current_pq_epoch);
     assert_eq!(reloaded.pq_skipped_keys.len(), limit);
-    assert_eq!(bob.decrypt(&skipped).unwrap(), b"skipped");
+    assert_eq!(bob.decrypt(&skipped, NOW).unwrap(), b"skipped");
 }
 
 /// Alice's chain-1 messages `1 ..= n` never reached Bob, Bob replies, Alice turns her DH key:
@@ -1641,11 +1680,11 @@ fn turn_alice_after_unread(
     unread: usize,
 ) -> (Vec<EncryptedRatchetMessage>, EncryptedRatchetMessage) {
     let lost: Vec<_> = (0..unread)
-        .map(|i| alice.encrypt(format!("lost-{i}").as_bytes()).unwrap())
+        .map(|i| alice.encrypt(format!("lost-{i}").as_bytes(), NOW).unwrap())
         .collect();
-    let reply = bob.encrypt(b"reply").unwrap();
-    assert_eq!(alice.decrypt(&reply).unwrap(), b"reply");
-    let turned = alice.encrypt(b"turned").unwrap();
+    let reply = bob.encrypt(b"reply", NOW).unwrap();
+    assert_eq!(alice.decrypt(&reply, NOW).unwrap(), b"reply");
+    let turned = alice.encrypt(b"turned", NOW).unwrap();
     assert_ne!(
         turned.dh_public_key, lost[0].dh_public_key,
         "Alice turned her DH key"
@@ -1665,19 +1704,19 @@ fn test_previous_chain_gap_wider_than_the_store_is_read_across_the_dh_step() {
         "bbbbbbbb-0000-4000-8000-00000000001a",
     );
     let limit = limits::MAX_SKIPPED_MESSAGES as usize;
-    let first = alice.encrypt(b"first").unwrap();
-    assert_eq!(bob.decrypt(&first).unwrap(), b"first");
+    let first = alice.encrypt(b"first", NOW).unwrap();
+    assert_eq!(bob.decrypt(&first, NOW).unwrap(), b"first");
     let (lost, turned) = turn_alice_after_unread(&mut alice, &mut bob, limit + 1);
 
-    assert_eq!(bob.decrypt(&turned).unwrap(), b"turned");
+    assert_eq!(bob.decrypt(&turned, NOW).unwrap(), b"turned");
     assert_eq!(bob.skipped_message_keys.len(), limit);
     assert_eq!(
-        bob.decrypt(&lost[limit]).unwrap(),
+        bob.decrypt(&lost[limit], NOW).unwrap(),
         format!("lost-{limit}").as_bytes()
     );
-    assert_eq!(bob.decrypt(&lost[1]).unwrap(), b"lost-1");
+    assert_eq!(bob.decrypt(&lost[1], NOW).unwrap(), b"lost-1");
     assert!(
-        bob.decrypt(&lost[0]).is_err(),
+        bob.decrypt(&lost[0], NOW).is_err(),
         "the oldest of the PN gap is not kept"
     );
 }
@@ -1696,12 +1735,12 @@ fn test_full_skipped_store_drops_its_oldest_key_for_a_previous_chain_gap() {
     let sent = fill_skipped_store(&mut alice, &mut bob);
     let (lost, turned) = turn_alice_after_unread(&mut alice, &mut bob, 1);
 
-    assert_eq!(bob.decrypt(&turned).unwrap(), b"turned");
+    assert_eq!(bob.decrypt(&turned, NOW).unwrap(), b"turned");
     assert_eq!(bob.skipped_message_keys.len(), limit);
-    assert_eq!(bob.decrypt(&lost[0]).unwrap(), b"lost-0");
-    assert_eq!(bob.decrypt(&sent[1]).unwrap(), b"msg-1");
+    assert_eq!(bob.decrypt(&lost[0], NOW).unwrap(), b"lost-0");
+    assert_eq!(bob.decrypt(&sent[1], NOW).unwrap(), b"msg-1");
     assert!(
-        bob.decrypt(&sent[0]).is_err(),
+        bob.decrypt(&sent[0], NOW).is_err(),
         "the oldest key made the room"
     );
 }
@@ -1764,7 +1803,7 @@ fn test_ad_v2_message_is_refused() {
         ad_version: AD_VERSION_LEGACY,
     };
 
-    let result = bob.decrypt_with_key(&message_key, &old_msg);
+    let result = bob.decrypt_with_key(&message_key, &old_msg, NOW);
     assert!(
         result.is_err(),
         "a message sealed under AD v2 must not open: {:?}",
@@ -1781,11 +1820,11 @@ fn test_ad_v3_normal_path_unaffected() {
     let bob_uuid = "bbbbbbbb-0000-4000-8000-000000000034";
     let (mut alice, mut bob) = make_session_pair(alice_uuid, bob_uuid);
 
-    let msg = alice.encrypt(b"v3 normal message").unwrap();
-    assert_eq!(bob.decrypt(&msg).unwrap(), b"v3 normal message");
+    let msg = alice.encrypt(b"v3 normal message", NOW).unwrap();
+    assert_eq!(bob.decrypt(&msg, NOW).unwrap(), b"v3 normal message");
 
-    let reply = bob.encrypt(b"v3 reply").unwrap();
-    assert_eq!(alice.decrypt(&reply).unwrap(), b"v3 reply");
+    let reply = bob.encrypt(b"v3 reply", NOW).unwrap();
+    assert_eq!(alice.decrypt(&reply, NOW).unwrap(), b"v3 reply");
 }
 
 // ── Sparse continuous PQ ratchet (suite_id = PQ_RATCHET) ─────────────────────
@@ -1822,9 +1861,10 @@ fn make_pq_session_pair(
         bob_uuid.to_string(),
         alice_uuid.to_string(),
         SuiteID::PQ_RATCHET,
+        NOW,
     )
     .unwrap();
-    let msg0 = alice.encrypt(b"session-init-ping").unwrap();
+    let msg0 = alice.encrypt(b"session-init-ping", NOW).unwrap();
     assert_eq!(msg0.suite_id, SuiteID::PQ_RATCHET.as_u16());
     assert_eq!(msg0.pq_message_epoch, 0, "no PQ epoch at bootstrap");
 
@@ -1844,6 +1884,7 @@ fn make_pq_session_pair(
         &msg0,
         alice_uuid.to_string(),
         bob_uuid.to_string(),
+        NOW,
     )
     .unwrap();
 
@@ -1860,12 +1901,16 @@ fn pq_round(
     bob: &mut DoubleRatchetSession<ClassicSuiteProvider>,
     label: &str,
 ) {
-    let m = alice.encrypt(format!("a->b {label}").as_bytes()).unwrap();
-    bob.decrypt(&m)
+    let m = alice
+        .encrypt(format!("a->b {label}").as_bytes(), NOW)
+        .unwrap();
+    bob.decrypt(&m, NOW)
         .unwrap_or_else(|e| panic!("bob failed to decrypt a->b {label}: {e}"));
-    let r = bob.encrypt(format!("b->a {label}").as_bytes()).unwrap();
+    let r = bob
+        .encrypt(format!("b->a {label}").as_bytes(), NOW)
+        .unwrap();
     alice
-        .decrypt(&r)
+        .decrypt(&r, NOW)
         .unwrap_or_else(|e| panic!("alice failed to decrypt b->a {label}: {e}"));
 }
 
@@ -2001,10 +2046,10 @@ fn test_pq_ratchet_secret_participates_in_message_key() {
         std::mem::replace(&mut chains.recv.key, vec![0u8; 32])
     };
 
-    let msg = alice.encrypt(b"tagged with epoch 1").unwrap();
+    let msg = alice.encrypt(b"tagged with epoch 1", NOW).unwrap();
     assert_eq!(msg.pq_message_epoch, 1);
     assert!(
-        bob.decrypt(&msg).is_err(),
+        bob.decrypt(&msg, NOW).is_err(),
         "a wrong epoch secret must fail AEAD — the PQ mix is load-bearing"
     );
 
@@ -2016,7 +2061,7 @@ fn test_pq_ratchet_secret_participates_in_message_key() {
         .unwrap()
         .recv
         .key = original;
-    assert_eq!(bob.decrypt(&msg).unwrap(), b"tagged with epoch 1");
+    assert_eq!(bob.decrypt(&msg, NOW).unwrap(), b"tagged with epoch 1");
 }
 
 /// Tampering with the epoch tag on the wire must reject the message (key
@@ -2029,25 +2074,25 @@ fn test_pq_ratchet_tampered_epoch_tag_rejected_then_recovers() {
     );
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
 
-    let msg = alice.encrypt(b"epoch tag integrity").unwrap();
+    let msg = alice.encrypt(b"epoch tag integrity", NOW).unwrap();
     assert_eq!(msg.pq_message_epoch, 1);
 
     let mut tampered = msg.clone();
     tampered.pq_message_epoch = 0; // "skip the PQ mix" downgrade attempt
     assert!(
-        bob.decrypt(&tampered).is_err(),
+        bob.decrypt(&tampered, NOW).is_err(),
         "downgraded tag must not decrypt"
     );
 
     let mut tampered_up = msg.clone();
     tampered_up.pq_message_epoch = 9; // unknown epoch
     assert!(
-        bob.decrypt(&tampered_up).is_err(),
+        bob.decrypt(&tampered_up, NOW).is_err(),
         "unknown epoch tag must be rejected before AEAD"
     );
 
     // The untampered original still decrypts — state was rolled back both times.
-    assert_eq!(bob.decrypt(&msg).unwrap(), b"epoch tag integrity");
+    assert_eq!(bob.decrypt(&msg, NOW).unwrap(), b"epoch tag integrity");
 }
 
 /// Interleaving: reordered delivery across the epoch-activation boundary.
@@ -2073,30 +2118,33 @@ fn test_pq_ratchet_reordered_delivery_across_epoch_boundary() {
 
     // Alice sends m_old (still tagged with the pre-completion epoch, carrying
     // the EK). We withhold it.
-    let m_old = alice.encrypt(b"held back, old epoch tag").unwrap();
+    let m_old = alice.encrypt(b"held back, old epoch tag", NOW).unwrap();
     let old_tag = m_old.pq_message_epoch;
 
     // Deliver a *copy* of the same EK via the next message so the exchange
     // completes despite m_old being delayed (resend-until-ack).
-    let m_ek = alice.encrypt(b"ek resend carrier").unwrap();
+    let m_ek = alice.encrypt(b"ek resend carrier", NOW).unwrap();
     assert!(matches!(
         m_ek.pq_ratchet_field,
         Some(PqRatchetWireField::PublicKey { .. })
     ));
-    bob.decrypt(&m_ek).unwrap();
-    let r_ct = bob.encrypt(b"ct carrier").unwrap();
+    bob.decrypt(&m_ek, NOW).unwrap();
+    let r_ct = bob.encrypt(b"ct carrier", NOW).unwrap();
     assert!(matches!(
         r_ct.pq_ratchet_field,
         Some(PqRatchetWireField::Ciphertext { .. })
     ));
-    alice.decrypt(&r_ct).unwrap();
+    alice.decrypt(&r_ct, NOW).unwrap();
     let new_epoch = alice.current_pq_epoch;
     assert_eq!(new_epoch, old_tag + 1, "alice activated the new epoch");
 
     // Alice's next message is tagged with the new epoch; deliver it first.
-    let m_new = alice.encrypt(b"new epoch, delivered early").unwrap();
+    let m_new = alice.encrypt(b"new epoch, delivered early", NOW).unwrap();
     assert_eq!(m_new.pq_message_epoch, new_epoch);
-    assert_eq!(bob.decrypt(&m_new).unwrap(), b"new epoch, delivered early");
+    assert_eq!(
+        bob.decrypt(&m_new, NOW).unwrap(),
+        b"new epoch, delivered early"
+    );
     assert_eq!(
         bob.current_pq_epoch, new_epoch,
         "first new-epoch tag promotes bob's provisional secret"
@@ -2104,7 +2152,10 @@ fn test_pq_ratchet_reordered_delivery_across_epoch_boundary() {
 
     // Now the delayed old-epoch message arrives (skipped-key path) — must
     // still decrypt with the *old* epoch's mix.
-    assert_eq!(bob.decrypt(&m_old).unwrap(), b"held back, old epoch tag");
+    assert_eq!(
+        bob.decrypt(&m_old, NOW).unwrap(),
+        b"held back, old epoch tag"
+    );
 }
 
 /// A lost EK-carrying message is healed by re-attachment on the next message.
@@ -2124,17 +2175,17 @@ fn test_pq_ratchet_lost_ek_carrier_healed_by_resend() {
     assert!(alice.pending_pq_exchange.is_some());
 
     // First EK carrier is lost in transit.
-    let _lost = alice.encrypt(b"lost in transit").unwrap();
+    let _lost = alice.encrypt(b"lost in transit", NOW).unwrap();
 
     // Next message re-attaches the same EK; the exchange completes normally.
-    let m2 = alice.encrypt(b"ek retry").unwrap();
+    let m2 = alice.encrypt(b"ek retry", NOW).unwrap();
     assert!(matches!(
         m2.pq_ratchet_field,
         Some(PqRatchetWireField::PublicKey { .. })
     ));
-    bob.decrypt(&m2).unwrap();
-    let r = bob.encrypt(b"ct reply").unwrap();
-    alice.decrypt(&r).unwrap();
+    bob.decrypt(&m2, NOW).unwrap();
+    let r = bob.encrypt(b"ct reply", NOW).unwrap();
+    alice.decrypt(&r, NOW).unwrap();
     assert_eq!(alice.current_pq_epoch, 1, "exchange completed despite loss");
 
     pq_round(&mut alice, &mut bob, "post-loss convergence");
@@ -2158,18 +2209,18 @@ fn test_pq_ratchet_lost_ct_carrier_healed_by_resend() {
         }
     }
 
-    let m_ek = alice.encrypt(b"ek carrier").unwrap();
-    bob.decrypt(&m_ek).unwrap();
+    let m_ek = alice.encrypt(b"ek carrier", NOW).unwrap();
+    bob.decrypt(&m_ek, NOW).unwrap();
 
     // Bob's first CT carrier is lost.
-    let _lost_ct = bob.encrypt(b"lost ct carrier").unwrap();
+    let _lost_ct = bob.encrypt(b"lost ct carrier", NOW).unwrap();
     // His next message still carries the CT (no ack seen yet).
-    let r2 = bob.encrypt(b"ct retry").unwrap();
+    let r2 = bob.encrypt(b"ct retry", NOW).unwrap();
     assert!(matches!(
         r2.pq_ratchet_field,
         Some(PqRatchetWireField::Ciphertext { .. })
     ));
-    alice.decrypt(&r2).unwrap();
+    alice.decrypt(&r2, NOW).unwrap();
     assert_eq!(alice.current_pq_epoch, 1);
 
     pq_round(&mut alice, &mut bob, "post-ct-loss convergence");
@@ -2193,20 +2244,20 @@ fn test_pq_ratchet_duplicate_ek_is_idempotent() {
         }
     }
 
-    let m1 = alice.encrypt(b"ek carrier 1").unwrap();
-    bob.decrypt(&m1).unwrap();
+    let m1 = alice.encrypt(b"ek carrier 1", NOW).unwrap();
+    bob.decrypt(&m1, NOW).unwrap();
     let (ct_before, secret_before) = {
         let p = bob.pending_pq_ciphertext.as_ref().unwrap();
         (p.ciphertext.clone(), p.chains.recv.key.clone())
     };
 
     // Same EK arrives again on the next message.
-    let m2 = alice.encrypt(b"ek carrier 2").unwrap();
+    let m2 = alice.encrypt(b"ek carrier 2", NOW).unwrap();
     assert!(matches!(
         m2.pq_ratchet_field,
         Some(PqRatchetWireField::PublicKey { .. })
     ));
-    bob.decrypt(&m2).unwrap();
+    bob.decrypt(&m2, NOW).unwrap();
     let p = bob.pending_pq_ciphertext.as_ref().unwrap();
     assert_eq!(
         p.ciphertext, ct_before,
@@ -2236,14 +2287,14 @@ fn test_pq_ratchet_stale_ct_for_abandoned_keypair_ignored() {
     }
 
     // Bob encapsulates against the original EK.
-    let m1 = alice.encrypt(b"original ek").unwrap();
-    bob.decrypt(&m1).unwrap();
-    let stale_ct_msg = bob.encrypt(b"stale ct carrier").unwrap();
+    let m1 = alice.encrypt(b"original ek", NOW).unwrap();
+    bob.decrypt(&m1, NOW).unwrap();
+    let stale_ct_msg = bob.encrypt(b"stale ct carrier", NOW).unwrap();
 
     // Alice's exchange times out and is abandoned; the next cadence firing
     // re-proposes the same epoch id with a fresh keypair.
     let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS as u64;
-    alice.pq_pending_since = time::now().saturating_sub(max_age + 3600);
+    let later = NOW + max_age + 3600;
     alice.pq_turns_since_mix = interval - 1;
     let old_public = alice
         .pending_pq_exchange
@@ -2252,13 +2303,13 @@ fn test_pq_ratchet_stale_ct_for_abandoned_keypair_ignored() {
         .keypair
         .public
         .clone();
-    alice.maybe_advance_pq_ratchet().unwrap();
+    alice.maybe_advance_pq_ratchet(later).unwrap();
     let new_exchange = alice.pending_pq_exchange.as_ref().expect("re-proposed");
     assert_eq!(new_exchange.epoch, 1, "same epoch id is reused");
     assert_ne!(new_exchange.keypair.public, old_public, "fresh keypair");
 
     // The stale ciphertext arrives — ek_hash mismatch, must be ignored.
-    alice.decrypt(&stale_ct_msg).unwrap();
+    alice.decrypt(&stale_ct_msg, NOW).unwrap();
     assert_eq!(
         alice.current_pq_epoch, 0,
         "stale CT must not activate an epoch"
@@ -2270,10 +2321,10 @@ fn test_pq_ratchet_stale_ct_for_abandoned_keypair_ignored() {
 
     // The fresh EK reaches Bob (replacing his stale provisional state), and
     // the exchange completes end-to-end.
-    let m_new_ek = alice.encrypt(b"fresh ek").unwrap();
-    bob.decrypt(&m_new_ek).unwrap();
-    let r_new_ct = bob.encrypt(b"fresh ct").unwrap();
-    alice.decrypt(&r_new_ct).unwrap();
+    let m_new_ek = alice.encrypt(b"fresh ek", NOW).unwrap();
+    bob.decrypt(&m_new_ek, NOW).unwrap();
+    let r_new_ct = bob.encrypt(b"fresh ct", NOW).unwrap();
+    alice.decrypt(&r_new_ct, NOW).unwrap();
     assert_eq!(alice.current_pq_epoch, 1);
     pq_round(&mut alice, &mut bob, "post-reproposal convergence");
     assert_eq!(bob.current_pq_epoch, 1);
@@ -2290,13 +2341,13 @@ fn test_pq_ratchet_malformed_field_does_not_block_classical() {
         "bbbbbbbb-0000-4000-8000-0000000000c8",
     );
 
-    let mut msg = alice.encrypt(b"carrier of garbage").unwrap();
+    let mut msg = alice.encrypt(b"carrier of garbage", NOW).unwrap();
     msg.pq_ratchet_field = Some(PqRatchetWireField::PublicKey {
         epoch: 1,
         key: vec![0u8; 10], // not a valid ML-KEM-768 public key
     });
     assert_eq!(
-        bob.decrypt(&msg).unwrap(),
+        bob.decrypt(&msg, NOW).unwrap(),
         b"carrier of garbage",
         "classical content must be delivered despite the bad PQ field"
     );
@@ -2317,7 +2368,7 @@ fn test_pq_ratchet_noop_on_non_pq_ratchet_suite() {
     assert_eq!(alice.suite_id, SuiteID::CLASSIC);
 
     for _ in 0..100 {
-        alice.maybe_advance_pq_ratchet().unwrap();
+        alice.maybe_advance_pq_ratchet(NOW).unwrap();
     }
 
     assert_eq!(
@@ -2357,12 +2408,12 @@ fn test_pq_ratchet_cadence_fires_after_default_interval() {
     let interval = limits::PQ_RATCHET_INTERVAL;
 
     alice.pq_turns_since_mix = interval - 2;
-    alice.maybe_advance_pq_ratchet().unwrap();
+    alice.maybe_advance_pq_ratchet(NOW).unwrap();
     assert!(
         alice.pending_pq_exchange.is_none(),
         "no exchange before the {interval}th turn"
     );
-    alice.maybe_advance_pq_ratchet().unwrap();
+    alice.maybe_advance_pq_ratchet(NOW).unwrap();
     let ex = alice
         .pending_pq_exchange
         .as_ref()
@@ -2420,7 +2471,7 @@ fn cfe_round_trip(
         crate::cfe::CfeMessageType::SessionState,
     )
     .unwrap();
-    DoubleRatchetSession::from_record(decoded).unwrap()
+    DoubleRatchetSession::from_record(decoded, NOW).unwrap()
 }
 
 /// Every field of a record comes back from a loaded session, and the fields a swap would hide
@@ -2434,7 +2485,7 @@ fn every_record_field_survives_a_load() {
     use crate::crypto::SecretBytes;
     use crate::crypto::kyber_prekey_auth::{PqAuthentication, PqHandshake};
     let key = |n: u8| SecretBytes::from(vec![n; 32]);
-    let now = time::now();
+    let now = NOW;
     let chains = |epoch, n: u8, send: bool| CfePqEpochChainsV2 {
         epoch,
         send: send.then(|| CfePqChainV2 {
@@ -2509,7 +2560,7 @@ fn every_record_field_survives_a_load() {
         retired: None,
     };
 
-    let session = Dr::from_record(record.clone()).unwrap();
+    let session = Dr::from_record(record.clone(), NOW).unwrap();
     assert!(session.to_record().unwrap() == record);
     assert_eq!(session.root_key.as_ref() as &[u8], [1; 32]);
     assert_eq!(session.sending_chain_key.as_ref() as &[u8], [2; 32]);
@@ -2531,7 +2582,7 @@ fn every_record_field_survives_a_load() {
         public: vec![29; super::storage::MLKEM768_PUBLIC_LEN].into(),
         secret: vec![31; super::storage::MLKEM768_SECRET_LEN].into(),
     });
-    let session = Dr::from_record(record.clone()).unwrap();
+    let session = Dr::from_record(record.clone(), NOW).unwrap();
     assert!(session.to_record().unwrap() == record);
 }
 
@@ -2540,18 +2591,18 @@ fn every_record_field_survives_a_load() {
 fn a_restored_session_reads_a_delayed_message() {
     let (mut alice, mut bob) = make_pq_session_pair("alice", "bob");
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
-    let late = alice.encrypt(b"delayed").unwrap();
+    let late = alice.encrypt(b"delayed", NOW).unwrap();
     for _ in 0..7 {
-        let _held = alice.encrypt(b"held").unwrap();
+        let _held = alice.encrypt(b"held", NOW).unwrap();
     }
-    let ahead = alice.encrypt(b"ahead").unwrap();
-    assert_eq!(bob.decrypt(&ahead).unwrap(), b"ahead");
+    let ahead = alice.encrypt(b"ahead", NOW).unwrap();
+    assert_eq!(bob.decrypt(&ahead, NOW).unwrap(), b"ahead");
     assert_eq!(bob.skipped_message_keys.len(), 8);
     assert_eq!(bob.pq_skipped_keys.len(), 8);
     let mut restored = cfe_round_trip(&bob);
-    assert_eq!(restored.decrypt(&late).unwrap(), b"delayed");
-    let reply = restored.encrypt(b"continued").unwrap();
-    assert_eq!(alice.decrypt(&reply).unwrap(), b"continued");
+    assert_eq!(restored.decrypt(&late, NOW).unwrap(), b"delayed");
+    let reply = restored.encrypt(b"continued", NOW).unwrap();
+    assert_eq!(alice.decrypt(&reply, NOW).unwrap(), b"continued");
 }
 
 /// The scan the next test relies on sees an unwiped copy, and does not see a wiped one.
@@ -2581,10 +2632,10 @@ fn decrypt_frees_no_pq_skipped_key_unwiped() {
     let (mut alice, mut bob) = make_pq_session_pair("alice", "bob");
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
     for _ in 0..4 {
-        let _held = alice.encrypt(b"held").unwrap();
+        let _held = alice.encrypt(b"held", NOW).unwrap();
     }
-    let ahead = alice.encrypt(b"ahead").unwrap();
-    assert_eq!(bob.decrypt(&ahead).unwrap(), b"ahead");
+    let ahead = alice.encrypt(b"ahead", NOW).unwrap();
+    assert_eq!(bob.decrypt(&ahead, NOW).unwrap(), b"ahead");
     let secrets: Vec<Vec<u8>> = bob
         .pq_skipped_keys
         .values()
@@ -2592,11 +2643,11 @@ fn decrypt_frees_no_pq_skipped_key_unwiped() {
         .collect();
     assert_eq!(secrets.len(), 4, "the gap left PQ skipped keys to look for");
 
-    let next = alice.encrypt(b"next").unwrap();
+    let next = alice.encrypt(b"next", NOW).unwrap();
     let mut forged = next.clone();
     forged.ciphertext[0] ^= 1;
     let on_rollback = freed_blocks_holding(&secrets, || {
-        assert!(bob.decrypt(&forged).is_err());
+        assert!(bob.decrypt(&forged, NOW).is_err());
     });
     assert_eq!(
         on_rollback, 0,
@@ -2604,7 +2655,7 @@ fn decrypt_frees_no_pq_skipped_key_unwiped() {
     );
 
     let on_success = freed_blocks_holding(&secrets, || {
-        assert_eq!(bob.decrypt(&next).unwrap(), b"next");
+        assert_eq!(bob.decrypt(&next, NOW).unwrap(), b"next");
     });
     assert_eq!(
         on_success, 0,
@@ -2640,8 +2691,8 @@ fn test_pq_ratchet_state_survives_cfe_round_trip_mid_exchange() {
     assert!(alice.pending_pq_exchange.is_some(), "epoch-2 EK in flight");
 
     // Deliver the EK so Bob holds the provisional epoch-2 secret (unpromoted).
-    let m_ek = alice.encrypt(b"ek carrier before snapshot").unwrap();
-    bob.decrypt(&m_ek).unwrap();
+    let m_ek = alice.encrypt(b"ek carrier before snapshot", NOW).unwrap();
+    bob.decrypt(&m_ek, NOW).unwrap();
     assert!(
         bob.pending_pq_ciphertext.is_some(),
         "provisional CT pending"
@@ -2672,20 +2723,23 @@ fn test_pq_ratchet_state_survives_cfe_round_trip_mid_exchange() {
     );
 
     // The exchange completes across the restore boundary.
-    let r_ct = bob2.encrypt(b"ct after restore").unwrap();
+    let r_ct = bob2.encrypt(b"ct after restore", NOW).unwrap();
     assert!(matches!(
         r_ct.pq_ratchet_field,
         Some(PqRatchetWireField::Ciphertext { .. })
     ));
-    alice2.decrypt(&r_ct).unwrap();
+    alice2.decrypt(&r_ct, NOW).unwrap();
     assert_eq!(
         alice2.current_pq_epoch, 2,
         "restored initiator completed epoch 2"
     );
 
-    let m_tag2 = alice2.encrypt(b"tagged 2 after restore").unwrap();
+    let m_tag2 = alice2.encrypt(b"tagged 2 after restore", NOW).unwrap();
     assert_eq!(m_tag2.pq_message_epoch, 2);
-    assert_eq!(bob2.decrypt(&m_tag2).unwrap(), b"tagged 2 after restore");
+    assert_eq!(
+        bob2.decrypt(&m_tag2, NOW).unwrap(),
+        b"tagged 2 after restore"
+    );
     assert_eq!(bob2.current_pq_epoch, 2, "restored responder promoted");
     assert_pq_epoch_agrees(&alice2, &bob2, 2);
 
@@ -2708,14 +2762,17 @@ fn test_pq_ratchet_blob_without_pqr_restores_degraded() {
     assert!(cfe.pqr.is_some());
     cfe.pqr = None; // simulate a pre-persistence blob
 
-    let mut bob2 = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe).unwrap();
+    let mut bob2 = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe, NOW).unwrap();
     assert_eq!(bob2.current_pq_epoch, 0, "PQ state reset");
     assert!(bob2.pending_pq_ciphertext.is_none());
 
     // Epoch-tagged traffic fails loudly (no silent downgrade)…
-    let tagged = alice.encrypt(b"tagged 1").unwrap();
+    let tagged = alice.encrypt(b"tagged 1", NOW).unwrap();
     assert_eq!(tagged.pq_message_epoch, 1);
-    assert!(bob2.decrypt(&tagged).is_err(), "unknown epoch must fail");
+    assert!(
+        bob2.decrypt(&tagged, NOW).is_err(),
+        "unknown epoch must fail"
+    );
 }
 
 /// Old decoders (struct without the `pqr` field) must still parse new blobs:
@@ -2776,7 +2833,7 @@ fn test_pq_ratchet_corrupted_state_dropped_on_restore() {
     // Corrupt variant 1: wrong chain key length.
     let mut cfe = alice.to_record().unwrap();
     cfe.pqr.as_mut().unwrap().chains[0].recv.key = crate::crypto::SecretBytes::from(vec![0u8; 5]);
-    let restored = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe).unwrap();
+    let restored = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe, NOW).unwrap();
     assert_eq!(
         restored.current_pq_epoch, 0,
         "corrupted state must be dropped"
@@ -2790,7 +2847,7 @@ fn test_pq_ratchet_corrupted_state_dropped_on_restore() {
         public: ByteBuf::from(vec![0u8; 1184]),
         secret: crate::crypto::SecretBytes::from(vec![0u8; 2400]),
     });
-    let restored = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe).unwrap();
+    let restored = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe, NOW).unwrap();
     assert_eq!(restored.current_pq_epoch, 0);
     assert!(restored.pending_pq_exchange.is_none());
 }
@@ -2816,10 +2873,10 @@ fn test_pqr2_a_read_message_key_is_gone_from_both_sides() {
     let epoch = alice.current_pq_epoch;
 
     let before = pq_chain(&alice, epoch, true).expect("alice sends on the epoch");
-    let msg = alice.encrypt(b"read once").unwrap();
+    let msg = alice.encrypt(b"read once", NOW).unwrap();
     assert_eq!(msg.pq_key_index, before.index);
     let used = pq_key_at(before, msg.pq_key_index).unwrap();
-    assert_eq!(bob.decrypt(&msg).unwrap(), b"read once");
+    assert_eq!(bob.decrypt(&msg, NOW).unwrap(), b"read once");
 
     for (side, s) in [("alice", &alice), ("bob", &bob)] {
         for i2r in [true, false] {
@@ -2840,7 +2897,9 @@ fn test_pqr2_a_read_message_key_is_gone_from_both_sides() {
     // Asking again is refused, not answered with a fresh derivation — and not called a duplicate:
     // the position names no state (TODO 298); the replay test below gets the verdict from the DH
     // chain instead.
-    let again = bob.pq_receive_key(epoch, msg.pq_key_index).unwrap_err();
+    let again = bob
+        .pq_receive_key(epoch, msg.pq_key_index, NOW)
+        .unwrap_err();
     assert!(
         !again.starts_with(super::MESSAGE_KEY_CONSUMED),
         "a PQ position is not a duplicate verdict: {again}"
@@ -2857,23 +2916,23 @@ fn test_pqr2_messages_of_one_epoch_read_in_any_order() {
     );
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
 
-    let m1 = alice.encrypt(b"one").unwrap();
-    let m2 = alice.encrypt(b"two").unwrap();
-    let m3 = alice.encrypt(b"three").unwrap();
+    let m1 = alice.encrypt(b"one", NOW).unwrap();
+    let m2 = alice.encrypt(b"two", NOW).unwrap();
+    let m3 = alice.encrypt(b"three", NOW).unwrap();
     assert_eq!(
         [m1.pq_key_index + 1, m1.pq_key_index + 2],
         [m2.pq_key_index, m3.pq_key_index],
         "consecutive messages take consecutive keys"
     );
 
-    assert_eq!(bob.decrypt(&m3).unwrap(), b"three");
+    assert_eq!(bob.decrypt(&m3, NOW).unwrap(), b"three");
     assert_eq!(
         bob.pq_skipped_keys.len(),
         2,
         "the two passed-over keys are kept"
     );
-    assert_eq!(bob.decrypt(&m1).unwrap(), b"one");
-    assert_eq!(bob.decrypt(&m2).unwrap(), b"two");
+    assert_eq!(bob.decrypt(&m1, NOW).unwrap(), b"one");
+    assert_eq!(bob.decrypt(&m2, NOW).unwrap(), b"two");
     assert!(
         bob.pq_skipped_keys.is_empty(),
         "each kept key is spent once"
@@ -2891,11 +2950,11 @@ fn test_pqr2_a_tampered_key_index_is_rejected_and_rolled_back() {
     );
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
 
-    let msg = alice.encrypt(b"index integrity").unwrap();
+    let msg = alice.encrypt(b"index integrity", NOW).unwrap();
     let mut moved = msg.clone();
     moved.pq_key_index += 3;
     assert!(
-        bob.decrypt(&moved).is_err(),
+        bob.decrypt(&moved, NOW).is_err(),
         "a moved index must not decrypt"
     );
     assert!(
@@ -2906,12 +2965,12 @@ fn test_pqr2_a_tampered_key_index_is_rejected_and_rolled_back() {
     let mut far = msg.clone();
     far.pq_key_index = u32::MAX;
     assert!(
-        bob.decrypt(&far).is_err(),
+        bob.decrypt(&far, NOW).is_err(),
         "a jump past the bound is refused"
     );
 
-    assert_eq!(bob.decrypt(&msg).unwrap(), b"index integrity");
-    let replay = bob.decrypt(&msg).unwrap_err();
+    assert_eq!(bob.decrypt(&msg, NOW).unwrap(), b"index integrity");
+    let replay = bob.decrypt(&msg, NOW).unwrap_err();
     assert!(
         replay.starts_with(super::MESSAGE_KEY_CONSUMED),
         "a second copy is a duplicate: {replay}"
@@ -2972,7 +3031,7 @@ fn test_pqr2_a_stored_suite_3_session_is_refused() {
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
     let mut ser = alice.to_record().unwrap();
     ser.suite_id = SuiteID::RETIRED_PQ_RATCHET_V1 as u8;
-    let refused = Dr::from_record(ser)
+    let refused = Dr::from_record(ser, NOW)
         .err()
         .expect("suite 3 must not restore");
     assert!(refused.contains("Invalid suite_id"), "{refused}");
@@ -2993,17 +3052,21 @@ fn test_pqr1_a_one_way_conversation_rekeys_once_the_epoch_is_old() {
     );
     // One-way: many messages, no replies, no turns — and no proposal while the epoch is young.
     for i in 0..40 {
-        let m = alice.encrypt(format!("one-way {i}").as_bytes()).unwrap();
+        let m = alice
+            .encrypt(format!("one-way {i}").as_bytes(), NOW)
+            .unwrap();
         assert!(
             m.pq_ratchet_field.is_none(),
             "no proposal at {i} while the epoch is young"
         );
-        bob.decrypt(&m).unwrap();
+        bob.decrypt(&m, NOW).unwrap();
     }
 
     let max_age = limits::PQ_RATCHET_MAX_AGE_SECONDS;
-    alice.pq_epoch_since = time::now().saturating_sub(max_age + 1);
-    let m = alice.encrypt(b"old epoch").unwrap();
+    let m = alice.encrypt(b"a second short", NOW + max_age - 1).unwrap();
+    assert!(m.pq_ratchet_field.is_none(), "not old yet");
+    let later = NOW + max_age;
+    let m = alice.encrypt(b"old epoch", later).unwrap();
     assert!(
         matches!(
             m.pq_ratchet_field,
@@ -3011,13 +3074,20 @@ fn test_pqr1_a_one_way_conversation_rekeys_once_the_epoch_is_old() {
         ),
         "an old epoch gets a proposal on the next send"
     );
-    bob.decrypt(&m).unwrap();
+    bob.decrypt(&m, later).unwrap();
 
     // The exchange completes as any other and restarts the clock.
-    let reply = bob.encrypt(b"ct").unwrap();
-    alice.decrypt(&reply).unwrap();
+    let reply = bob.encrypt(b"ct", later).unwrap();
+    alice.decrypt(&reply, later).unwrap();
     assert_eq!(alice.current_pq_epoch, 1);
-    assert!(!alice.pq_epoch_is_old(), "a completed epoch is young again");
+    assert!(
+        !alice.pq_epoch_is_old(later),
+        "a completed epoch is young again"
+    );
+    assert!(
+        alice.pq_epoch_is_old(later + max_age),
+        "and ages from there"
+    );
 }
 
 /// Only the exchange initiator proposes, however old the epoch: two proposers would race for
@@ -3028,8 +3098,9 @@ fn test_pqr1_the_responder_does_not_propose() {
         "aaaaaaaa-0000-4000-8000-0000000001b3",
         "bbbbbbbb-0000-4000-8000-0000000001b4",
     );
-    bob.pq_epoch_since = 0;
-    let m = bob.encrypt(b"responder writes").unwrap();
+    let later = NOW + limits::PQ_RATCHET_MAX_AGE_SECONDS;
+    assert!(bob.pq_epoch_is_old(later));
+    let m = bob.encrypt(b"responder writes", later).unwrap();
     assert!(!matches!(
         m.pq_ratchet_field,
         Some(PqRatchetWireField::PublicKey { .. })
@@ -3053,26 +3124,28 @@ fn test_pqr1_a_responder_only_conversation_rekeys_through_the_initiators_receipt
         "bbbbbbbb-0000-4000-8000-0000000001b8",
     );
     let max_age = limits::PQ_RATCHET_MAX_AGE_SECONDS;
-    alice.pq_epoch_since = time::now().saturating_sub(max_age + 1);
+    let later = NOW + max_age;
 
     // Bob writes; Alice only acknowledges. Three rounds: proposal, ciphertext, promotion.
     for round in 0..3 {
-        let m = bob.encrypt(format!("bob {round}").as_bytes()).unwrap();
-        alice.decrypt(&m).unwrap();
-        let receipt = alice.encrypt(b"receipt").unwrap();
-        bob.decrypt(&receipt).unwrap();
+        let m = bob
+            .encrypt(format!("bob {round}").as_bytes(), later)
+            .unwrap();
+        alice.decrypt(&m, later).unwrap();
+        let receipt = alice.encrypt(b"receipt", later).unwrap();
+        bob.decrypt(&receipt, later).unwrap();
     }
 
     assert_eq!(
         alice.current_pq_epoch, 1,
         "the initiator activated a new epoch"
     );
-    let m = bob.encrypt(b"bob writes on").unwrap();
+    let m = bob.encrypt(b"bob writes on", later).unwrap();
     assert_eq!(
         m.pq_message_epoch, 1,
         "the responder writes on the new epoch without ever proposing"
     );
-    alice.decrypt(&m).unwrap();
+    alice.decrypt(&m, later).unwrap();
 }
 
 /// The epoch's start survives a restore, so a restart neither resets the clock nor fires early.
@@ -3103,15 +3176,15 @@ fn ad_v4_binds_previous_chain_length_suite_pq_field_and_identity_proof() {
     let (mut alice, mut bob) = make_pq_session_pair("alice", "bob");
     // Alice has read v4 from Bob (as far as her state says), so she seals v4.
     alice.peer_ad_version = AD_VERSION_HEADER;
-    let warm = alice.encrypt(b"warm").unwrap();
+    let warm = alice.encrypt(b"warm", NOW).unwrap();
     assert_eq!(warm.ad_version, AD_VERSION_HEADER);
-    assert_eq!(bob.decrypt(&warm).unwrap(), b"warm");
+    assert_eq!(bob.decrypt(&warm, NOW).unwrap(), b"warm");
     assert_eq!(
         bob.peer_ad_version, AD_VERSION_HEADER,
         "Bob pins v4 on first read"
     );
 
-    let genuine = alice.encrypt(b"genuine").unwrap();
+    let genuine = alice.encrypt(b"genuine", NOW).unwrap();
     let tampered: Vec<(&str, EncryptedRatchetMessage)> = vec![
         ("previous_chain_length", {
             let mut m = genuine.clone();
@@ -3141,17 +3214,17 @@ fn ad_v4_binds_previous_chain_length_suite_pq_field_and_identity_proof() {
         }),
     ];
     for (what, m) in tampered {
-        let err = bob.decrypt(&m).unwrap_err();
+        let err = bob.decrypt(&m, NOW).unwrap_err();
         assert!(err.contains("AEAD"), "{what}: {err}");
     }
     assert_eq!(
-        bob.decrypt(&genuine).unwrap(),
+        bob.decrypt(&genuine, NOW).unwrap(),
         b"genuine",
         "state untouched by the refusals"
     );
-    let b1 = bob.encrypt(b"reply").unwrap();
+    let b1 = bob.encrypt(b"reply", NOW).unwrap();
     assert_eq!(b1.ad_version, AD_VERSION_HEADER, "Bob now seals v4 too");
-    assert_eq!(alice.decrypt(&b1).unwrap(), b"reply");
+    assert_eq!(alice.decrypt(&b1, NOW).unwrap(), b"reply");
 }
 
 /// The peer's AD version only moves up: a v3 message is read until the first v4 one, and
@@ -3161,25 +3234,25 @@ fn ad_v4_binds_previous_chain_length_suite_pq_field_and_identity_proof() {
 #[test]
 fn a_peer_that_has_sent_v4_may_not_send_v3_again() {
     let (mut alice, mut bob) = make_session_pair("alice", "bob");
-    let legacy = alice.encrypt(b"v3").unwrap();
+    let legacy = alice.encrypt(b"v3", NOW).unwrap();
     assert_eq!(
         legacy.ad_version, AD_VERSION_LEGACY,
         "phase 1: v3 by default"
     );
-    assert_eq!(bob.decrypt(&legacy).unwrap(), b"v3");
+    assert_eq!(bob.decrypt(&legacy, NOW).unwrap(), b"v3");
     assert_eq!(bob.peer_ad_version, AD_VERSION_LEGACY);
     assert_eq!(bob.ad_send_version(), AD_VERSION_LEGACY);
 
     alice.peer_ad_version = AD_VERSION_HEADER;
-    let v4 = alice.encrypt(b"v4").unwrap();
-    assert_eq!(bob.decrypt(&v4).unwrap(), b"v4");
+    let v4 = alice.encrypt(b"v4", NOW).unwrap();
+    assert_eq!(bob.decrypt(&v4, NOW).unwrap(), b"v4");
     assert_eq!(bob.peer_ad_version, AD_VERSION_HEADER);
     assert_eq!(bob.ad_send_version(), AD_VERSION_HEADER);
 
     alice.peer_ad_version = AD_VERSION_LEGACY;
-    let again = alice.encrypt(b"v3 again").unwrap();
+    let again = alice.encrypt(b"v3 again", NOW).unwrap();
     assert_eq!(again.ad_version, AD_VERSION_LEGACY);
-    let err = bob.decrypt(&again).unwrap_err();
+    let err = bob.decrypt(&again, NOW).unwrap_err();
     assert!(err.contains("downgrade"), "{err}");
 }
 
@@ -3189,9 +3262,9 @@ fn a_peer_that_has_sent_v4_may_not_send_v3_again() {
 fn only_a_verified_v4_message_pins_the_peer() {
     let (mut alice, mut bob) = make_session_pair("alice", "bob");
     alice.peer_ad_version = AD_VERSION_HEADER;
-    let mut m = alice.encrypt(b"x").unwrap();
+    let mut m = alice.encrypt(b"x", NOW).unwrap();
     m.ciphertext[0] ^= 0xff;
-    assert!(bob.decrypt(&m).is_err());
+    assert!(bob.decrypt(&m, NOW).is_err());
     assert_eq!(bob.peer_ad_version, AD_VERSION_LEGACY);
 }
 
@@ -3201,17 +3274,18 @@ fn only_a_verified_v4_message_pins_the_peer() {
 fn peer_ad_version_is_persisted() {
     let (mut alice, mut bob) = make_session_pair("alice", "bob");
     alice.peer_ad_version = AD_VERSION_HEADER;
-    let v4 = alice.encrypt(b"v4").unwrap();
-    bob.decrypt(&v4).unwrap();
+    let v4 = alice.encrypt(b"v4", NOW).unwrap();
+    bob.decrypt(&v4, NOW).unwrap();
     assert_eq!(bob.peer_ad_version, AD_VERSION_HEADER);
 
-    let plain = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(bob.to_record().unwrap())
-        .unwrap();
+    let plain =
+        DoubleRatchetSession::<ClassicSuiteProvider>::from_record(bob.to_record().unwrap(), NOW)
+            .unwrap();
     assert_eq!(plain.peer_ad_version, AD_VERSION_HEADER);
 
     let cfe = bob.to_record().unwrap();
     assert_eq!(cfe.peer_ad_version, AD_VERSION_HEADER);
-    let back = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe).unwrap();
+    let back = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe, NOW).unwrap();
     assert_eq!(back.peer_ad_version, AD_VERSION_HEADER);
     // Through the bytes too: the field is left out of the blob when zero
     // (`skip_serializing_if`), so a wrong skip test drops it only on this path.
@@ -3220,7 +3294,7 @@ fn peer_ad_version_is_persisted() {
 
     let mut old = alice.to_record().unwrap();
     old.peer_ad_version = 0;
-    let legacy = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(old).unwrap();
+    let legacy = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(old, NOW).unwrap();
     assert_eq!(legacy.peer_ad_version, AD_VERSION_LEGACY);
 }
 
@@ -3235,7 +3309,7 @@ fn a_session_blob_of_a_later_version_is_refused_not_misread() {
     let mut cfe = alice.to_record().unwrap();
     assert_eq!(cfe.ver, 1);
     cfe.ver = 2;
-    match Dr::from_record(cfe) {
+    match Dr::from_record(cfe, NOW) {
         Err(err) => assert!(err.contains("version 2"), "{err}"),
         Ok(_) => panic!("a version-2 record was read as v1"),
     }
@@ -3285,7 +3359,7 @@ fn test_initiator_identity_is_answered_once_and_only_before_sending() {
         "aaaaaaaa-0000-4000-8000-000000000023",
         "bbbbbbbb-0000-4000-8000-000000000024",
     );
-    bob.encrypt(b"sent first").unwrap();
+    bob.encrypt(b"sent first", NOW).unwrap();
     assert!(
         bob.answer_initiator_identity(&[1u8; 32], vec![9u8; 4])
             .is_err(),
@@ -3395,11 +3469,11 @@ fn turned_message() -> (Dr, Dr, EncryptedRatchetMessage) {
         "aaaaaaaa-0000-4000-8000-000000000031",
         "bbbbbbbb-0000-4000-8000-000000000032",
     );
-    let first = alice.encrypt(b"first").unwrap();
-    bob.decrypt(&first).unwrap();
-    let reply = bob.encrypt(b"reply").unwrap();
-    alice.decrypt(&reply).unwrap();
-    let turned = alice.encrypt(b"turned").unwrap();
+    let first = alice.encrypt(b"first", NOW).unwrap();
+    bob.decrypt(&first, NOW).unwrap();
+    let reply = bob.encrypt(b"reply", NOW).unwrap();
+    alice.decrypt(&reply, NOW).unwrap();
+    let turned = alice.encrypt(b"turned", NOW).unwrap();
     (alice, bob, turned)
 }
 
@@ -3413,13 +3487,13 @@ fn test_jump_guard_after_a_dh_step_refuses_past_the_limit_only() {
 
     let mut over = turned.clone();
     over.message_number = max_jump + 1;
-    assert!(refused_by_a_jump_guard(bob.decrypt(&over)));
+    assert!(refused_by_a_jump_guard(bob.decrypt(&over, NOW)));
 
     let mut edge = turned.clone();
     edge.message_number = max_jump;
-    assert!(!refused_by_a_jump_guard(bob.decrypt(&edge)));
+    assert!(!refused_by_a_jump_guard(bob.decrypt(&edge, NOW)));
     assert_eq!(
-        bob.decrypt(&turned).unwrap(),
+        bob.decrypt(&turned, NOW).unwrap(),
         b"turned",
         "nothing was committed"
     );
@@ -3436,10 +3510,10 @@ fn test_jump_guard_on_the_previous_chain_refuses_past_the_limit_only() {
 
     let mut over = turned.clone();
     over.previous_chain_length = at + max_jump + 1;
-    assert!(refused_by_a_jump_guard(bob.decrypt(&over)));
-    let mut kept = Dr::from_record(bob.to_record().unwrap()).unwrap();
+    assert!(refused_by_a_jump_guard(bob.decrypt(&over, NOW)));
+    let mut kept = Dr::from_record(bob.to_record().unwrap(), NOW).unwrap();
     assert_eq!(
-        kept.decrypt(&turned).unwrap(),
+        kept.decrypt(&turned, NOW).unwrap(),
         b"turned",
         "nothing was committed"
     );
@@ -3448,7 +3522,7 @@ fn test_jump_guard_on_the_previous_chain_refuses_past_the_limit_only() {
     // `AD_VERSION_HEADER`); what is pinned here is only that the guard lets it through.
     let mut edge = turned.clone();
     edge.previous_chain_length = at + max_jump;
-    assert!(!refused_by_a_jump_guard(bob.decrypt(&edge)));
+    assert!(!refused_by_a_jump_guard(bob.decrypt(&edge, NOW)));
 }
 
 /// On the current chain: past the chain plus the limit is refused, the limit itself is not.
@@ -3461,16 +3535,16 @@ fn test_jump_guard_on_the_current_chain_refuses_past_the_limit_only() {
         "aaaaaaaa-0000-4000-8000-000000000033",
         "bbbbbbbb-0000-4000-8000-000000000034",
     );
-    let next = alice.encrypt(b"next").unwrap();
+    let next = alice.encrypt(b"next", NOW).unwrap();
     let at = bob.receiving_chain_length;
 
     let mut edge = next.clone();
     edge.message_number = at + max_jump;
-    assert!(!refused_by_a_jump_guard(bob.decrypt(&edge)));
+    assert!(!refused_by_a_jump_guard(bob.decrypt(&edge, NOW)));
     let mut over = next.clone();
     over.message_number = at + max_jump + 1;
-    assert!(refused_by_a_jump_guard(bob.decrypt(&over)));
-    assert_eq!(bob.decrypt(&next).unwrap(), b"next");
+    assert!(refused_by_a_jump_guard(bob.decrypt(&over, NOW)));
+    assert_eq!(bob.decrypt(&next, NOW).unwrap(), b"next");
 }
 
 /// The PQ chain has its own guard: the PQ index is not the DR number (an epoch spans DH chains),
@@ -3490,9 +3564,15 @@ fn test_pq_jump_guard_refuses_past_the_limit_only() {
         .expect("bob reads the epoch")
         .index;
 
-    let over = bob.pq_receive_key(epoch, at + max_jump + 1).unwrap_err();
+    let over = bob
+        .pq_receive_key(epoch, at + max_jump + 1, NOW)
+        .unwrap_err();
     assert!(over.contains("jump too large"), "{over}");
-    assert!(bob.pq_receive_key(epoch, at + max_jump).unwrap().is_some());
+    assert!(
+        bob.pq_receive_key(epoch, at + max_jump, NOW)
+            .unwrap()
+            .is_some()
+    );
 }
 
 // ── Skipped keys age out (TODO 302) ──────────────────────────────────────────────────────────
@@ -3509,19 +3589,19 @@ fn test_pq_skipped_key_past_the_age_bound_is_dropped() {
         "bbbbbbbb-0000-4000-8000-000000000038",
     );
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
-    let _lost_a = alice.encrypt(b"lost a").unwrap();
-    let _lost_b = alice.encrypt(b"lost b").unwrap();
-    let read = alice.encrypt(b"read").unwrap();
-    bob.decrypt(&read).unwrap();
+    let _lost_a = alice.encrypt(b"lost a", NOW).unwrap();
+    let _lost_b = alice.encrypt(b"lost b", NOW).unwrap();
+    let read = alice.encrypt(b"read", NOW).unwrap();
+    bob.decrypt(&read, NOW).unwrap();
     assert_eq!(bob.pq_skipped_keys.len(), 2);
+    assert!(bob.pq_skipped_key_timestamps.values().all(|at| *at == NOW));
 
     let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS;
-    let now = time::now();
     let mut slots: Vec<_> = bob.pq_skipped_keys.keys().copied().collect();
     slots.sort();
     bob.pq_skipped_key_timestamps
-        .insert(slots[0], now - max_age as u64 - 10);
-    bob.evict_skipped_keys_older_than(max_age);
+        .insert(slots[0], NOW - max_age as u64);
+    bob.evict_skipped_keys_older_than(max_age, NOW);
 
     assert!(
         !bob.pq_skipped_keys.contains_key(&slots[0]),
@@ -3544,25 +3624,25 @@ fn test_decrypt_ages_out_skipped_keys_on_the_hundredth_position() {
         "aaaaaaaa-0000-4000-8000-000000000039",
         "bbbbbbbb-0000-4000-8000-00000000003a",
     );
-    let _lost = alice.encrypt(b"lost").unwrap();
-    let read = alice.encrypt(b"read").unwrap();
-    bob.decrypt(&read).unwrap();
+    let _lost = alice.encrypt(b"lost", NOW).unwrap();
+    let read = alice.encrypt(b"read", NOW).unwrap();
+    bob.decrypt(&read, NOW).unwrap();
     assert_eq!(bob.skipped_message_keys.len(), 1);
     let slot = bob.skipped_message_keys.keys().next().unwrap().clone();
     let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS;
     bob.skipped_key_timestamps
-        .insert(slot.clone(), time::now() - max_age as u64 - 10);
+        .insert(slot.clone(), NOW - max_age as u64);
 
     while !bob.receiving_chain_length.is_multiple_of(100) {
-        let m = alice.encrypt(b"filler").unwrap();
-        bob.decrypt(&m).unwrap();
+        let m = alice.encrypt(b"filler", NOW).unwrap();
+        bob.decrypt(&m, NOW).unwrap();
     }
     assert!(
         bob.skipped_message_keys.contains_key(&slot),
         "not yet aged out"
     );
-    let m = alice.encrypt(b"hundredth").unwrap();
-    bob.decrypt(&m).unwrap();
+    let m = alice.encrypt(b"hundredth", NOW).unwrap();
+    bob.decrypt(&m, NOW).unwrap();
     assert!(
         !bob.skipped_message_keys.contains_key(&slot),
         "aged out in decrypt"
@@ -3579,7 +3659,7 @@ fn test_a_message_without_an_ad_version_reads_as_legacy() {
         "aaaaaaaa-0000-4000-8000-00000000003d",
         "bbbbbbbb-0000-4000-8000-00000000003e",
     );
-    let msg = alice.encrypt(b"x").unwrap();
+    let msg = alice.encrypt(b"x", NOW).unwrap();
     let mut json = serde_json::to_value(&msg).unwrap();
     json.as_object_mut().unwrap().remove("ad_version");
     let read: EncryptedRatchetMessage = serde_json::from_value(json).unwrap();
@@ -3594,7 +3674,7 @@ fn test_a_message_without_an_ad_version_reads_as_legacy() {
 // broken invariant, alone, is refused.
 
 fn reloaded(ser: crate::cfe::CfeSessionStateV1) -> Dr {
-    Dr::from_record(ser).unwrap()
+    Dr::from_record(ser, NOW).unwrap()
 }
 
 fn pq_pair_at_epoch(epoch: u32, n: u8) -> (Dr, Dr) {
@@ -3672,7 +3752,7 @@ fn test_each_broken_pq_invariant_is_refused_on_load() {
                     epoch: pq.current_epoch,
                     index: i,
                     key: vec![1; 32].into(),
-                    at: time::now(),
+                    at: NOW,
                 })
                 .collect();
         }),
@@ -3728,17 +3808,17 @@ fn leave_a_chain(
     let first: Vec<_> = (0..3)
         .map(|i| {
             alice
-                .encrypt(format!("first chain {i}").as_bytes())
+                .encrypt(format!("first chain {i}").as_bytes(), NOW)
                 .unwrap()
         })
         .collect();
     for m in &first {
-        bob.decrypt(m).unwrap();
+        bob.decrypt(m, NOW).unwrap();
     }
-    let answer = bob.encrypt(b"answer").unwrap();
-    alice.decrypt(&answer).unwrap();
-    let next = alice.encrypt(b"next chain").unwrap();
-    bob.decrypt(&next).unwrap();
+    let answer = bob.encrypt(b"answer", NOW).unwrap();
+    alice.decrypt(&answer, NOW).unwrap();
+    let next = alice.encrypt(b"next chain", NOW).unwrap();
+    bob.decrypt(&next, NOW).unwrap();
     first[2].clone()
 }
 
@@ -3753,7 +3833,7 @@ fn test_a_repeat_from_a_left_chain_is_a_duplicate() {
     let old = leave_a_chain(&mut alice, &mut bob);
     let before = bob.state_fingerprint();
 
-    let verdict = bob.decrypt(&old).unwrap_err();
+    let verdict = bob.decrypt(&old, NOW).unwrap_err();
     assert!(
         verdict.starts_with(super::MESSAGE_KEY_CONSUMED),
         "a second copy from a left chain is a duplicate: {verdict}"
@@ -3764,8 +3844,8 @@ fn test_a_repeat_from_a_left_chain_is_a_duplicate() {
         "the verdict changes nothing"
     );
 
-    let after = alice.encrypt(b"after the repeat").unwrap();
-    assert_eq!(bob.decrypt(&after).unwrap(), b"after the repeat");
+    let after = alice.encrypt(b"after the repeat", NOW).unwrap();
+    assert_eq!(bob.decrypt(&after, NOW).unwrap(), b"after the repeat");
 }
 
 /// The same on the PQ-ratchet suite, past its first epoch, where the message key also mixes the
@@ -3779,13 +3859,13 @@ fn test_pqr_a_repeat_from_a_left_chain_is_a_duplicate() {
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
     let old = leave_a_chain(&mut alice, &mut bob);
 
-    let verdict = bob.decrypt(&old).unwrap_err();
+    let verdict = bob.decrypt(&old, NOW).unwrap_err();
     assert!(
         verdict.starts_with(super::MESSAGE_KEY_CONSUMED),
         "a second copy from a left chain is a duplicate: {verdict}"
     );
-    let after = alice.encrypt(b"after the repeat").unwrap();
-    assert_eq!(bob.decrypt(&after).unwrap(), b"after the repeat");
+    let after = alice.encrypt(b"after the repeat", NOW).unwrap();
+    assert_eq!(bob.decrypt(&after, NOW).unwrap(), b"after the repeat");
 }
 
 /// The record is session state: a relaunch between the two copies must not forget it.
@@ -3799,7 +3879,7 @@ fn test_left_chains_survive_the_cfe_round_trip() {
     let old = leave_a_chain(&mut alice, &mut bob);
     let mut bob = cfe_round_trip(&bob);
 
-    let verdict = bob.decrypt(&old).unwrap_err();
+    let verdict = bob.decrypt(&old, NOW).unwrap_err();
     assert!(
         verdict.starts_with(super::MESSAGE_KEY_CONSUMED),
         "after a relaunch the repeat is still a duplicate: {verdict}"
@@ -3825,7 +3905,7 @@ fn test_a_position_past_the_left_point_is_not_a_duplicate() {
     for n in [reached, reached + 4] {
         let mut beyond = old.clone();
         beyond.message_number = n;
-        let verdict = bob.decrypt(&beyond).unwrap_err();
+        let verdict = bob.decrypt(&beyond, NOW).unwrap_err();
         assert!(
             !verdict.starts_with(super::MESSAGE_KEY_CONSUMED),
             "position {n} of a chain left at {reached} is not a duplicate: {verdict}"
@@ -3844,15 +3924,15 @@ fn test_five_left_chains_are_kept() {
     // One message per Alice chain; each round trip makes Bob leave one more.
     let mut olds = Vec::new();
     for i in 0..7 {
-        let m = alice.encrypt(format!("chain {i}").as_bytes()).unwrap();
-        bob.decrypt(&m).unwrap();
+        let m = alice.encrypt(format!("chain {i}").as_bytes(), NOW).unwrap();
+        bob.decrypt(&m, NOW).unwrap();
         olds.push(m);
-        let answer = bob.encrypt(b"answer").unwrap();
-        alice.decrypt(&answer).unwrap();
+        let answer = bob.encrypt(b"answer", NOW).unwrap();
+        alice.decrypt(&answer, NOW).unwrap();
     }
     // Bob is on Alice's seventh chain and has left six.
     let duplicate = |bob: &mut DoubleRatchetSession<ClassicSuiteProvider>, m| {
-        bob.decrypt(m)
+        bob.decrypt(m, NOW)
             .unwrap_err()
             .starts_with(super::MESSAGE_KEY_CONSUMED)
     };
@@ -3882,15 +3962,15 @@ fn test_a_failed_step_remembers_no_left_chain() {
     let before = bob.left_receiving_chains.clone();
     assert_eq!(before.len(), 1);
 
-    let mut forged = alice.encrypt(b"forged key").unwrap();
+    let mut forged = alice.encrypt(b"forged key", NOW).unwrap();
     forged.dh_public_key = [0x42; 32];
-    assert!(bob.decrypt(&forged).is_err());
+    assert!(bob.decrypt(&forged, NOW).is_err());
     assert_eq!(
         before, bob.left_receiving_chains,
         "the failed step left no trace"
     );
     assert!(
-        bob.decrypt(&old)
+        bob.decrypt(&old, NOW)
             .unwrap_err()
             .starts_with(super::MESSAGE_KEY_CONSUMED)
     );
@@ -3914,13 +3994,15 @@ fn whole_state(session: &Dr) -> crate::cfe::CfeSessionStateV1 {
 fn a_refused_message_changes_nothing() {
     let (mut alice, mut bob) = pq_pair_at_epoch(1, 0x7a);
     let old = leave_a_chain(&mut alice, &mut bob);
-    let late = alice.encrypt(b"late").unwrap();
-    let ahead = alice.encrypt(b"ahead").unwrap();
-    bob.decrypt(&ahead).unwrap();
+    let late = alice.encrypt(b"late", NOW).unwrap();
+    let ahead = alice.encrypt(b"ahead", NOW).unwrap();
+    bob.decrypt(&ahead, NOW).unwrap();
     // A turn Bob has not seen, with a gap on both sides of it.
-    alice.decrypt(&bob.encrypt(b"reply").unwrap()).unwrap();
-    let _lost = alice.encrypt(b"lost after the turn").unwrap();
-    let turned = alice.encrypt(b"turned").unwrap();
+    alice
+        .decrypt(&bob.encrypt(b"reply", NOW).unwrap(), NOW)
+        .unwrap();
+    let _lost = alice.encrypt(b"lost after the turn", NOW).unwrap();
+    let turned = alice.encrypt(b"turned", NOW).unwrap();
     bob.last_ratchet_at = 1;
     let before = whole_state(&bob);
     assert!(!before.skipped.is_empty() && !before.left_chains.is_empty());
@@ -3965,15 +4047,15 @@ fn a_refused_message_changes_nothing() {
         ("a repeat on a left chain", old),
     ];
     for (what, message) in &refused {
-        assert!(bob.decrypt(message).is_err(), "{what}: was read");
+        assert!(bob.decrypt(message, NOW).is_err(), "{what}: was read");
         assert_eq!(whole_state(&bob), before, "{what}: left a trace");
     }
-    assert_eq!(bob.decrypt(&late).unwrap(), b"late");
+    assert_eq!(bob.decrypt(&late, NOW).unwrap(), b"late");
     assert_eq!(
         bob.skipped_key_timestamps.len(),
         bob.skipped_message_keys.len(),
         "a kept key takes its time with it"
     );
-    assert_eq!(bob.decrypt(&turned).unwrap(), b"turned");
+    assert_eq!(bob.decrypt(&turned, NOW).unwrap(), b"turned");
     assert!(bob.last_ratchet_at > 1, "a message that is read moves it");
 }

@@ -1,6 +1,7 @@
 use super::*;
 
 use crate::crypto::client_api::ClassicClient;
+use crate::utils::time::now;
 
 // ── What a decrypted message becomes (TODO 94) ─────────────────────────────
 
@@ -250,7 +251,7 @@ fn a_part_of_a_silent_frame_is_dropped_not_handed_over() {
 }
 
 fn make_orchestrator(user_id: &str) -> Orchestrator {
-    let client = ClassicClient::new().unwrap();
+    let client = ClassicClient::new(now()).unwrap();
     Orchestrator::new(client, user_id.to_string())
 }
 
@@ -536,12 +537,12 @@ fn an_unread_message_with_no_error_to_send_is_not_recorded() {
 #[test]
 fn the_platform_restore_keeps_previous_states_and_the_retire() {
     let mut o = make_orchestrator("alice");
-    let peer = ClassicClient::new().unwrap();
+    let peer = ClassicClient::new(now()).unwrap();
     let bundle = peer.export_x3dh_registration_bundle().unwrap();
     let device = crate::device_id::derive_device_id(&bundle.identity_public);
     o.lifecycle
         .client
-        .init_session(&device, &bundle, 0)
+        .init_session(&device, &bundle, 0, now())
         .unwrap();
     assert!(o.lifecycle.retire_current(&device));
     let saved = o.export_session_cfe(&device).unwrap();

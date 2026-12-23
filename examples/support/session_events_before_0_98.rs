@@ -1,6 +1,9 @@
 //! `session_events.rs` for a core before 0.98: the platform reads the frame itself.
 
+use construct_core::cfe::CfePrivateKeysV1;
+use construct_core::crypto::client_api::ClassicClient;
 use construct_core::crypto::sealed_sender::SenderCertificate;
+use construct_core::crypto::suites::classic::ClassicSuiteProvider;
 use construct_core::knst::Frame;
 use construct_core::orchestration::{Action, IncomingEvent, Orchestrator};
 
@@ -51,4 +54,14 @@ pub fn answered(core: &mut Orchestrator, actions: Vec<Action>) -> Vec<Action> {
         }
     }
     answered_actions
+}
+
+/// A client with new keys. These cores read the clock themselves.
+pub fn new_client() -> ClassicClient<ClassicSuiteProvider> {
+    ClassicClient::new().unwrap()
+}
+
+/// The client a key record holds.
+pub fn client_from_record(record: CfePrivateKeysV1) -> ClassicClient<ClassicSuiteProvider> {
+    ClassicClient::from_private_keys_cfe(record).unwrap()
 }
