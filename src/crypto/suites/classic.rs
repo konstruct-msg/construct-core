@@ -14,6 +14,7 @@ use x25519_dalek::{PublicKey as KemPublicKeyDalek, StaticSecret};
 use zeroize::Zeroizing;
 
 /// Concrete implementation of `CryptoProvider` for the classic suite.
+#[derive(Clone)]
 pub struct ClassicSuiteProvider;
 
 impl CryptoProvider for ClassicSuiteProvider {

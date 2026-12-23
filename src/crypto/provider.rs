@@ -7,7 +7,7 @@ use zeroize::Zeroize;
 /// The primitives of one cipher suite, fixed at compile time. A session's suite is known only at
 /// run time, so agility does not come from here: `SuiteID` on the wire and in the session record
 /// carries it (construct-docs `decisions/crypto-suite-extensibility.md`).
-pub trait CryptoProvider: Send + Sync + 'static {
+pub trait CryptoProvider: Clone + Send + Sync + 'static {
     // Associated types for key representation (using Vec<u8> for flexibility)
     type KemPublicKey: AsRef<[u8]> + Debug + Clone + 'static;
     type KemPrivateKey: AsRef<[u8]> + Debug + Clone + Zeroize + 'static;

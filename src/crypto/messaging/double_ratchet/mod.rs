@@ -153,7 +153,7 @@ impl Zeroize for PqRatchetKeyPair {
     }
 }
 
-/// Every copy wipes itself — the snapshot `decrypt` takes, the value `take()` moves out — not
+/// Every copy wipes itself — the session `decrypt` works on, the value `take()` moves out — not
 /// only the one the session drops (TODO 198).
 impl Drop for PqRatchetKeyPair {
     fn drop(&mut self) {
@@ -200,7 +200,7 @@ impl Zeroize for PqChain {
     }
 }
 
-/// See `PqRatchetKeyPair`: the epoch chains are cloned into every decrypt snapshot and moved
+/// See `PqRatchetKeyPair`: the epoch chains are cloned with the session for every decrypt and moved
 /// out of a pending ciphertext on promotion; each copy wipes itself.
 impl Drop for PqChain {
     fn drop(&mut self) {
@@ -374,6 +374,10 @@ pub enum IdentityProof {
 /// ### Skipped Message Keys
 /// - Ключи для out-of-order сообщений
 /// - Имеют timestamp для cleanup
+///
+/// `Clone` is for `decrypt`, which works on a copy. Two copies that both live on would send
+/// different messages under the same key.
+#[derive(Clone)]
 pub struct DoubleRatchetSession<P: CryptoProvider> {
     suite_id: SuiteID,
     root_key: P::AeadKey,
@@ -468,62 +472,6 @@ pub struct DoubleRatchetSession<P: CryptoProvider> {
     identity_proof: IdentityProof,
 }
 
-/// Snapshot of mutable session fields captured before a DH ratchet in `decrypt()`.
-/// If AEAD decryption fails, the snapshot is restored to prevent permanent session corruption.
-struct DecryptSnapshot<P: CryptoProvider> {
-    root_key: P::AeadKey,
-    sending_chain_key: P::AeadKey,
-    sending_chain_length: u32,
-    receiving_chain_key: P::AeadKey,
-    receiving_chain_length: u32,
-    dh_ratchet_private: Option<P::KemPrivateKey>,
-    dh_ratchet_public: P::KemPublicKey,
-    remote_dh_public: Option<P::KemPublicKey>,
-    previous_sending_length: u32,
-    skipped_message_keys: HashMap<(Vec<u8>, u32), P::AeadKey>,
-    skipped_key_timestamps: HashMap<(Vec<u8>, u32), u64>,
-    left_receiving_chains: Vec<LeftReceivingChain>,
-    pq_turns_since_mix: u32,
-    current_pq_epoch: u32,
-    pq_chains: Vec<PqEpochChains>,
-    pq_skipped_keys: HashMap<(u32, u32), SecretBytes>,
-    pq_skipped_key_timestamps: HashMap<(u32, u32), u64>,
-    pending_pq_exchange: Option<PendingPqExchange>,
-    pending_pq_ciphertext: Option<PendingPqCiphertext>,
-    pq_pending_since: u64,
-    identity_proof: IdentityProof,
-    pq_authentication: PqAuthentication,
-}
-
-impl<P: CryptoProvider> Clone for DecryptSnapshot<P> {
-    fn clone(&self) -> Self {
-        Self {
-            root_key: self.root_key.clone(),
-            sending_chain_key: self.sending_chain_key.clone(),
-            sending_chain_length: self.sending_chain_length,
-            receiving_chain_key: self.receiving_chain_key.clone(),
-            receiving_chain_length: self.receiving_chain_length,
-            dh_ratchet_private: self.dh_ratchet_private.clone(),
-            dh_ratchet_public: self.dh_ratchet_public.clone(),
-            remote_dh_public: self.remote_dh_public.clone(),
-            previous_sending_length: self.previous_sending_length,
-            skipped_message_keys: self.skipped_message_keys.clone(),
-            skipped_key_timestamps: self.skipped_key_timestamps.clone(),
-            left_receiving_chains: self.left_receiving_chains.clone(),
-            pq_turns_since_mix: self.pq_turns_since_mix,
-            current_pq_epoch: self.current_pq_epoch,
-            pq_chains: self.pq_chains.clone(),
-            pq_skipped_keys: self.pq_skipped_keys.clone(),
-            pq_skipped_key_timestamps: self.pq_skipped_key_timestamps.clone(),
-            pending_pq_exchange: self.pending_pq_exchange.clone(),
-            pending_pq_ciphertext: self.pending_pq_ciphertext.clone(),
-            pq_pending_since: self.pq_pending_since,
-            identity_proof: self.identity_proof.clone(),
-            pq_authentication: self.pq_authentication,
-        }
-    }
-}
-
 /// Encrypted message in wire format
 ///
 /// Содержит всё необходимое для расшифровки:
@@ -578,8 +526,7 @@ impl<P: CryptoProvider> Drop for DoubleRatchetSession<P> {
         for chains in self.pq_chains.iter_mut() {
             chains.zeroize();
         }
-        // `pq_skipped_keys` holds `SecretBytes`, which wipes itself: so does every copy of it a
-        // decrypt snapshot makes, which a loop here could not reach.
+        // `pq_skipped_keys` holds `SecretBytes`, which wipes itself.
         for key in self.skipped_message_keys.values_mut() {
             key.zeroize();
         }

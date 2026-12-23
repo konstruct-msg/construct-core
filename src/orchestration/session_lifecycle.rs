@@ -693,8 +693,8 @@ impl SessionLifecycleManager {
     /// on. This is what makes two sides that opened at once converge: each holds both states, and
     /// the first message either reads picks one for both.
     ///
-    /// A failed attempt changes nothing (`DoubleRatchetSession::decrypt` restores its snapshot on
-    /// every failure path). A key already consumed in any state is a duplicate, reported as that
+    /// A failed attempt changes nothing (`DoubleRatchetSession::decrypt` works on a copy and keeps it
+    /// only on success). A key already consumed in any state is a duplicate, reported as that
     /// state's `MESSAGE_KEY_CONSUMED` without trying further, and never promotes a state.
     ///
     /// The error, when nothing decrypts, is the current state's — the one a platform log is
