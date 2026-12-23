@@ -44,6 +44,7 @@
 //! decrypt(msg2) ✅
 //! ```
 
+use crate::crypto::aead_box::NONCE_LEN;
 use crate::crypto::kyber_prekey_auth::{PqAuthentication, PqHandshake};
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::{SecretBytes, SuiteID};
@@ -483,7 +484,7 @@ pub struct EncryptedRatchetMessage {
     pub dh_public_key: [u8; 32],
     pub message_number: u32,
     pub ciphertext: Vec<u8>,
-    pub nonce: Vec<u8>,
+    pub nonce: [u8; NONCE_LEN],
     pub previous_chain_length: u32,
     pub suite_id: u16,
     /// PQ-ratchet suite only: the PQ epoch whose chain keyed this message

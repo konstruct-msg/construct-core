@@ -1,14 +1,10 @@
 use crate::crypto::SecretBytes;
+use crate::crypto::aead_box::{self, NONCE_LEN};
 use crate::crypto::provider::CryptoProvider;
 use crate::error::CryptoError;
-use chacha20poly1305::{
-    ChaCha20Poly1305, Key as AeadKeyChacha, KeyInit, Nonce,
-    aead::{Aead, Payload},
-};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use hkdf::Hkdf;
 use rand::rngs::OsRng;
-use rand_core::RngCore;
 use sha2::Sha256;
 use x25519_dalek::{PublicKey as KemPublicKeyDalek, StaticSecret};
 use zeroize::Zeroizing;
@@ -16,6 +12,13 @@ use zeroize::Zeroizing;
 /// Concrete implementation of `CryptoProvider` for the classic suite.
 #[derive(Clone)]
 pub struct ClassicSuiteProvider;
+
+/// A key read from a damaged record may have any length; the cipher would panic on it.
+fn aead_key(key: &SecretBytes) -> Result<&[u8; 32], CryptoError> {
+    key.expose().try_into().map_err(|_| {
+        CryptoError::InvalidInputError(format!("AEAD key must be 32 bytes, got {}", key.len()))
+    })
+}
 
 impl CryptoProvider for ClassicSuiteProvider {
     type KemPublicKey = Vec<u8>;
@@ -151,56 +154,22 @@ impl CryptoProvider for ClassicSuiteProvider {
 
     fn aead_encrypt(
         key: &Self::AeadKey,
-        nonce: &[u8],
+        nonce: &[u8; NONCE_LEN],
         plaintext: &[u8],
-        associated_data: Option<&[u8]>,
+        associated_data: &[u8],
     ) -> Result<Vec<u8>, CryptoError> {
-        let cipher = ChaCha20Poly1305::new(AeadKeyChacha::from_slice(key.expose()));
-        let nonce_ref = Nonce::from_slice(nonce);
-
-        let payload = if let Some(aad) = associated_data {
-            Payload {
-                msg: plaintext,
-                aad,
-            }
-        } else {
-            Payload {
-                msg: plaintext,
-                aad: b"",
-            }
-        };
-
-        let ciphertext_with_tag = cipher
-            .encrypt(nonce_ref, payload)
-            .map_err(|e| CryptoError::AeadEncryptionError(e.to_string()))?;
-        Ok(ciphertext_with_tag)
+        aead_box::encrypt(aead_key(key)?, nonce, associated_data, plaintext)
+            .map_err(|e| CryptoError::AeadEncryptionError(e.to_string()))
     }
 
     fn aead_decrypt(
         key: &Self::AeadKey,
-        nonce: &[u8],
+        nonce: &[u8; NONCE_LEN],
         ciphertext: &[u8],
-        associated_data: Option<&[u8]>,
+        associated_data: &[u8],
     ) -> Result<Vec<u8>, CryptoError> {
-        let cipher = ChaCha20Poly1305::new(AeadKeyChacha::from_slice(key.expose()));
-        let nonce_ref = Nonce::from_slice(nonce);
-
-        let payload = if let Some(aad) = associated_data {
-            Payload {
-                msg: ciphertext,
-                aad,
-            }
-        } else {
-            Payload {
-                msg: ciphertext,
-                aad: b"",
-            }
-        };
-
-        let plaintext = cipher
-            .decrypt(nonce_ref, payload)
-            .map_err(|e| CryptoError::AeadDecryptionError(e.to_string()))?;
-        Ok(plaintext)
+        aead_box::decrypt(aead_key(key)?, nonce, associated_data, ciphertext)
+            .map_err(|e| CryptoError::AeadDecryptionError(e.to_string()))
     }
 
     fn hkdf_derive_key(
@@ -241,12 +210,6 @@ impl CryptoProvider for ClassicSuiteProvider {
         let next_chain = SecretBytes::from_slice(&output[32..]);
 
         Ok((message_key, next_chain))
-    }
-
-    fn generate_nonce(len: usize) -> Result<Vec<u8>, CryptoError> {
-        let mut nonce_bytes = vec![0u8; len];
-        OsRng.fill_bytes(&mut nonce_bytes);
-        Ok(nonce_bytes)
     }
 
     fn suite_id() -> u16 {

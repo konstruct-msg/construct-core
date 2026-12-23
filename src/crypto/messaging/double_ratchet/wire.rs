@@ -2,7 +2,6 @@
 //! one place that copies the fields across, each way.
 
 use super::{EncryptedRatchetMessage, PrekeyHeader};
-use crate::limits::CHACHA_NONCE_LENGTH;
 use crate::wire_payload::WireMessage;
 
 impl EncryptedRatchetMessage {
@@ -12,13 +11,13 @@ impl EncryptedRatchetMessage {
     pub(crate) fn from_wire(wire: &WireMessage) -> Result<Self, String> {
         let (nonce, ciphertext) = wire
             .sealed_box
-            .split_at_checked(CHACHA_NONCE_LENGTH)
+            .split_first_chunk()
             .ok_or("sealed_box too short")?;
         Ok(Self {
             dh_public_key: wire.dh_public_key,
             message_number: wire.message_number,
             ciphertext: ciphertext.to_vec(),
-            nonce: nonce.to_vec(),
+            nonce: *nonce,
             previous_chain_length: wire.previous_chain_length,
             suite_id: wire.suite_id,
             pq_message_epoch: wire.pq_message_epoch,
@@ -31,8 +30,7 @@ impl EncryptedRatchetMessage {
 
     /// The message to send, with the handshake header it must carry (`PrekeyHeader`).
     pub(crate) fn into_wire(self, header: Option<PrekeyHeader>) -> WireMessage {
-        let mut sealed_box = self.nonce;
-        sealed_box.extend_from_slice(&self.ciphertext);
+        let sealed_box = [self.nonce.as_slice(), &self.ciphertext].concat();
         let present = |bytes: Vec<u8>| (!bytes.is_empty()).then_some(bytes);
         let (one_time_prekey_id, kyber_otpk_id, kem_ciphertext, kem_identity) = match header {
             Some(h) => (
@@ -77,7 +75,7 @@ mod tests {
             dh_public_key: [1; 32],
             message_number: 2,
             ciphertext: vec![3; 40],
-            nonce: vec![4; CHACHA_NONCE_LENGTH],
+            nonce: [4; 12],
             previous_chain_length: 5,
             suite_id: 4,
             pq_message_epoch: 6,
