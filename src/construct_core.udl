@@ -87,6 +87,10 @@ namespace construct_core {
     string transcript_local_key(i64 timestamp_ms, string message_id);
     /// Server queue time of a stored key; null for local and pending rows.
     u64? transcript_server_time_ms(string key);
+    /// The day headers of a transcript whose rows, oldest first, are of `days`: local calendar days
+    /// counted from 1970-01-01 in the reader's time zone, of the time the bubble shows. The client
+    /// writes the date (construct-rules `chat::days`).
+    sequence<TranscriptDayHeader> transcript_day_headers(sequence<i32> days, i32 today);
 
     /// Waits in milliseconds between attempts of a media transfer, not before the first attempt.
     sequence<u64> media_retry_delays_ms(MediaTransferDirection direction);
@@ -380,7 +384,24 @@ enum DeviceRefusalKind {
     "NotFound",
 };
 
-/// The direction of a media transfer relative to this client.
+/// How a transcript's day header names its day.
+[Remote]
+enum TranscriptDayLabel {
+    "Today",
+    "Yesterday",
+    /// Day and month.
+    "ThisYear",
+    /// Day, month and year.
+    "OtherYear",
+};
+
+[Remote]
+dictionary TranscriptDayHeader {
+    /// The row the header stands before.
+    u32 before_row;
+    TranscriptDayLabel label;
+};
+
 /// A GIF or WebP with the picture and nothing else (`picture_file`).
 dictionary PictureFile {
     string mime_type;
@@ -394,6 +415,7 @@ dictionary PictureFile {
     boolean plays;
 };
 
+/// The direction of a media transfer relative to this client.
 enum MediaTransferDirection {
     "Upload",
     "Download",
@@ -3346,6 +3368,12 @@ dictionary ShareDraft {
     ShareDraftStage stage;
 };
 
+/// Where a message stands in its chat's transcript.
+dictionary LocalMessagePlace {
+    string message_id;
+    string order_key;
+};
+
 dictionary LocalSearchHit {
     string message_id;
     string chat_id;
@@ -3537,6 +3565,14 @@ interface LocalStore {
     boolean increment_unread(string id);
     [Throws=LocalStoreError]
     boolean set_unread(string id, i32 count);
+    /// The oldest message the chat's unread count covers: where the "new messages" line stands.
+    /// Null when nothing is unread, so it is asked before the count is set to zero.
+    [Throws=LocalStoreError]
+    LocalMessagePlace? first_unread(string id);
+    /// How many messages that raise the unread count stand after `after`, all of them for null:
+    /// the number on an open chat's "down" button. `after` is the last one the reader has seen.
+    [Throws=LocalStoreError]
+    u32 incoming_after(string chat_id, LocalMessagePlace? after);
     [Throws=LocalStoreError]
     boolean set_chat_pinned(string id, boolean pinned);
     /// Pinned first, then most recent, chats with no message last.
@@ -3623,9 +3659,13 @@ interface LocalStore {
     sequence<LocalMessage> all_messages_after(string? after_order_key, string? after_id, u32 limit);
     [Throws=LocalStoreError]
     void delete_message(string id);
-    /// Messages whose text contains `query` (one phrase, three characters at least), newest first.
+    /// Messages of every chat whose text contains `query` as one phrase, newest first by their own
+    /// time. One or two characters are looked for in every text, longer ones in the index.
     [Throws=LocalStoreError]
     sequence<LocalSearchHit> search(string query, u32 limit);
+    /// The same in one chat, newest first in the transcript's order.
+    [Throws=LocalStoreError]
+    sequence<LocalSearchHit> search_chat(string chat_id, string query, u32 limit);
 
     /// The media `message_id` holds (todo 327), replacing what was indexed for it; the message is
     /// marked indexed, with no entries too. False when there is no such message. Called after

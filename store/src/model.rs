@@ -252,6 +252,13 @@ pub struct SearchHit {
     pub timestamp: i64,
 }
 
+/// Where a message stands in its chat's transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessagePlace {
+    pub message_id: String,
+    pub order_key: String,
+}
+
 /// What one media item of a message is, for the chat gallery and the storage screen (vault todo
 /// 327). The client decides it from the descriptor it already decodes; the store keeps the code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

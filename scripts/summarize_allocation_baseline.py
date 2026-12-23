@@ -67,7 +67,7 @@ def main():
         '### Разбор payload', '',
         '| Plaintext | Wire | P1 мкс | P3 мкс | P4 мкс | Приём PE мкс | P3 минус P1 как доля PE |',
         '| --- | --- | --- | --- | --- | --- | --- |']
-    for size in [50, 512, 4096, 65536]:
+    for size in [50, 512, 4096, 65000]:
         p1, p3, p4, pe = [by_case[f'payload/{p}/{size}'] for p in ['P1', 'P3', 'P4', 'PE']]
         share = (p3['time_us'] - p1['time_us']) / pe['time_us'] * 100
         lines.append(f"| {size} Б | {p1['metadata']['wire']} Б | {p1['time_us']:.3f} | {p3['time_us']:.3f} | {p4['time_us']:.3f} | {pe['time_us']:.2f} | {share:.1f}% |")
@@ -78,7 +78,7 @@ def main():
         'Создание и уничтожение пары вне таймера; результаты события освобождаются внутри.', '',
         '| Plaintext | P1 аллокаций и байт | P4 аллокаций и байт | Пик P4 | Пик полного приёма PE |',
         '| --- | --- | --- | --- | --- |']
-    for size in [50, 512, 4096, 65536]:
+    for size in [50, 512, 4096, 65000]:
         p1, p4 = [by_case[f'payload/{p}/{size}'] for p in ['P1', 'P4']]
         pe = by_case[f'payload/PE/{size}']
         lines.append(f"| {size} Б | {p1['allocations']} / {p1['allocated_bytes']} Б | {p4['allocations']} / {p4['allocated_bytes']} Б | {p4['additional_peak_bytes']} Б | {pe['additional_peak_bytes']} Б |")

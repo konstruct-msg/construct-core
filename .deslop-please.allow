@@ -12,7 +12,6 @@ field-leak construct_rules::chat::read_sync::State::pending
 shallow-module construct_core::crypto::sealed_sender
 shallow-module construct_core::group
 shallow-module construct_core::history::project
-shallow-module construct_rules
 shallow-module construct_rules::calls
 shallow-module construct_rules::calls::machine
 shallow-module construct_rules::chat

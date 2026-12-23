@@ -49,18 +49,19 @@ use crate::crypto::kyber_prekey_auth::{PqAuthentication, PqHandshake};
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::{SecretBytes, SuiteID};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use zeroize::Zeroize;
 
 mod ad;
 mod internals;
 mod messaging;
+mod skipped_keys;
 mod storage;
 #[cfg(test)]
 mod tests;
 mod wire;
 
 pub use crate::wire_payload::ratchet::{AD_VERSION_HEADER, AD_VERSION_LEGACY, PqRatchetWireField};
+use skipped_keys::{ChainPosition, PqPosition, SkippedKeys};
 pub(crate) use storage::verify_record_identity;
 
 /// Prefix of the error for a message whose position on the **current** receiving chain has no
@@ -393,8 +394,8 @@ pub struct DoubleRatchetSession<P: CryptoProvider> {
     remote_dh_public: Option<P::KemPublicKey>,
 
     previous_sending_length: u32,
-    skipped_message_keys: HashMap<(Vec<u8>, u32), P::AeadKey>,
-    skipped_key_timestamps: HashMap<(Vec<u8>, u32), u64>,
+    /// Keys of messages passed over on a receiving chain, this one or one already left.
+    skipped_keys: SkippedKeys<ChainPosition, P::AeadKey>,
 
     /// The last `MAX_LEFT_RECEIVING_CHAINS` receiving chains a DH step left, newest last.
     left_receiving_chains: Vec<LeftReceivingChain>,
@@ -424,10 +425,9 @@ pub struct DoubleRatchetSession<P: CryptoProvider> {
     /// Completed epochs' chains, newest last, capped at `PQ_CHAIN_RETENTION`.
     pq_chains: Vec<PqEpochChains>,
 
-    /// PQ chain keys passed over on the way to a later index, by `(epoch, index)` — the
-    /// counterpart of `skipped_message_keys`, bounded by the same count and age.
-    pq_skipped_keys: HashMap<(u32, u32), SecretBytes>,
-    pq_skipped_key_timestamps: HashMap<(u32, u32), u64>,
+    /// PQ chain keys passed over on the way to a later index: the counterpart of `skipped_keys`,
+    /// with the same bounds.
+    pq_skipped_keys: SkippedKeys<PqPosition, SecretBytes>,
 
     /// Initiator only: exchange in flight (fresh keypair proposing `current_pq_epoch + 1`).
     pending_pq_exchange: Option<PendingPqExchange>,
@@ -438,7 +438,7 @@ pub struct DoubleRatchetSession<P: CryptoProvider> {
 
     /// Unix timestamp when `pending_pq_exchange` was created — bounds how long the
     /// initiator keeps re-advertising an unanswered public key before abandoning
-    /// (reuses `max_skipped_message_age_seconds` as the cutoff). The responder's
+    /// (reuses `MAX_SKIPPED_MESSAGE_AGE_SECONDS` as the cutoff). The responder's
     /// pending ciphertext deliberately has no timeout: abandoning it after the
     /// initiator already activated the epoch would make that epoch undecryptable.
     pq_pending_since: u64,
@@ -511,9 +511,7 @@ pub struct EncryptedRatchetMessage {
 
 impl<P: CryptoProvider> Drop for DoubleRatchetSession<P> {
     fn drop(&mut self) {
-        self.root_key.zeroize();
-        self.sending_chain_key.zeroize();
-        self.receiving_chain_key.zeroize();
+        // The root, chain and skipped keys wipe themselves (`AeadKey: ZeroizeOnDrop`).
         if let Some(k) = self.dh_ratchet_private.as_mut() {
             k.zeroize();
         }
@@ -525,10 +523,6 @@ impl<P: CryptoProvider> Drop for DoubleRatchetSession<P> {
         }
         for chains in self.pq_chains.iter_mut() {
             chains.zeroize();
-        }
-        // `pq_skipped_keys` holds `SecretBytes`, which wipes itself.
-        for key in self.skipped_message_keys.values_mut() {
-            key.zeroize();
         }
     }
 }

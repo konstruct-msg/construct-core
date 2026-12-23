@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 fn payload(c: &mut Criterion) {
     let mut group = c.benchmark_group("payload");
-    for len in [50, 512, 4096, 65536] {
+    for len in [50, 512, 4096, 65_000] {
         let mut pair = Pair::new();
         let plaintext = vec![b'a'; len];
         let event = pair.event(&plaintext, "measured");
@@ -30,7 +30,7 @@ fn payload(c: &mut Criterion) {
         );
         assert_eq!(
             pair.bob.decrypt_bytes_for(&pair.alice_id, wire).unwrap(),
-            plaintext
+            framed(&plaintext)
         );
         for (stage, passes, split) in [("P1", 1, false), ("P3", 3, false), ("P4", 3, true)] {
             group.bench_function(format!("{stage}/{len}"), |b| {

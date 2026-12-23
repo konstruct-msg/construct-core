@@ -28,9 +28,9 @@ mod store;
 pub use error::StoreError;
 pub use model::{
     CallRecord, Chat, ChatMedia, Contact, DeliveryStatus, HeldFrame, IdentityKeyPin, IssuedInvite,
-    KvEntry, LostMessage, MediaEntry, MediaKind, MediaOwner, Message, MessagePart, Note, NoteMedia,
-    OpenedMessage, OwnProfile, PartOutcome, PeerDevice, PendingResend, Reaction, SearchHit,
-    delivery,
+    KvEntry, LostMessage, MediaEntry, MediaKind, MediaOwner, Message, MessagePart, MessagePlace,
+    Note, NoteMedia, OpenedMessage, OwnProfile, PartOutcome, PeerDevice, PendingResend, Reaction,
+    SearchHit, delivery,
 };
 pub use observer::{Change, StoreObserver, Table};
 pub use store::{HistoryBatch, HistoryReaction, Insert, OpenedAgain, PendingPhotoUpload, Store};

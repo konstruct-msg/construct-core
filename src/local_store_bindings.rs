@@ -223,6 +223,8 @@ mirror!(LocalSearchHit <=> store::SearchHit {
     message_id: String, chat_id: String, timestamp: i64,
 });
 
+mirror!(LocalMessagePlace <=> store::MessagePlace { message_id: String, order_key: String });
+
 pub enum LocalMediaKind {
     Photo,
     Video,
@@ -601,6 +603,13 @@ impl LocalStore {
     pub fn set_unread(&self, id: String, count: i32) -> Result<bool> {
         self.with(|s| s.set_unread(&id, count))
     }
+    pub fn first_unread(&self, id: String) -> Result<Option<LocalMessagePlace>> {
+        Ok(self.with(|s| s.first_unread(&id))?.map(Into::into))
+    }
+    pub fn incoming_after(&self, chat_id: String, after: Option<LocalMessagePlace>) -> Result<u32> {
+        let after = after.map(Into::into);
+        self.with(|s| s.incoming_after(&chat_id, after.as_ref()))
+    }
     pub fn set_chat_pinned(&self, id: String, pinned: bool) -> Result<bool> {
         self.with(|s| s.set_chat_pinned(&id, pinned))
     }
@@ -733,6 +742,14 @@ impl LocalStore {
     }
     pub fn search(&self, query: String, limit: u32) -> Result<Vec<LocalSearchHit>> {
         Ok(all(self.with(|s| s.search(&query, limit))?))
+    }
+    pub fn search_chat(
+        &self,
+        chat_id: String,
+        query: String,
+        limit: u32,
+    ) -> Result<Vec<LocalSearchHit>> {
+        Ok(all(self.with(|s| s.search_chat(&chat_id, &query, limit))?))
     }
 
     pub fn set_message_media(

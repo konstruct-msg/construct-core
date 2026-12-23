@@ -10,7 +10,6 @@ use crate::crypto::SuiteID;
 use crate::crypto::provider::CryptoProvider;
 use crate::utils::diagnostics::id_prefix;
 use serde_bytes::ByteBuf;
-use std::collections::HashMap;
 
 impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// The session as it is stored. The record holds every secret of the session, each wiped on
@@ -50,13 +49,13 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                 .as_ref()
                 .map(|k| ByteBuf::from(k.as_ref())),
             skipped: self
-                .skipped_message_keys
+                .skipped_keys
                 .iter()
-                .map(|(at, key)| CfeSkippedKeyEntryV1 {
-                    dh_pub: ByteBuf::from(at.0.as_slice()),
-                    msg_number: at.1,
+                .map(|(at, key, since)| CfeSkippedKeyEntryV1 {
+                    dh_pub: ByteBuf::from(at.chain),
+                    msg_number: at.number,
                     key_bytes: SecretBytes::from_slice(key.as_ref()),
-                    timestamp: self.skipped_key_timestamps.get(at).copied().unwrap_or(0),
+                    timestamp: since,
                 })
                 .collect(),
             left_chains: self
@@ -97,11 +96,11 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         let mut skipped: Vec<_> = self
             .pq_skipped_keys
             .iter()
-            .map(|(at, key)| CfePqSkippedKeyV2 {
-                epoch: at.0,
-                index: at.1,
+            .map(|(at, key, since)| CfePqSkippedKeyV2 {
+                epoch: at.epoch,
+                index: at.index,
                 key: key.clone(),
-                at: self.pq_skipped_key_timestamps.get(at).copied().unwrap_or(0),
+                at: since,
             })
             .collect();
         skipped.sort_by_key(|s| (s.epoch, s.index));
@@ -148,13 +147,19 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         let suite_id = SuiteID::new(u16::from(record.suite_id))
             .map_err(|e| format!("Invalid suite_id in the session record: {e}"))?;
 
-        let mut skipped_message_keys = HashMap::with_capacity(record.skipped.len());
-        let mut skipped_key_timestamps = HashMap::with_capacity(record.skipped.len());
-        for entry in record.skipped {
-            let at = (entry.dh_pub.into_vec(), entry.msg_number);
-            skipped_key_timestamps.insert(at.clone(), entry.timestamp);
-            skipped_message_keys.insert(at, P::aead_key_from_bytes(entry.key_bytes.into_vec()));
-        }
+        let skipped_keys = record
+            .skipped
+            .into_iter()
+            .filter_map(|entry| {
+                // No message names a chain by a key of another length: such an entry opens nothing.
+                let at = ChainPosition {
+                    number: entry.msg_number,
+                    chain: entry.dh_pub.as_slice().try_into().ok()?,
+                };
+                let key = P::aead_key_from_bytes(entry.key_bytes.into_vec());
+                Some((at, key, entry.timestamp))
+            })
+            .collect();
 
         let mut session = Self {
             suite_id,
@@ -171,8 +176,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                 .rdh_pub
                 .map(|k| P::kem_public_key_from_bytes(k.into_vec())),
             previous_sending_length: record.psl,
-            skipped_message_keys,
-            skipped_key_timestamps,
+            skipped_keys,
             left_receiving_chains: record
                 .left_chains
                 .into_iter()
@@ -197,8 +201,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             is_pq_initiator: false,
             current_pq_epoch: 0,
             pq_chains: Vec::new(),
-            pq_skipped_keys: HashMap::new(),
-            pq_skipped_key_timestamps: HashMap::new(),
+            pq_skipped_keys: SkippedKeys::new(),
             pending_pq_exchange: None,
             pending_pq_ciphertext: None,
             pq_pending_since: 0,
@@ -227,7 +230,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
 
         // A session dormant for weeks would otherwise carry expired keys in memory until the
         // next 100-message boundary.
-        session.evict_skipped_keys_older_than(crate::limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS, now);
+        session.drop_expired_skipped_keys(now);
 
         Ok(session)
     }
@@ -274,11 +277,17 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             .into_iter()
             .map(PqEpochChains::from_record)
             .collect();
-        for s in pq.skipped {
-            self.pq_skipped_key_timestamps
-                .insert((s.epoch, s.index), s.at);
-            self.pq_skipped_keys.insert((s.epoch, s.index), s.key);
-        }
+        self.pq_skipped_keys = pq
+            .skipped
+            .into_iter()
+            .map(|s| {
+                let at = PqPosition {
+                    epoch: s.epoch,
+                    index: s.index,
+                };
+                (at, s.key, s.at)
+            })
+            .collect();
         self.pending_pq_exchange = pq.pending_exchange.map(|ex| PendingPqExchange {
             epoch: ex.epoch,
             keypair: PqRatchetKeyPair {

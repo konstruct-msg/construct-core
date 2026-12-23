@@ -3,7 +3,7 @@
 use crate::crypto::aead_box::NONCE_LEN;
 use crate::error::CryptoError;
 use core::fmt::Debug;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// The primitives of one cipher suite, fixed at compile time. A session's suite is known only at
 /// run time, so agility does not come from here: `SuiteID` on the wire and in the session record
@@ -14,7 +14,7 @@ pub trait CryptoProvider: Clone + Send + Sync + 'static {
     type KemPrivateKey: AsRef<[u8]> + Debug + Clone + Zeroize + 'static;
     type SignaturePublicKey: AsRef<[u8]> + Debug + Clone + 'static;
     type SignaturePrivateKey: AsRef<[u8]> + Debug + Clone + 'static;
-    type AeadKey: AsRef<[u8]> + Debug + Clone + Default + Zeroize + 'static;
+    type AeadKey: AsRef<[u8]> + Debug + Clone + Default + Zeroize + ZeroizeOnDrop + 'static;
 
     /// Generates a new KEM key pair.
     fn generate_kem_keys() -> Result<(Self::KemPrivateKey, Self::KemPublicKey), CryptoError>;

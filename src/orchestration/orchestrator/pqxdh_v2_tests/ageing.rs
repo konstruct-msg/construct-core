@@ -167,7 +167,7 @@ fn a_kyber_prekey_is_stamped_by_the_clock() {
 #[test]
 fn a_skipped_key_is_kept_for_exactly_its_week() {
     const DAY: u64 = 24 * 3600;
-    let week = MAX_SKIPPED_MESSAGE_AGE_SECONDS as u64;
+    let week = MAX_SKIPPED_MESSAGE_AGE_SECONDS;
     for state in ["current", "promoted", "previous"] {
         for (waited, reads) in [(week - 1, true), (week, false)] {
             let clock = clock();

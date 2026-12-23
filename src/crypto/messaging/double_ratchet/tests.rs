@@ -484,7 +484,7 @@ fn test_cleanup_on_deserialize() {
     let m3 = alice.encrypt(b"received 3", NOW).unwrap();
     bob.decrypt(&m3, NOW).unwrap();
 
-    let skipped_before = bob.skipped_message_keys.len();
+    let skipped_before = bob.skipped_keys.len();
     assert_eq!(
         skipped_before, 2,
         "Expected 2 skipped keys before serialize"
@@ -499,7 +499,7 @@ fn test_cleanup_on_deserialize() {
     // Deserialize — cleanup should run automatically on restore.
     let bob2 = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(snap, NOW).unwrap();
     assert_eq!(
-        bob2.skipped_message_keys.len(),
+        bob2.skipped_keys.len(),
         0,
         "Stale skipped keys must be evicted on from_record"
     );
@@ -1432,7 +1432,7 @@ fn test_long_one_sided_flood_then_reply() {
 
 /// Replay attack: feed the same encrypted message to decrypt twice.
 /// The second call must fail — the ratchet chain advanced past message 0 and
-/// the consumed key was never stored in skipped_message_keys.
+/// the consumed key was never stored in skipped_keys.
 /// The session must remain fully functional after the failed replay.
 #[test]
 fn test_replay_attack_fails_gracefully() {
@@ -1446,7 +1446,7 @@ fn test_replay_attack_fails_gracefully() {
     // First decrypt: succeeds
     assert_eq!(bob.decrypt(&msg, NOW).unwrap(), b"original message");
 
-    // Replay: must fail (chain advanced; consumed key not in skipped_message_keys)
+    // Replay: must fail (chain advanced; consumed key not in skipped_keys)
     assert!(
         bob.decrypt(&msg, NOW).is_err(),
         "Replaying a consumed message must fail"
@@ -1463,7 +1463,7 @@ fn test_replay_attack_fails_gracefully() {
 
 /// 10-round alternating exchange (100 messages, ~20 DH ratchet steps).
 /// Verifies that the ratchet stays synchronised over many turns and that
-/// skipped_message_keys are empty after a clean alternating exchange.
+/// skipped_keys are empty after a clean alternating exchange.
 #[test]
 fn test_alternating_10_round_exchange_no_desync() {
     let alice_uuid = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -1552,7 +1552,7 @@ fn fill_skipped_store(
         bob.decrypt(&sent[limit], NOW).unwrap(),
         format!("msg-{limit}").as_bytes()
     );
-    assert_eq!(bob.skipped_message_keys.len(), limit);
+    assert_eq!(bob.skipped_keys.len(), limit);
     sent
 }
 
@@ -1575,7 +1575,7 @@ fn test_gap_wider_than_the_skipped_store_is_read_and_keeps_its_newest_keys() {
         bob.decrypt(&sent[limit + 1], NOW).unwrap(),
         format!("msg-{}", limit + 1).as_bytes()
     );
-    assert_eq!(bob.skipped_message_keys.len(), limit);
+    assert_eq!(bob.skipped_keys.len(), limit);
     assert_eq!(
         bob.decrypt(&sent[limit], NOW).unwrap(),
         format!("msg-{limit}").as_bytes()
@@ -1590,7 +1590,7 @@ fn test_gap_wider_than_the_skipped_store_is_read_and_keeps_its_newest_keys() {
 /// With the store full, a new gap of one costs the oldest stored key, and the arriving message
 /// and the one it skipped are both read.
 ///
-/// Mutation: make `make_room_for_skipped` a no-op — the store grows past the limit and this
+/// Mutation: make `SkippedKeys::make_room` a no-op — the store grows past the limit and this
 /// reddens; evict the newest instead of the oldest — `sent[1]` is gone and this reddens.
 #[test]
 fn test_full_skipped_store_drops_its_oldest_key_for_a_new_gap() {
@@ -1604,7 +1604,7 @@ fn test_full_skipped_store_drops_its_oldest_key_for_a_new_gap() {
     let arriving = alice.encrypt(b"arriving", NOW).unwrap();
 
     assert_eq!(bob.decrypt(&arriving, NOW).unwrap(), b"arriving");
-    assert_eq!(bob.skipped_message_keys.len(), limit);
+    assert_eq!(bob.skipped_keys.len(), limit);
     assert_eq!(bob.decrypt(&skipped, NOW).unwrap(), b"skipped");
     assert_eq!(bob.decrypt(&sent[1], NOW).unwrap(), b"msg-1");
     assert!(
@@ -1631,14 +1631,14 @@ fn test_message_that_does_not_decrypt_evicts_no_skipped_key() {
     forged.ciphertext[last] ^= 0x01;
 
     assert!(bob.decrypt(&forged, NOW).is_err());
-    assert_eq!(bob.skipped_message_keys.len(), limit);
+    assert_eq!(bob.skipped_keys.len(), limit);
     assert_eq!(bob.decrypt(&sent[0], NOW).unwrap(), b"msg-0");
 }
 
 /// The PQ half keeps the same bound and drops its oldest the same way; a store over the bound
 /// would make the persisted PQ state invalid and the whole of it dropped on load.
 ///
-/// Mutation: make `make_room_for_pq_skipped` a no-op — the PQ store ends at `limit + 1` and this
+/// Mutation: make no room in the PQ half (`pq_skipped_keys.make_room`) — the PQ store ends at `limit + 1` and this
 /// reddens.
 #[test]
 fn test_full_pq_skipped_store_drops_its_oldest_key_and_stays_loadable() {
@@ -1709,7 +1709,7 @@ fn test_previous_chain_gap_wider_than_the_store_is_read_across_the_dh_step() {
     let (lost, turned) = turn_alice_after_unread(&mut alice, &mut bob, limit + 1);
 
     assert_eq!(bob.decrypt(&turned, NOW).unwrap(), b"turned");
-    assert_eq!(bob.skipped_message_keys.len(), limit);
+    assert_eq!(bob.skipped_keys.len(), limit);
     assert_eq!(
         bob.decrypt(&lost[limit], NOW).unwrap(),
         format!("lost-{limit}").as_bytes()
@@ -1723,7 +1723,7 @@ fn test_previous_chain_gap_wider_than_the_store_is_read_across_the_dh_step() {
 
 /// With the store full, a PN gap of one costs the oldest stored key.
 ///
-/// Mutation: make `make_room_for_skipped` a no-op — the store ends at `limit + 1` and this
+/// Mutation: make `SkippedKeys::make_room` a no-op — the store ends at `limit + 1` and this
 /// reddens.
 #[test]
 fn test_full_skipped_store_drops_its_oldest_key_for_a_previous_chain_gap() {
@@ -1736,7 +1736,7 @@ fn test_full_skipped_store_drops_its_oldest_key_for_a_previous_chain_gap() {
     let (lost, turned) = turn_alice_after_unread(&mut alice, &mut bob, 1);
 
     assert_eq!(bob.decrypt(&turned, NOW).unwrap(), b"turned");
-    assert_eq!(bob.skipped_message_keys.len(), limit);
+    assert_eq!(bob.skipped_keys.len(), limit);
     assert_eq!(bob.decrypt(&lost[0], NOW).unwrap(), b"lost-0");
     assert_eq!(bob.decrypt(&sent[1], NOW).unwrap(), b"msg-1");
     assert!(
@@ -2292,7 +2292,7 @@ fn test_pq_ratchet_stale_ct_for_abandoned_keypair_ignored() {
 
     // Alice's exchange times out and is abandoned; the next cadence firing
     // re-proposes the same epoch id with a fresh keypair.
-    let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS as u64;
+    let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS;
     let later = NOW + max_age + 3600;
     alice.pq_turns_since_mix = interval - 1;
     let old_public = alice
@@ -2596,7 +2596,7 @@ fn a_restored_session_reads_a_delayed_message() {
     }
     let ahead = alice.encrypt(b"ahead", NOW).unwrap();
     assert_eq!(bob.decrypt(&ahead, NOW).unwrap(), b"ahead");
-    assert_eq!(bob.skipped_message_keys.len(), 8);
+    assert_eq!(bob.skipped_keys.len(), 8);
     assert_eq!(bob.pq_skipped_keys.len(), 8);
     let mut restored = cfe_round_trip(&bob);
     assert_eq!(restored.decrypt(&late, NOW).unwrap(), b"delayed");
@@ -2623,10 +2623,12 @@ fn freed_secret_scan_sees_a_copy_freed_unwiped() {
     assert_eq!(wiped, 0, "a SecretBytes copy is wiped before it is freed");
 }
 
-/// Every decrypt copies the session and drops the old one (on success) or the copy (on a refusal). Until 2026-11-21 the PQ skipped keys were plain `Vec<u8>` in both, so
-/// either drop handed copies of live message keys back to the allocator unwiped.
+/// Every decrypt copies the session and drops the old one (on success) or the copy (on a refusal),
+/// and ageing out drops the keys themselves. Until 2026-11-21 the PQ skipped keys were plain
+/// `Vec<u8>` in both, so either drop handed copies of live message keys back to the allocator
+/// unwiped.
 #[test]
-fn decrypt_frees_no_pq_skipped_key_unwiped() {
+fn no_skipped_key_is_freed_unwiped() {
     use crate::freed_secret_scan::freed_blocks_holding;
     let (mut alice, mut bob) = make_pq_session_pair("alice", "bob");
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
@@ -2635,36 +2637,33 @@ fn decrypt_frees_no_pq_skipped_key_unwiped() {
     }
     let ahead = alice.encrypt(b"ahead", NOW).unwrap();
     assert_eq!(bob.decrypt(&ahead, NOW).unwrap(), b"ahead");
-    let secrets: Vec<Vec<u8>> = bob
+    let classical = bob.skipped_keys.iter().map(|(_, k, _)| k.expose().to_vec());
+    let pq = bob
         .pq_skipped_keys
-        .values()
-        .map(|k| k.expose().to_vec())
-        .collect();
-    assert_eq!(secrets.len(), 4, "the gap left PQ skipped keys to look for");
+        .iter()
+        .map(|(_, k, _)| k.expose().to_vec());
+    let secrets: Vec<Vec<u8>> = classical.chain(pq).collect();
+    assert_eq!(secrets.len(), 8, "the gap left four keys in each half");
 
     let next = alice.encrypt(b"next", NOW).unwrap();
     let mut forged = next.clone();
     forged.ciphertext[0] ^= 1;
-    let on_rollback = freed_blocks_holding(&secrets, || {
+    let on_refusal = freed_blocks_holding(&secrets, || {
         assert!(bob.decrypt(&forged, NOW).is_err());
     });
-    assert_eq!(
-        on_rollback, 0,
-        "a refused message freed PQ skipped keys unwiped"
-    );
+    assert_eq!(on_refusal, 0, "a refused message freed skipped keys");
 
     let on_success = freed_blocks_holding(&secrets, || {
         assert_eq!(bob.decrypt(&next, NOW).unwrap(), b"next");
     });
-    assert_eq!(
-        on_success, 0,
-        "a read message freed PQ skipped keys unwiped"
-    );
-    assert_eq!(
-        bob.pq_skipped_keys.len(),
-        4,
-        "the keys themselves are still held"
-    );
+    assert_eq!(on_success, 0, "a read message freed skipped keys");
+    assert_eq!((bob.skipped_keys.len(), bob.pq_skipped_keys.len()), (4, 4));
+
+    let on_expiry = freed_blocks_holding(&secrets, || {
+        bob.drop_expired_skipped_keys(NOW + limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS);
+    });
+    assert_eq!(on_expiry, 0, "expired skipped keys were freed");
+    assert_eq!((bob.skipped_keys.len(), bob.pq_skipped_keys.len()), (0, 0));
 }
 
 /// Main persistence test: both sides are serialized mid-exchange (initiator
@@ -2888,8 +2887,8 @@ fn test_pqr2_a_read_message_key_is_gone_from_both_sides() {
         }
         assert!(
             !s.pq_skipped_keys
-                .values()
-                .any(|k| k.expose() == used.as_slice()),
+                .iter()
+                .any(|(_, k, _)| k.expose() == used.as_slice()),
             "{side} kept the used key as a skipped one"
         );
     }
@@ -2933,7 +2932,7 @@ fn test_pqr2_messages_of_one_epoch_read_in_any_order() {
     assert_eq!(bob.decrypt(&m1, NOW).unwrap(), b"one");
     assert_eq!(bob.decrypt(&m2, NOW).unwrap(), b"two");
     assert!(
-        bob.pq_skipped_keys.is_empty(),
+        bob.pq_skipped_keys.len() == 0,
         "each kept key is spent once"
     );
     pq_round(&mut alice, &mut bob, "after reordering");
@@ -2957,7 +2956,7 @@ fn test_pqr2_a_tampered_key_index_is_rejected_and_rolled_back() {
         "a moved index must not decrypt"
     );
     assert!(
-        bob.pq_skipped_keys.is_empty(),
+        bob.pq_skipped_keys.len() == 0,
         "the failed attempt kept nothing"
     );
 
@@ -3576,76 +3575,55 @@ fn test_pq_jump_guard_refuses_past_the_limit_only() {
 
 // ── Skipped keys age out (TODO 302) ──────────────────────────────────────────────────────────
 
-/// A PQ skipped key older than the age bound is dropped and its fresh neighbour kept: the
-/// classical half ages out on the same clock, and a PQ key alone opens nothing.
+/// `decrypt` ages keys of both halves out on every hundredth position of the receiving chain — the
+/// path that runs between reloads.
 ///
-/// Mutation: break the PQ age arithmetic (`now - ts` → `now / ts`) — nothing ages out and this
-/// reddens.
-#[test]
-fn test_pq_skipped_key_past_the_age_bound_is_dropped() {
-    let (mut alice, mut bob) = make_pq_session_pair(
-        "aaaaaaaa-0000-4000-8000-000000000037",
-        "bbbbbbbb-0000-4000-8000-000000000038",
-    );
-    pq_drive_to_epoch(&mut alice, &mut bob, 1);
-    let _lost_a = alice.encrypt(b"lost a", NOW).unwrap();
-    let _lost_b = alice.encrypt(b"lost b", NOW).unwrap();
-    let read = alice.encrypt(b"read", NOW).unwrap();
-    bob.decrypt(&read, NOW).unwrap();
-    assert_eq!(bob.pq_skipped_keys.len(), 2);
-    assert!(bob.pq_skipped_key_timestamps.values().all(|at| *at == NOW));
-
-    let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS;
-    let mut slots: Vec<_> = bob.pq_skipped_keys.keys().copied().collect();
-    slots.sort();
-    bob.pq_skipped_key_timestamps
-        .insert(slots[0], NOW - max_age as u64);
-    bob.evict_skipped_keys_older_than(max_age, NOW);
-
-    assert!(
-        !bob.pq_skipped_keys.contains_key(&slots[0]),
-        "the old key aged out"
-    );
-    assert!(
-        bob.pq_skipped_keys.contains_key(&slots[1]),
-        "the fresh key stays"
-    );
-}
-
-/// `decrypt` ages keys out on every hundredth position of the receiving chain while any are
-/// held — the path that runs between reloads.
-///
-/// Mutation: delete the `!` or turn the inner `&&` into `||` in that condition — a classical
-/// session (no PQ keys) then never ages out in `decrypt`, and this reddens.
+/// Mutation: age only one half, or at any other time than the message's — this reddens.
 #[test]
 fn test_decrypt_ages_out_skipped_keys_on_the_hundredth_position() {
-    let (mut alice, mut bob) = make_session_pair(
+    let (mut alice, mut bob) = make_pq_session_pair(
         "aaaaaaaa-0000-4000-8000-000000000039",
         "bbbbbbbb-0000-4000-8000-00000000003a",
     );
+    pq_drive_to_epoch(&mut alice, &mut bob, 1);
     let _lost = alice.encrypt(b"lost", NOW).unwrap();
     let read = alice.encrypt(b"read", NOW).unwrap();
     bob.decrypt(&read, NOW).unwrap();
-    assert_eq!(bob.skipped_message_keys.len(), 1);
-    let slot = bob.skipped_message_keys.keys().next().unwrap().clone();
-    let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS;
-    bob.skipped_key_timestamps
-        .insert(slot.clone(), NOW - max_age as u64);
+    let held = |bob: &Dr| (bob.skipped_keys.len(), bob.pq_skipped_keys.len());
+    assert_eq!(held(&bob), (1, 1));
 
+    let week = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS;
     while !bob.receiving_chain_length.is_multiple_of(100) {
         let m = alice.encrypt(b"filler", NOW).unwrap();
-        bob.decrypt(&m, NOW).unwrap();
+        bob.decrypt(&m, NOW + week).unwrap();
     }
-    assert!(
-        bob.skipped_message_keys.contains_key(&slot),
-        "not yet aged out"
-    );
+    assert_eq!(held(&bob), (1, 1), "not yet aged out");
+    let mut just_before = bob.clone();
     let m = alice.encrypt(b"hundredth", NOW).unwrap();
-    bob.decrypt(&m, NOW).unwrap();
-    assert!(
-        !bob.skipped_message_keys.contains_key(&slot),
-        "aged out in decrypt"
-    );
+    just_before.decrypt(&m, NOW + week - 1).unwrap();
+    assert_eq!(held(&just_before), (1, 1), "a second short of the week");
+    bob.decrypt(&m, NOW + week).unwrap();
+    assert_eq!(held(&bob), (0, 0), "aged out in decrypt");
+}
+
+/// An entry that names its chain by a key of another length opens nothing, since a message names
+/// one by 32 bytes. It is left out, and the session and its other keys load.
+///
+/// Mutation: refuse the record, or read the entry under a padded chain key.
+#[test]
+fn a_skipped_key_of_no_possible_chain_is_left_out_of_a_load() {
+    let (mut alice, mut bob) = make_session_pair("alice", "bob");
+    let late = alice.encrypt(b"late", NOW).unwrap();
+    let ahead = alice.encrypt(b"ahead", NOW).unwrap();
+    bob.decrypt(&ahead, NOW).unwrap();
+    let mut record = bob.to_record().unwrap();
+    let mut damaged = record.skipped[0].clone();
+    damaged.dh_pub.pop();
+    record.skipped.push(damaged);
+
+    let mut loaded = Dr::from_record(record, NOW).unwrap();
+    assert_eq!(loaded.skipped_keys.len(), 1);
+    assert_eq!(loaded.decrypt(&late, NOW).unwrap(), b"late");
 }
 
 /// A message written before the AD version was carried reads as v3 (`AD_VERSION_LEGACY`), never
@@ -4050,11 +4028,6 @@ fn a_refused_message_changes_nothing() {
         assert_eq!(whole_state(&bob), before, "{what}: left a trace");
     }
     assert_eq!(bob.decrypt(&late, NOW).unwrap(), b"late");
-    assert_eq!(
-        bob.skipped_key_timestamps.len(),
-        bob.skipped_message_keys.len(),
-        "a kept key takes its time with it"
-    );
     assert_eq!(bob.decrypt(&turned, NOW).unwrap(), b"turned");
     assert!(bob.last_ratchet_at > 1, "a message that is read moves it");
 }
