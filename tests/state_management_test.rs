@@ -164,7 +164,7 @@ fn test_message_gap() {
     assert_eq!(bob.decrypt(&msg1, NOW).unwrap(), b"Message 1");
 
     // Сообщение 10 должно успешно расшифроваться
-    // Ключи 2-9 должны быть сохранены в skipped_message_keys
+    // Ключи 2-9 должны быть сохранены в skipped_keys
     assert_eq!(bob.decrypt(&msg10, NOW).unwrap(), b"Message 10");
 }
 

@@ -10,7 +10,7 @@ pub(crate) const MAX_SKIPPED_MESSAGES: u32 = 1_000;
 pub(crate) const MAX_MESSAGE_JUMP: u32 = 2_000;
 
 /// When a skipped message key is too old to keep.
-pub(crate) const MAX_SKIPPED_MESSAGE_AGE_SECONDS: i64 = 7 * 24 * 60 * 60;
+pub(crate) const MAX_SKIPPED_MESSAGE_AGE_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 /// How many DH ratchet turns trigger a fresh sparse PQ exchange.
 pub(crate) const PQ_RATCHET_INTERVAL: u32 = 16;

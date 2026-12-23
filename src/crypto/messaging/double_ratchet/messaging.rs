@@ -5,7 +5,6 @@ use crate::crypto::handshake::InitiatorState;
 use crate::crypto::provider::CryptoProvider;
 use crate::limits;
 use crate::utils::diagnostics::id_prefix;
-use std::collections::HashMap;
 use zeroize::Zeroize;
 
 impl<P: CryptoProvider> DoubleRatchetSession<P> {
@@ -88,8 +87,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             dh_ratchet_public: dh_public,
             remote_dh_public: Some(remote_identity.clone()),
             previous_sending_length: 0,
-            skipped_message_keys: HashMap::new(),
-            skipped_key_timestamps: HashMap::new(),
+            skipped_keys: SkippedKeys::new(),
             left_receiving_chains: Vec::new(),
             prekey_header: None,
             pq_handshake: PqHandshake::None,
@@ -98,8 +96,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             is_pq_initiator: suite_id.is_pq_ratchet(),
             current_pq_epoch: 0,
             pq_chains: Vec::new(),
-            pq_skipped_keys: HashMap::new(),
-            pq_skipped_key_timestamps: HashMap::new(),
+            pq_skipped_keys: SkippedKeys::new(),
             pending_pq_exchange: None,
             pending_pq_ciphertext: None,
             pq_pending_since: 0,
@@ -208,8 +205,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             dh_ratchet_public: dh_public,
             remote_dh_public: Some(remote_dh_public),
             previous_sending_length: 0,
-            skipped_message_keys: HashMap::new(),
-            skipped_key_timestamps: HashMap::new(),
+            skipped_keys: SkippedKeys::new(),
             left_receiving_chains: Vec::new(),
             prekey_header: None,
             pq_handshake: PqHandshake::None,
@@ -217,8 +213,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             is_pq_initiator: false,
             current_pq_epoch: 0,
             pq_chains: Vec::new(),
-            pq_skipped_keys: HashMap::new(),
-            pq_skipped_key_timestamps: HashMap::new(),
+            pq_skipped_keys: SkippedKeys::new(),
             pending_pq_exchange: None,
             pending_pq_ciphertext: None,
             pq_pending_since: 0,
@@ -438,9 +433,9 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// # DoS Protection
     ///
     /// - A jump past `max_message_jump` is refused (CPU bound).
-    /// - At most `max_skipped_messages` skipped keys are kept; a full store drops its oldest keys
+    /// - At most `MAX_SKIPPED_MESSAGES` skipped keys are kept; a full store drops its oldest keys
     ///   and never refuses a message (memory bound, as libsignal's `MAX_MESSAGE_KEYS`).
-    /// - Keys older than `max_skipped_message_age_seconds` are cleaned up.
+    /// - Keys older than `MAX_SKIPPED_MESSAGE_AGE_SECONDS` are cleaned up.
     pub fn decrypt(
         &mut self,
         encrypted: &EncryptedRatchetMessage,
@@ -500,17 +495,15 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         now: u64,
     ) -> Result<Vec<u8>, String> {
         // Evicting every 100 received messages is cheap and keeps no expired key for long.
-        if self.receiving_chain_length.is_multiple_of(100)
-            && !(self.skipped_message_keys.is_empty() && self.pq_skipped_keys.is_empty())
-        {
-            self.evict_skipped_keys_older_than(limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS, now);
+        if self.receiving_chain_length.is_multiple_of(100) {
+            self.drop_expired_skipped_keys(now);
         }
 
         tracing::debug!(
             target: "crypto::double_ratchet",
             msg_num = %encrypted.message_number,
             current_recv_chain_len = %self.receiving_chain_length,
-            skipped_keys_count = %self.skipped_message_keys.len(),
+            skipped_keys_count = %self.skipped_keys.len(),
             "Decrypting message"
         );
 
@@ -520,8 +513,11 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         // with keys the peer never derived, and the stored key would then decrypt the message, so
         // the corruption would be committed. Until 2026-10-20 the step came first, and any
         // reordering across a DH turn ended the session (TODO 189).
-        if let Some(key) = self.take_skipped_key(&encrypted.dh_public_key, encrypted.message_number)
-        {
+        let position = ChainPosition {
+            number: encrypted.message_number,
+            chain: encrypted.dh_public_key,
+        };
+        if let Some(key) = self.skipped_keys.take(position) {
             let plaintext = self.decrypt_with_key(&key, encrypted, now)?;
             self.commit_pq_post_decrypt(encrypted, now);
             return Ok(plaintext);
@@ -535,24 +531,28 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         Self::refuse_long_jump(self.receiving_chain_length, encrypted, needs_ratchet)?;
 
         // 2. SkipMessageKeys, then the DH step. No bound on what is kept from the old chain: the
-        // store is brought back to `max_skipped_messages` below, by dropping its oldest keys
-        // (`make_room_for_skipped`), and `refuse_long_jump` bounds what is added meanwhile.
+        // store is brought back to `MAX_SKIPPED_MESSAGES` below, by dropping its oldest keys
+        // (`SkippedKeys::make_room`), and `refuse_long_jump` bounds what is added meanwhile.
         if needs_ratchet {
             if let Some(old_remote) = &self.remote_dh_public {
-                let old_chain = old_remote.as_ref().to_vec();
-                self.skip_receiving_keys(&old_chain, encrypted.previous_chain_length, 0, now)?;
-                self.remember_left_chain(old_chain);
+                let old_chain: [u8; 32] = old_remote
+                    .as_ref()
+                    .try_into()
+                    .map_err(|_| "The peer's ratchet key is not 32 bytes")?;
+                self.skip_receiving_keys(old_chain, encrypted.previous_chain_length, 0, now)?;
+                self.remember_left_chain(old_chain.to_vec());
             }
             let remote_dh_public = Self::bytes_to_kem_public_key(&encrypted.dh_public_key)?;
             self.perform_dh_ratchet(&remote_dh_public, identity_secret, now)?;
         }
 
         // 3. Up to the message's own key. A full store drops its oldest keys — including any just
-        // stored past the bound — and only the newest `max_skipped_messages` of this gap are kept.
+        // stored past the bound — and only the newest `MAX_SKIPPED_MESSAGES` of this gap are kept.
         let number = encrypted.message_number;
-        self.make_room_for_skipped(number.saturating_sub(self.receiving_chain_length));
-        let keep_from = number.saturating_sub(Self::max_skipped());
-        self.skip_receiving_keys(&encrypted.dh_public_key, number, keep_from, now)?;
+        let gap = number.saturating_sub(self.receiving_chain_length);
+        self.skipped_keys.make_room(gap as usize);
+        let keep_from = number.saturating_sub(limits::MAX_SKIPPED_MESSAGES);
+        self.skip_receiving_keys(encrypted.dh_public_key, number, keep_from, now)?;
         let key = self.next_receiving_key()?;
 
         let plaintext = self.decrypt_with_key(&key, encrypted, now)?;

@@ -6,112 +6,17 @@ use crate::utils::diagnostics::id_prefix;
 use zeroize::Zeroize;
 
 impl<P: CryptoProvider> DoubleRatchetSession<P> {
-    /// How many skipped keys a state keeps, classical and PQ each.
-    pub(super) fn max_skipped() -> u32 {
-        limits::MAX_SKIPPED_MESSAGES
-    }
-
-    /// Make room for `incoming` classical skipped keys by dropping the oldest stored ones (by
-    /// when they were stored, then by position).
-    ///
-    /// libsignal's `store_skipped_key` inserts the new key and drops the oldest of the chain
-    /// past `MAX_MESSAGE_KEYS`: a full store costs the oldest lost message, never the one that
-    /// arrived. Until 2026-11-12 ours refused the arriving message instead ("Too many skipped
-    /// messages"), and every later message with a gap on that state too, until the week-long
-    /// age-out (TODO 302). Called before the AEAD check: `decrypt` drops its copy when
-    /// the message does not open, so a forged header cannot evict anything.
-    pub(super) fn make_room_for_skipped(&mut self, incoming: u32) {
-        let max = Self::max_skipped() as usize;
-        let excess =
-            (self.skipped_message_keys.len() + (incoming as usize).min(max)).saturating_sub(max);
-        if excess == 0 {
-            return;
-        }
-        let mut slots: Vec<_> = self.skipped_message_keys.keys().cloned().collect();
-        slots.sort_by_key(|slot| {
-            (
-                self.skipped_key_timestamps.get(slot).copied().unwrap_or(0),
-                slot.1,
-            )
-        });
-        for slot in slots.into_iter().take(excess) {
-            self.skipped_message_keys.remove(&slot);
-            self.skipped_key_timestamps.remove(&slot);
-        }
-    }
-
-    /// The PQ half of `make_room_for_skipped`: oldest by when stored, then epoch, then index.
-    pub(super) fn make_room_for_pq_skipped(&mut self, incoming: usize) {
-        let max = Self::max_skipped() as usize;
-        let excess = (self.pq_skipped_keys.len() + incoming.min(max)).saturating_sub(max);
-        if excess == 0 {
-            return;
-        }
-        let mut slots: Vec<_> = self.pq_skipped_keys.keys().copied().collect();
-        slots.sort_by_key(|slot| {
-            (
-                self.pq_skipped_key_timestamps
-                    .get(slot)
-                    .copied()
-                    .unwrap_or(0),
-                slot.0,
-                slot.1,
-            )
-        });
-        for slot in slots.into_iter().take(excess) {
-            if let Some(mut key) = self.pq_skipped_keys.remove(&slot) {
-                key.zeroize();
-            }
-            self.pq_skipped_key_timestamps.remove(&slot);
-        }
-    }
-
-    /// Drop the skipped message keys older than `max_age_seconds`. The classical and PQ halves age
-    /// out on the same clock: a message too old for its classical key cannot be read with its PQ
-    /// key alone.
-    pub(super) fn evict_skipped_keys_older_than(&mut self, max_age_seconds: i64, now: u64) {
-        use tracing::debug;
-
-        let initial_count = self.skipped_message_keys.len();
-
-        // Collect keys to remove (avoids borrow conflict between two HashMaps)
-        let keys_to_remove: Vec<_> = self
-            .skipped_message_keys
-            .keys()
-            .filter(|key| match self.skipped_key_timestamps.get(*key) {
-                Some(&ts) => (now as i64 - ts as i64) >= max_age_seconds,
-                None => true, // no timestamp → remove
-            })
-            .cloned()
-            .collect();
-
-        for key in &keys_to_remove {
-            self.skipped_message_keys.remove(key);
-            self.skipped_key_timestamps.remove(key);
-        }
-
-        let pq_expired: Vec<_> = self
-            .pq_skipped_keys
-            .keys()
-            .filter(|key| match self.pq_skipped_key_timestamps.get(*key) {
-                Some(&ts) => (now as i64 - ts as i64) >= max_age_seconds,
-                None => true,
-            })
-            .cloned()
-            .collect();
-        for key in &pq_expired {
-            if let Some(mut k) = self.pq_skipped_keys.remove(key) {
-                k.zeroize();
-            }
-            self.pq_skipped_key_timestamps.remove(key);
-        }
-
-        let removed_count = initial_count - self.skipped_message_keys.len();
-        if removed_count > 0 {
-            debug!(
+    /// Drop the skipped keys that are too old at `now`. The classical and PQ halves age out on the
+    /// same clock: a message too old for its classical key cannot be read with its PQ key alone.
+    pub(super) fn drop_expired_skipped_keys(&mut self, now: u64) {
+        let removed = self.skipped_keys.drop_expired(now);
+        let pq_removed = self.pq_skipped_keys.drop_expired(now);
+        if removed + pq_removed > 0 {
+            tracing::debug!(
                 target: "crypto::double_ratchet",
-                removed = %removed_count,
-                remaining = %self.skipped_message_keys.len(),
+                removed = %removed,
+                pq_removed = %pq_removed,
+                remaining = %self.skipped_keys.len(),
                 "Cleaned up old skipped message keys"
             );
         }
@@ -126,7 +31,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         DrHealthSnapshot {
             messages_sent: self.sending_chain_length,
             messages_received: self.receiving_chain_length,
-            skipped_keys_count: self.skipped_message_keys.len(),
+            skipped_keys_count: self.skipped_keys.len(),
             // Was `pre_pq_root_key.is_none()`, which only the responder ever sets: every
             // initiator session — classical ones included — reported itself strengthened.
             is_pq_strengthened: self.pq_applied.unwrap_or(false),
@@ -166,7 +71,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             Some(k) => h.update(k.as_ref()),
             None => h.update([0u8]),
         }
-        h.update((self.skipped_message_keys.len() as u32).to_be_bytes());
+        h.update((self.skipped_keys.len() as u32).to_be_bytes());
         hex::encode(&h.finalize()[..8])
     }
 
@@ -210,28 +115,21 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         self.pq_authentication
     }
 
-    /// The kept key of a message that was passed over, taken out of the store.
-    pub(super) fn take_skipped_key(&mut self, chain: &[u8], number: u32) -> Option<P::AeadKey> {
-        let slot = (chain.to_vec(), number);
-        self.skipped_key_timestamps.remove(&slot);
-        self.skipped_message_keys.remove(&slot)
-    }
-
     /// Move the receiving chain, named by the peer's ratchet key `chain`, up to `until`, keeping
     /// the keys it passes from `keep_from` on.
     pub(super) fn skip_receiving_keys(
         &mut self,
-        chain: &[u8],
+        chain: [u8; 32],
         until: u32,
         keep_from: u32,
         now: u64,
     ) -> Result<(), String> {
         while self.receiving_chain_length < until {
-            let slot = (chain.to_vec(), self.receiving_chain_length);
+            let number = self.receiving_chain_length;
             let key = self.next_receiving_key()?;
-            if slot.1 >= keep_from {
-                self.skipped_key_timestamps.insert(slot.clone(), now);
-                self.skipped_message_keys.insert(slot, key);
+            if number >= keep_from {
+                self.skipped_keys
+                    .keep(ChainPosition { number, chain }, key, now);
             }
         }
         Ok(())
@@ -491,7 +389,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// activated: the peer's provisional state (if any) is superseded by the next proposal's fresh
     /// keypair, disambiguated by `ek_hash`.
     fn abandon_unanswered_pq_exchange(&mut self, now: u64) {
-        let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS as u64;
+        let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS;
         if self.pq_pending_since != 0
             && now.saturating_sub(self.pq_pending_since) > max_age
             && let Some(mut ex) = self.pending_pq_exchange.take()
@@ -776,15 +674,13 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             }
             return Ok(None);
         }
-        if let Some(key) = self.pq_skipped_keys.remove(&(epoch, index)) {
-            self.pq_skipped_key_timestamps.remove(&(epoch, index));
+        if let Some(key) = self.pq_skipped_keys.take(PqPosition { epoch, index }) {
             // Leaves `SecretBytes` the way a freshly stepped key arrives: as the `Vec` the caller
             // mixes and wipes.
             return Ok(Some(key.into_vec()));
         }
         let current = self.current_pq_epoch;
         let max_jump = limits::MAX_MESSAGE_JUMP;
-        let max_skipped = limits::MAX_SKIPPED_MESSAGES as usize;
         let chain = match self.pq_chains.iter_mut().find(|c| c.epoch == epoch) {
             Some(c) => &mut c.recv,
             None => match self.pending_pq_ciphertext.as_mut() {
@@ -817,9 +713,9 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                 chain.index
             ));
         }
-        // Only the newest `max_skipped` keys of the gap are kept, and a full store drops its
-        // oldest to make room — never refuses the message (`make_room_for_skipped`).
-        let keep_from = index.saturating_sub(max_skipped as u32);
+        // Only the newest `MAX_SKIPPED_MESSAGES` keys of the gap are kept, and a full store drops its
+        // oldest to make room — never refuses the message (`SkippedKeys::make_room`).
+        let keep_from = index.saturating_sub(limits::MAX_SKIPPED_MESSAGES);
         let mut kept = Vec::new();
         let found = loop {
             let (i, mut key) = Self::pq_chain_step(chain)?;
@@ -832,11 +728,10 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                 key.zeroize();
             }
         };
-        self.make_room_for_pq_skipped(kept.len());
-        for (i, key) in kept {
+        self.pq_skipped_keys.make_room(kept.len());
+        for (index, key) in kept {
             self.pq_skipped_keys
-                .insert((epoch, i), SecretBytes::new(key));
-            self.pq_skipped_key_timestamps.insert((epoch, i), now);
+                .keep(PqPosition { epoch, index }, SecretBytes::new(key), now);
         }
         Ok(Some(found))
     }
