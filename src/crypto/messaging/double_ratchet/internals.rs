@@ -805,13 +805,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
 
         // Reconstruct Associated Data: must mirror encrypt() exactly.
         // Decrypt uses contact_id as sender (= local_user_id on encrypt side) and vice versa.
-        let session_id_bytes: Vec<u8> = hex::decode(&self.session_id).map_err(|_| {
-            format!(
-                "AEAD decrypt: session_id '{}' is not valid hex — session may be corrupt; \
-                 re-initialise the session",
-                self.session_id
-            )
-        })?;
+        let session_id_bytes: Vec<u8> = hex::decode(&self.session_id)
+            .map_err(|_| "AEAD decrypt: the session id is not hex — the session is corrupt")?;
         let associated_data = associated_data(
             ad_version,
             &self.contact_id,

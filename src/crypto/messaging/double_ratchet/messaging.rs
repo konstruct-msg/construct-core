@@ -249,13 +249,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         // history). The session_id is derived from the shared X3DH root key so both sides compute
         // the same value. The header is fixed here, before the AEAD, so the AD and the message
         // carry the same fields.
-        let session_id_bytes: Vec<u8> = hex::decode(&self.session_id).map_err(|_| {
-            format!(
-                "AEAD encrypt: session_id '{}' is not valid hex — session may be corrupt; \
-                 re-initialise the session",
-                self.session_id
-            )
-        })?;
+        let session_id_bytes: Vec<u8> = hex::decode(&self.session_id)
+            .map_err(|_| "AEAD encrypt: the session id is not hex — the session is corrupt")?;
         let ad_version = self.ad_send_version();
         let pq_ratchet_field = self.take_outgoing_pq_field();
         let identity_proof_ciphertext = match &self.identity_proof {
