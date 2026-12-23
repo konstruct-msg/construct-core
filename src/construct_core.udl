@@ -1,4 +1,8 @@
 namespace construct_core {
+    /// The core's warnings and errors go to `log` from now on. Call it once, before the first other
+    /// call into the core: a line written earlier is lost. A second call replaces the first.
+    void set_core_log(CoreLog log);
+
     // Device ID functions
     string derive_device_id(bytes identity_public_key);
 
@@ -360,6 +364,28 @@ namespace construct_core {
         PowProgressCallback? progress_callback
     );
     boolean verify_pow(string challenge, PowSolution solution, u32 required_difficulty);
+};
+
+enum CoreLogLevel {
+    "Warning",
+    "Error",
+};
+
+[Error]
+enum CoreLogError {
+    "Failed",
+};
+
+/// The app's log, as the core writes to it. An ordinary conversation writes nothing.
+///
+/// Called from any thread, in the middle of the operation the line is about and under the core's
+/// lock: be quick, and do not call the core. A throw is ignored: a log that fails does not fail
+/// the message.
+callback interface CoreLog {
+    /// `area` is the part of the core, e.g. `crypto::lifecycle`. `line` holds no key material and
+    /// no text a person wrote; long identifiers are cut to eight characters.
+    [Throws=CoreLogError]
+    void write(CoreLogLevel level, string area, string line);
 };
 
 // ============================================================================

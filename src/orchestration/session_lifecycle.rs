@@ -781,7 +781,7 @@ impl SessionLifecycleManager {
             .get_mut(contact_id)
             .expect("the state that decrypted is held")
             .remove(index);
-        tracing::info!(
+        tracing::warn!(
             target: "crypto::lifecycle",
             contact_id = %contact_id,
             session_id = %crate::utils::diagnostics::id_prefix(promoted.session.session_id()),
@@ -1081,8 +1081,9 @@ impl SessionLifecycleManager {
             // A previous state of the retired epoch-granular PQ ratchet reads nothing a peer on
             // this build still sends; it is dropped rather than failing the current state with it.
             if u16::from(entry.state.suite_id) == crate::crypto::SuiteID::RETIRED_PQ_RATCHET_V1 {
-                tracing::info!(
+                tracing::warn!(
                     target: "crypto::session",
+                    contact_id = %contact_id,
                     "dropping a previous suite-3 state from the record (suite retired)"
                 );
                 continue;
@@ -1096,8 +1097,9 @@ impl SessionLifecycleManager {
             // peer writes on it arrives as an envelope it cannot be found by. Dropped, as a
             // retired suite's states are.
             if !self.client.has_session_envelope_pair(ratchet.session_id()) {
-                tracing::info!(
+                tracing::warn!(
                     target: "crypto::session",
+                    contact_id = %contact_id,
                     "dropping a previous state with no envelope keys (predates the envelope)"
                 );
                 continue;

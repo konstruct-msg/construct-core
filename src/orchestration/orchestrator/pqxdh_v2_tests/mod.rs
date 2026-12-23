@@ -305,6 +305,7 @@ fn deliver_envelope(
 }
 
 mod ageing;
+mod core_log;
 mod delivery;
 mod loss_window;
 mod opening;

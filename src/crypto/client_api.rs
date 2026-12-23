@@ -418,7 +418,7 @@ impl<P: CryptoProvider> Client<P> {
         pq: Option<&PqxdhInput<'_>>,
         now: u64,
     ) -> Result<(String, Vec<u8>), String> {
-        use tracing::{info, warn};
+        use tracing::{debug, info, warn};
         self.ensure_local_user_id_set()?;
 
         // If a session already exists it was created by the INITIATOR path (we sent
@@ -526,13 +526,12 @@ impl<P: CryptoProvider> Client<P> {
                     return Ok((session_id, plaintext));
                 }
                 Err(e) => {
-                    warn!(
+                    debug!(
                         target: "crypto::client",
                         contact_id = %contact_id,
                         prekey_index = idx,
                         error = %e,
-                        "Prekey {} failed, trying next",
-                        idx
+                        "prekey failed, trying the next"
                     );
                     last_err = e;
                 }
@@ -577,14 +576,10 @@ impl<P: CryptoProvider> Client<P> {
         plaintext_len: usize,
     ) -> Result<&mut DoubleRatchetSession<P>, String> {
         self.ensure_local_user_id_set()?;
-        let session = self.sessions.get_mut(contact_id).ok_or_else(|| {
-            tracing::error!(
-                target: "crypto::client",
-                contact_id = %contact_id,
-                "No session found for contact"
-            );
-            format!("No session with contact: {}", contact_id)
-        })?;
+        let session = self
+            .sessions
+            .get_mut(contact_id)
+            .ok_or_else(|| format!("No session with contact: {contact_id}"))?;
 
         tracing::debug!(
             target: "crypto::client",

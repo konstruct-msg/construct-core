@@ -163,12 +163,12 @@ impl Orchestrator {
         let owner = self
             .lifecycle
             .ratchet_key_owner(&contact_id, &error.ratchet_key);
-        tracing::info!(
+        tracing::warn!(
             target: "orchestration",
             contact_id = %contact_id,
             message_id = %error.message_id,
-            ?owner,
-            "decryption error received"
+            state = ?owner,
+            "the peer could not read a message of ours"
         );
 
         let mut actions = Vec::new();
@@ -436,12 +436,6 @@ impl Orchestrator {
                 .lifecycle
                 .import_session_bytes(&contact_id, &session_data)
         {
-            tracing::error!(
-                target: "orchestration",
-                contact_id = %contact_id,
-                error = %e,
-                "SessionInitCompleted: import_session_bytes failed — aborting session init"
-            );
             actions.push(Action::NotifyError {
                 code: "session_import_failed".to_string(),
                 message: format!("contact={}: {}", contact_id, e),
