@@ -14,8 +14,8 @@
 //! Parts are concatenated in that order. ML-DSA-65 is FIPS 204 from RustCrypto `ml-dsa`, the crate
 //! the server uses; the signing key is re-derived from its seed on every signature.
 
+use crate::crypto::Error;
 use crate::crypto::SecretBytes;
-use crate::error::CryptoError;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use ml_dsa::{
     B32, EncodedSignature, EncodedVerifyingKey, MlDsa65, Signature as MlDsaSignature,
@@ -67,23 +67,23 @@ pub fn keypair_from_seeds(
 }
 
 /// The public key of a private one.
-pub fn public_key(private_key: &SecretBytes) -> Result<Vec<u8>, CryptoError> {
+pub fn public_key(private_key: &SecretBytes) -> Result<Vec<u8>, Error> {
     let parts = PrivateParts::of(private_key)?;
     Ok(join_public(parts.ed25519_seed, parts.mldsa_public))
 }
 
 /// The ML-DSA-65 seed inside a private key, for a key derived from it
 /// (`KeyManager::kem_identity_seed`).
-pub(crate) fn mldsa_seed(private_key: &SecretBytes) -> Result<&[u8; SEED_LEN], CryptoError> {
+pub(crate) fn mldsa_seed(private_key: &SecretBytes) -> Result<&[u8; SEED_LEN], Error> {
     Ok(PrivateParts::of(private_key)?.mldsa_seed)
 }
 
-pub fn sign(private_key: &SecretBytes, message: &[u8]) -> Result<Vec<u8>, CryptoError> {
+pub fn sign(private_key: &SecretBytes, message: &[u8]) -> Result<Vec<u8>, Error> {
     let parts = PrivateParts::of(private_key)?;
     let ed25519 = SigningKey::from_bytes(parts.ed25519_seed).sign(message);
     let mldsa = MlDsaSigningKey::<MlDsa65>::from_seed(&B32::from(*parts.mldsa_seed))
         .try_sign(message)
-        .map_err(|e| CryptoError::SigningError(format!("ML-DSA-65 signing failed: {e}")))?;
+        .map_err(|e| Error::Signing(format!("ML-DSA-65 signing failed: {e}")))?;
 
     let mut signature = Vec::with_capacity(SIGNATURE_LEN);
     signature.extend_from_slice(&ed25519.to_bytes());
@@ -92,29 +92,23 @@ pub fn sign(private_key: &SecretBytes, message: &[u8]) -> Result<Vec<u8>, Crypto
 }
 
 /// `Ok` only when both halves verify.
-pub fn verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), CryptoError> {
+pub fn verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), Error> {
     let (ed25519_public, mldsa_public) =
         split::<ED25519_PUBLIC_LEN, MLDSA_PUBLIC_LEN>(public_key, "public key")?;
     let (ed25519_signature, mldsa_signature) =
         split::<ED25519_SIGNATURE_LEN, MLDSA_SIGNATURE_LEN>(signature, "signature")?;
 
     VerifyingKey::from_bytes(ed25519_public)
-        .map_err(|e| CryptoError::InvalidInputError(format!("Invalid Ed25519 public key: {e}")))?
+        .map_err(|e| Error::InvalidInput(format!("Invalid Ed25519 public key: {e}")))?
         .verify(message, &Signature::from_bytes(ed25519_signature))
-        .map_err(|e| {
-            CryptoError::SignatureVerificationError(format!("Ed25519 verification failed: {e}"))
-        })?;
+        .map_err(|e| Error::SignatureVerification(format!("Ed25519 verification failed: {e}")))?;
 
     let mldsa_signature =
         MlDsaSignature::<MlDsa65>::decode(&EncodedSignature::<MlDsa65>::from(*mldsa_signature))
-            .ok_or_else(|| {
-                CryptoError::InvalidInputError("Invalid ML-DSA-65 signature encoding".into())
-            })?;
+            .ok_or_else(|| Error::InvalidInput("Invalid ML-DSA-65 signature encoding".into()))?;
     MlDsaVerifyingKey::<MlDsa65>::decode(&EncodedVerifyingKey::<MlDsa65>::from(*mldsa_public))
         .verify(message, &mldsa_signature)
-        .map_err(|e| {
-            CryptoError::SignatureVerificationError(format!("ML-DSA-65 verification failed: {e}"))
-        })
+        .map_err(|e| Error::SignatureVerification(format!("ML-DSA-65 verification failed: {e}")))
 }
 
 struct PrivateParts<'a> {
@@ -124,7 +118,7 @@ struct PrivateParts<'a> {
 }
 
 impl<'a> PrivateParts<'a> {
-    fn of(private_key: &'a SecretBytes) -> Result<Self, CryptoError> {
+    fn of(private_key: &'a SecretBytes) -> Result<Self, Error> {
         let (ed25519_seed, rest) = split::<SEED_LEN, { SEED_LEN + MLDSA_PUBLIC_LEN }>(
             private_key.expose(),
             "private key",
@@ -142,12 +136,12 @@ impl<'a> PrivateParts<'a> {
 fn split<'a, const A: usize, const B: usize>(
     bytes: &'a [u8],
     what: &str,
-) -> Result<(&'a [u8; A], &'a [u8; B]), CryptoError> {
+) -> Result<(&'a [u8; A], &'a [u8; B]), Error> {
     bytes
         .split_first_chunk::<A>()
         .and_then(|(first, rest)| Some((first, rest.try_into().ok()?)))
         .ok_or_else(|| {
-            CryptoError::InvalidInputError(format!(
+            Error::InvalidInput(format!(
                 "Hybrid {what} must be {} bytes, got {}",
                 A + B,
                 bytes.len()

@@ -18,7 +18,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::error::CryptoError;
+use crate::crypto::Error;
 
 const TAG_DOMAIN: &[u8] = b"konstruct/sealed-copy/v1";
 const ID_DOMAIN: &[u8] = b"konstruct/sealed-id/v1";
@@ -41,9 +41,9 @@ impl SealedCopyName {
     ///
     /// No bytes are refused: every copy named after nothing would be one copy to the server, and
     /// all but the first would be dropped as its repeats.
-    pub fn of(message: &[u8]) -> Result<Self, CryptoError> {
+    pub fn of(message: &[u8]) -> Result<Self, Error> {
         if message.is_empty() {
-            return Err(CryptoError::InvalidInputError(
+            return Err(Error::InvalidInput(
                 "a sealed copy is named after its message, and this one is empty".to_string(),
             ));
         }

@@ -14,6 +14,9 @@
 /// CryptoProvider trait для crypto-agility
 pub mod provider;
 
+/// The one error of this layer.
+pub(crate) mod error;
+
 /// Key Agreement protocols (X3DH, PQ-X3DH)
 pub mod handshake;
 
@@ -101,19 +104,17 @@ pub mod hybrid_signature;
 // Re-exports для удобства
 // ============================================================================
 
+pub use error::{Error, Result};
 pub use provider::CryptoProvider;
 
 /// Suite ID with validation, shared with the wire format
 pub use crate::suite_id::{InvalidSuiteId, SuiteID};
 
 /// A 32-byte key out of a slice, or an `InvalidInputError` naming `what` and the length it got.
-pub(crate) fn as_key32(bytes: &[u8], what: &str) -> Result<[u8; 32], crate::error::CryptoError> {
-    bytes.try_into().map_err(|_| {
-        crate::error::CryptoError::InvalidInputError(format!(
-            "{what} must be 32 bytes, got {}",
-            bytes.len()
-        ))
-    })
+pub(crate) fn as_key32(bytes: &[u8], what: &str) -> Result<[u8; 32]> {
+    bytes
+        .try_into()
+        .map_err(|_| Error::InvalidInput(format!("{what} must be 32 bytes, got {}", bytes.len())))
 }
 
 /// Equal length and equal bytes, without returning at the first difference.

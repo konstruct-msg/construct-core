@@ -19,14 +19,14 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::SecretBytes;
 use crate::crypto::hybrid_signature;
-use crate::utils::error::{ConstructError, Result};
+use crate::crypto::{Error, Result};
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /// Generate a BIP39 mnemonic with the given word count (12 or 24).
 pub fn generate_mnemonic(word_count: u8) -> Result<String> {
     let mnemonic = Mnemonic::generate(word_count as usize)
-        .map_err(|e| ConstructError::InternalError(format!("BIP39 generate failed: {e}")))?;
+        .map_err(|e| Error::InvalidInput(format!("BIP39 generate failed: {e}")))?;
     Ok(mnemonic.to_string())
 }
 
@@ -40,7 +40,7 @@ pub fn validate_mnemonic(mnemonic: &str) -> bool {
 pub fn mnemonic_to_seed(mnemonic: &str) -> Result<[u8; 64]> {
     let m: Mnemonic = mnemonic
         .parse()
-        .map_err(|e| ConstructError::InternalError(format!("Invalid mnemonic: {e}")))?;
+        .map_err(|e| Error::InvalidInput(format!("mnemonic: {e}")))?;
     Ok(m.to_seed(""))
 }
 
@@ -49,7 +49,7 @@ pub fn mnemonic_to_seed(mnemonic: &str) -> Result<[u8; 64]> {
 /// Derivation: SLIP-0010, path m/44'/0'/0'/0'/0' (all hardened — required for Ed25519).
 fn ed25519_half(seed: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     if seed.len() < 16 {
-        return Err(ConstructError::InternalError(format!(
+        return Err(Error::InvalidInput(format!(
             "Seed too short: {} bytes (need ≥ 16)",
             seed.len()
         )));
@@ -120,7 +120,7 @@ pub fn sign_recovery_setup(
 ) -> Result<RecoverySigned> {
     let (private_key, public_key) = derive_hybrid_recovery_key(mnemonic)?;
     let message = trust::setup_signable(account_id, timestamp, &public_key)
-        .map_err(|_| ConstructError::InvalidInput("recovery setup does not fit".into()))?;
+        .map_err(|_| Error::InvalidInput("recovery setup does not fit".into()))?;
     sign_hybrid(private_key, public_key, &message)
 }
 
@@ -140,7 +140,7 @@ pub fn sign_recovery_claim(
         verifying_key,
         identity_public,
     )
-    .map_err(|_| ConstructError::InvalidInput("recovery claim does not fit".into()))?;
+    .map_err(|_| Error::InvalidInput("recovery claim does not fit".into()))?;
     sign_hybrid(private_key, public_key, &message)
 }
 
@@ -149,8 +149,7 @@ fn sign_hybrid(
     public_key: Vec<u8>,
     message: &[u8],
 ) -> Result<RecoverySigned> {
-    let signature = hybrid_signature::sign(&private_key, message)
-        .map_err(|e| ConstructError::InternalError(format!("recovery signature: {e}")))?;
+    let signature = hybrid_signature::sign(&private_key, message)?;
     Ok(RecoverySigned {
         public_key,
         signature,

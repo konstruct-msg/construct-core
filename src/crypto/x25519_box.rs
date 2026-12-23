@@ -19,8 +19,8 @@ use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
+use crate::crypto::Error;
 use crate::crypto::{aead_box, as_key32};
-use crate::error::CryptoError;
 
 const EPH_LEN: usize = 32;
 
@@ -48,10 +48,7 @@ impl Domain {
 }
 
 /// Seal bytes to an X25519 public key, anonymously.
-pub fn seal_to_x25519_public(
-    plaintext: &[u8],
-    recipient_public: &[u8],
-) -> Result<Vec<u8>, CryptoError> {
+pub fn seal_to_x25519_public(plaintext: &[u8], recipient_public: &[u8]) -> Result<Vec<u8>, Error> {
     seal_in_domain(plaintext, recipient_public, &SEALED)
 }
 
@@ -59,7 +56,7 @@ pub(crate) fn seal_in_domain(
     plaintext: &[u8],
     recipient_public: &[u8],
     domain: &Domain,
-) -> Result<Vec<u8>, CryptoError> {
+) -> Result<Vec<u8>, Error> {
     let recipient = PublicKey::from(as_key32(recipient_public, "recipient public key")?);
     let mut seed = Zeroizing::new([0; 32]);
     OsRng.fill_bytes(seed.as_mut());
@@ -67,7 +64,7 @@ pub(crate) fn seal_in_domain(
     let key = domain.key(ephemeral.diffie_hellman(&recipient).as_bytes());
 
     let sealed = aead_box::seal(&key, b"", plaintext)
-        .map_err(|_| CryptoError::AeadEncryptionError("sealed box seal failed".into()))?;
+        .map_err(|_| Error::Encryption("sealed box seal failed".into()))?;
     Ok([PublicKey::from(&ephemeral).as_bytes(), sealed.as_slice()].concat())
 }
 
@@ -77,10 +74,7 @@ pub(crate) fn seal_in_domain(
 /// also how a caller holding several boxes finds the one that is its own, by trying each.
 /// That is a supported use: an X25519 and a ChaCha20-Poly1305 open per box, over units of
 /// devices.
-pub fn open_with_x25519_secret(
-    sealed_box: &[u8],
-    our_secret: &[u8],
-) -> Result<Vec<u8>, CryptoError> {
+pub fn open_with_x25519_secret(sealed_box: &[u8], our_secret: &[u8]) -> Result<Vec<u8>, Error> {
     open_in_domain(sealed_box, our_secret, &SEALED)
 }
 
@@ -88,20 +82,17 @@ pub(crate) fn open_in_domain(
     sealed_box: &[u8],
     our_secret: &[u8],
     domain: &Domain,
-) -> Result<Vec<u8>, CryptoError> {
+) -> Result<Vec<u8>, Error> {
     let (ephemeral, sealed) = sealed_box
         .split_first_chunk::<EPH_LEN>()
         .filter(|(_, sealed)| sealed.len() >= aead_box::OVERHEAD)
         .ok_or_else(|| {
-            CryptoError::InvalidInputError(format!(
-                "sealed box too short: {} bytes",
-                sealed_box.len()
-            ))
+            Error::InvalidInput(format!("sealed box too short: {} bytes", sealed_box.len()))
         })?;
     let ours = StaticSecret::from(as_key32(our_secret, "private key")?);
     let shared = ours.diffie_hellman(&PublicKey::from(*ephemeral));
     aead_box::open(&domain.key(shared.as_bytes()), b"", sealed)
-        .map_err(|_| CryptoError::AeadDecryptionError("sealed box open failed".into()))
+        .map_err(|_| Error::Decryption("sealed box open failed".into()))
 }
 
 #[cfg(test)]
@@ -166,7 +157,7 @@ mod tests {
             assert!(
                 matches!(
                     open_with_x25519_secret(&vec![0u8; len], &recipient_priv),
-                    Err(CryptoError::InvalidInputError(_))
+                    Err(Error::InvalidInput(_))
                 ),
                 "{len} bytes were not refused as too short"
             );

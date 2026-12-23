@@ -70,7 +70,7 @@ pub struct DecryptionError {
 /// Failure to open a box with this device's identity, before any session decision.
 #[derive(Debug)]
 pub(crate) enum BoxOpenError {
-    IdentityUnavailable(crate::utils::error::ConstructError),
+    IdentityUnavailable(crate::crypto::Error),
     Unreadable(String),
 }
 

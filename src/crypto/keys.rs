@@ -7,7 +7,7 @@ use crate::cfe::{
 use crate::crypto::CryptoProvider;
 use crate::crypto::SuiteID;
 use crate::crypto::handshake::signing;
-use crate::utils::error::{ConstructError, Result};
+use crate::crypto::{Error, Result};
 use ed25519_dalek::SigningKey;
 use rand::RngCore;
 use std::collections::HashMap;
@@ -204,8 +204,8 @@ impl<P: CryptoProvider> KeyManager<P> {
 
     /// Инициализировать с новыми ключами
     pub fn initialize(&mut self, now: u64) -> Result<()> {
-        self.identity_key = Some(P::generate_kem_keys().map_err(ConstructError::Crypto)?);
-        self.signing_key = Some(P::generate_signature_keys().map_err(ConstructError::Crypto)?);
+        self.identity_key = Some(P::generate_kem_keys()?);
+        self.signing_key = Some(P::generate_signature_keys()?);
         self.current_signed_prekey = Some(self.generate_signed_prekey(now)?);
         Ok(())
     }
@@ -220,16 +220,13 @@ impl<P: CryptoProvider> KeyManager<P> {
     ) -> Result<()> {
         // Создать ключи из байтов
         let identity_secret = P::kem_private_key_from_bytes(identity_secret_bytes);
-        let identity_public =
-            P::from_private_key_to_public_key(&identity_secret).map_err(ConstructError::Crypto)?;
+        let identity_public = P::from_private_key_to_public_key(&identity_secret)?;
 
         let signing_secret = P::signature_private_key_from_bytes(signing_secret_bytes);
-        let signing_public =
-            P::from_signature_private_to_public(&signing_secret).map_err(ConstructError::Crypto)?;
+        let signing_public = P::from_signature_private_to_public(&signing_secret)?;
 
         let prekey_secret = P::kem_private_key_from_bytes(prekey_secret_bytes);
-        let prekey_public =
-            P::from_private_key_to_public_key(&prekey_secret).map_err(ConstructError::Crypto)?;
+        let prekey_public = P::from_private_key_to_public_key(&prekey_secret)?;
 
         // Сохранить ключи
         self.identity_key = Some((identity_secret, identity_public));
@@ -297,38 +294,33 @@ impl<P: CryptoProvider> KeyManager<P> {
 
     /// Получить identity public key
     pub fn identity_public_key(&self) -> Result<&P::KemPublicKey> {
-        self.identity_key.as_ref().map(|k| &k.1).ok_or_else(|| {
-            ConstructError::Crypto(crate::error::CryptoError::Other(
-                "Identity key not initialized".to_string(),
-            ))
-        })
+        self.identity_key
+            .as_ref()
+            .map(|k| &k.1)
+            .ok_or_else(|| Error::KeyNotHeld("identity key".into()))
     }
 
     /// Получить identity secret key
     pub fn identity_secret_key(&self) -> Result<&P::KemPrivateKey> {
-        self.identity_key.as_ref().map(|k| &k.0).ok_or_else(|| {
-            ConstructError::Crypto(crate::error::CryptoError::Other(
-                "Identity key not initialized".to_string(),
-            ))
-        })
+        self.identity_key
+            .as_ref()
+            .map(|k| &k.0)
+            .ok_or_else(|| Error::KeyNotHeld("identity key".into()))
     }
 
     /// Получить verifying key
     pub fn verifying_key(&self) -> Result<&P::SignaturePublicKey> {
-        self.signing_key.as_ref().map(|k| &k.1).ok_or_else(|| {
-            ConstructError::Crypto(crate::error::CryptoError::Other(
-                "Signing key not initialized".to_string(),
-            ))
-        })
+        self.signing_key
+            .as_ref()
+            .map(|k| &k.1)
+            .ok_or_else(|| Error::KeyNotHeld("signing key".into()))
     }
 
     /// Получить текущий signed prekey
     pub fn current_signed_prekey(&self) -> Result<&PrekeyStore<P>> {
-        self.current_signed_prekey.as_ref().ok_or_else(|| {
-            ConstructError::Crypto(crate::error::CryptoError::Other(
-                "No signed prekey available".to_string(),
-            ))
-        })
+        self.current_signed_prekey
+            .as_ref()
+            .ok_or_else(|| Error::KeyNotHeld("signed prekey".into()))
     }
 
     /// Return the current signed pre-key ID, or None if not initialized.
@@ -338,18 +330,17 @@ impl<P: CryptoProvider> KeyManager<P> {
 
     /// A new signed prekey with the next id, signed by the identity signing key.
     fn generate_signed_prekey(&mut self, now: u64) -> Result<PrekeyStore<P>> {
-        let (signing_key, _) = self.signing_key.as_ref().ok_or_else(|| {
-            ConstructError::Crypto(crate::error::CryptoError::Other(
-                "Signing key not initialized".to_string(),
-            ))
-        })?;
-        let key_pair = P::generate_kem_keys().map_err(ConstructError::Crypto)?;
+        let (signing_key, _) = self
+            .signing_key
+            .as_ref()
+            .ok_or_else(|| Error::KeyNotHeld("signing key".into()))?;
+        let key_pair = P::generate_kem_keys()?;
 
         // The prologue names the protocol and the suite, against key substitution.
         let suite_id = SuiteID::from_u16_unchecked(P::suite_id()); // the provider guarantees it
         let mut message = build_prologue(suite_id);
         message.extend_from_slice(key_pair.1.as_ref());
-        let signature = P::sign(signing_key, &message).map_err(ConstructError::Crypto)?;
+        let signature = P::sign(signing_key, &message)?;
 
         let key_id = self.next_prekey_id;
         self.next_prekey_id = self.next_prekey_id.saturating_add(1);
@@ -496,13 +487,12 @@ impl<P: CryptoProvider> KeyManager<P> {
 
     /// Подписать данные
     pub fn sign(&self, data: &[u8]) -> Result<Vec<u8>> {
-        let (signing_key, _) = self.signing_key.as_ref().ok_or_else(|| {
-            ConstructError::Crypto(crate::error::CryptoError::Other(
-                "Signing key not initialized".to_string(),
-            ))
-        })?;
+        let (signing_key, _) = self
+            .signing_key
+            .as_ref()
+            .ok_or_else(|| Error::KeyNotHeld("signing key".into()))?;
 
-        P::sign(signing_key, data).map_err(ConstructError::Crypto)
+        P::sign(signing_key, data)
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -547,7 +537,7 @@ impl<P: CryptoProvider> KeyManager<P> {
             return Ok(public);
         }
         let private = self.hybrid_sig_priv.as_ref().unwrap();
-        crate::crypto::hybrid_signature::public_key(private).map_err(ConstructError::Crypto)
+        crate::crypto::hybrid_signature::public_key(private)
     }
 
     /// Return the hybrid public key if one has been ensured/generated, else None.
@@ -560,12 +550,11 @@ impl<P: CryptoProvider> KeyManager<P> {
     /// Sign with the hybrid key (if present). Returns 3373 B hybrid signature.
     /// The caller must have called ensure first (or this returns error).
     pub fn sign_hybrid(&self, message: &[u8]) -> Result<Vec<u8>> {
-        let priv_key = self.hybrid_sig_priv.as_ref().ok_or_else(|| {
-            ConstructError::Crypto(crate::error::CryptoError::Other(
-                "Hybrid signature key not initialized (call ensure first)".to_string(),
-            ))
-        })?;
-        crate::crypto::hybrid_signature::sign(priv_key, message).map_err(ConstructError::Crypto)
+        let priv_key = self
+            .hybrid_sig_priv
+            .as_ref()
+            .ok_or_else(|| Error::KeyNotHeld("hybrid signature key".into()))?;
+        crate::crypto::hybrid_signature::sign(priv_key, message)
     }
 
     /// Ensure the hybrid key (if needed) and return a hybrid signature over the
@@ -582,13 +571,11 @@ impl<P: CryptoProvider> KeyManager<P> {
     pub fn set_hybrid_signature_private(&mut self, priv_bytes: Vec<u8>) -> Result<()> {
         // Validate size early.
         if priv_bytes.len() != crate::crypto::hybrid_signature::PRIVATE_KEY_LEN {
-            return Err(ConstructError::Crypto(
-                crate::error::CryptoError::InvalidInputError(format!(
-                    "hybrid sig priv size {} != {}",
-                    priv_bytes.len(),
-                    crate::crypto::hybrid_signature::PRIVATE_KEY_LEN
-                )),
-            ));
+            return Err(Error::InvalidInput(format!(
+                "hybrid sig priv size {} != {}",
+                priv_bytes.len(),
+                crate::crypto::hybrid_signature::PRIVATE_KEY_LEN
+            )));
         }
         self.hybrid_sig_priv = Some(priv_bytes.into());
         Ok(())
@@ -609,28 +596,24 @@ impl<P: CryptoProvider> KeyManager<P> {
     /// carried by restore. The X25519 identity would not do as the source: a quantum adversary
     /// recovers it from its public half, and this key with it.
     fn kem_identity_seed(&self) -> Result<crate::crypto::SecretBytes> {
-        let hybrid = self.hybrid_sig_priv.as_ref().ok_or_else(|| {
-            ConstructError::Crypto(crate::error::CryptoError::Other(
-                "KEM identity: no hybrid signature key to derive it from".to_string(),
-            ))
-        })?;
-        let mldsa_seed =
-            crate::crypto::hybrid_signature::mldsa_seed(hybrid).map_err(ConstructError::Crypto)?;
+        let hybrid = self
+            .hybrid_sig_priv
+            .as_ref()
+            .ok_or_else(|| Error::KeyNotHeld("KEM identity: hybrid signature key".into()))?;
+        let mldsa_seed = crate::crypto::hybrid_signature::mldsa_seed(hybrid)?;
         let seed = P::hkdf_derive_key(
             &[],
             mldsa_seed,
             KEM_IDENTITY_SEED_INFO,
             crate::crypto::pq_x3dh::MLKEM_SEED_SIZE,
-        )
-        .map_err(ConstructError::Crypto)?;
+        )?;
         Ok(crate::crypto::SecretBytes::from(seed))
     }
 
     /// This device's ML-KEM-1024 identity public key (1568 bytes); see `kem_identity_seed`.
     pub fn kem_identity_public(&self) -> Result<Vec<u8>> {
         let seed = self.kem_identity_seed()?;
-        crate::crypto::pq_x3dh::mlkem1024_public_from_seed(seed.expose())
-            .map_err(|e| ConstructError::Crypto(crate::error::CryptoError::Other(e)))
+        crate::crypto::pq_x3dh::mlkem1024_public_from_seed(seed.expose()).map_err(Error::Kem)
     }
 
     /// Decapsulate a responder's answer to this device's KEM identity key. A ciphertext for
@@ -640,8 +623,7 @@ impl<P: CryptoProvider> KeyManager<P> {
         ciphertext: &[u8],
     ) -> Result<crate::crypto::SecretBytes> {
         let seed = self.kem_identity_seed()?;
-        crate::crypto::pq_x3dh::mlkem1024_decapsulate(seed.expose(), ciphertext)
-            .map_err(|e| ConstructError::Crypto(crate::error::CryptoError::Other(e)))
+        crate::crypto::pq_x3dh::mlkem1024_decapsulate(seed.expose(), ciphertext).map_err(Error::Kem)
     }
 
     // ── Kyber prekeys (ML-KEM-1024, PQXDH v2) ─────────────────────────────────
@@ -666,7 +648,7 @@ impl<P: CryptoProvider> KeyManager<P> {
         &self,
         prekey: &crate::crypto::kyber_prekeys::KyberPrekey,
     ) -> Result<crate::crypto::kyber_prekeys::KyberPrekeyUpload> {
-        let public_key = prekey.public_key().map_err(Self::crypto_err)?;
+        let public_key = prekey.public_key().map_err(Error::Kem)?;
         let message = crate::crypto::kyber_prekey_auth::kyber_prekey_sign_message_v2(
             prekey.created_at,
             &public_key,
@@ -674,8 +656,8 @@ impl<P: CryptoProvider> KeyManager<P> {
         let (signing_key, _) = self
             .signing_key
             .as_ref()
-            .ok_or_else(|| Self::crypto_err("Signing key not initialized".to_string()))?;
-        let signature = P::sign(signing_key, &message).map_err(ConstructError::Crypto)?;
+            .ok_or_else(|| Error::KeyNotHeld("signing key".into()))?;
+        let signature = P::sign(signing_key, &message)?;
         let hybrid_signature = self.sign_hybrid(&message)?;
         Ok(crate::crypto::kyber_prekeys::KyberPrekeyUpload {
             key_id: prekey.key_id,
@@ -696,7 +678,7 @@ impl<P: CryptoProvider> KeyManager<P> {
         let keys = self
             .kyber_prekeys
             .generate_otpks(count, now)
-            .map_err(Self::crypto_err)?;
+            .map_err(Error::Kem)?;
         keys.iter().map(|k| self.kyber_prekey_upload(k)).collect()
     }
 
@@ -724,7 +706,7 @@ impl<P: CryptoProvider> KeyManager<P> {
         let prekey = self
             .kyber_prekeys
             .begin_spk_rotation(now)
-            .map_err(Self::crypto_err)?;
+            .map_err(Error::Kem)?;
         self.kyber_prekey_upload(&prekey)
     }
 
@@ -763,8 +745,8 @@ impl<P: CryptoProvider> KeyManager<P> {
             self.decapsulate_named_kyber_prekey(key_id, ciphertext)
         };
         secret
-            .map_err(Self::crypto_err)?
-            .ok_or_else(|| Self::crypto_err(format!("Kyber prekey {key_id} not held")))
+            .map_err(Error::Kem)?
+            .ok_or_else(|| Error::KeyNotHeld(format!("Kyber prekey {key_id}")))
     }
 
     /// Decapsulate with the exact key named by a handshake. No fallback to the current SPK.
@@ -824,20 +806,12 @@ impl<P: CryptoProvider> KeyManager<P> {
     /// Checked before a key is generated, so a refusal leaves no unsigned key in the store.
     fn require_hybrid_key(&self) -> Result<()> {
         if self.hybrid_signature_public_key().is_none() {
-            return Err(Self::crypto_err(
-                "hybrid identity key missing: call ensure_hybrid_signature_key and persist the \
-                 private keys before generating Kyber prekeys"
-                    .to_string(),
+            return Err(Error::KeyNotHeld(
+                "hybrid identity key, which signs Kyber prekeys,".into(),
             ));
         }
         Ok(())
     }
-
-    fn crypto_err(message: String) -> ConstructError {
-        ConstructError::Crypto(crate::error::CryptoError::Other(message))
-    }
-
-    // Non-pq stubs (no-op / None) so call sites in export/import don't need per-cfg.
 
     /// Count the initialized device's current X25519 signed prekey and its archived ones.
     #[cfg(test)]
@@ -858,7 +832,7 @@ impl<P: CryptoProvider> KeyManager<P> {
     pub(crate) fn restore_pending_prekey(&mut self, record: cfe::CfeStoredSpkV1) -> Result<()> {
         let key_id = record.spk_id;
         let secret = P::kem_private_key_from_bytes(record.spk_priv.into_vec());
-        let public = P::from_private_key_to_public_key(&secret).map_err(ConstructError::Crypto)?;
+        let public = P::from_private_key_to_public_key(&secret)?;
         self.pending_signed_prekey = Some(PrekeyStore {
             key_pair: (secret, public),
             signature: record.spk_sig.into_vec(),
@@ -891,7 +865,7 @@ impl<P: CryptoProvider> KeyManager<P> {
             return Ok(());
         }
         let secret = P::kem_private_key_from_bytes(spk_priv_bytes);
-        let public = P::from_private_key_to_public_key(&secret).map_err(ConstructError::Crypto)?;
+        let public = P::from_private_key_to_public_key(&secret)?;
         self.old_prekeys.insert(
             key_id,
             PrekeyStore {
@@ -918,8 +892,7 @@ impl<P: CryptoProvider> KeyManager<P> {
     pub fn generate_one_time_prekeys(&mut self, count: u32) -> Result<Vec<(u32, Vec<u8>)>> {
         let mut result = Vec::with_capacity(count as usize);
         for _ in 0..count {
-            let (private_key, public_key) =
-                P::generate_kem_keys().map_err(ConstructError::Crypto)?;
+            let (private_key, public_key) = P::generate_kem_keys()?;
             let key_id = self.next_otpk_id;
             self.next_otpk_id = self.next_otpk_id.wrapping_add(1);
             let public_bytes = public_key.as_ref().to_vec();
@@ -1080,11 +1053,10 @@ impl<P: CryptoProvider> KeyManager<P> {
 
     /// Получить signing key для экспорта
     pub fn signing_secret_key(&self) -> Result<&P::SignaturePrivateKey> {
-        self.signing_key.as_ref().map(|k| &k.0).ok_or_else(|| {
-            ConstructError::Crypto(crate::error::CryptoError::Other(
-                "Signing key not initialized".to_string(),
-            ))
-        })
+        self.signing_key
+            .as_ref()
+            .map(|k| &k.0)
+            .ok_or_else(|| Error::KeyNotHeld("signing key".into()))
     }
 
     /// Raw bytes of the Ed25519 signing secret key.

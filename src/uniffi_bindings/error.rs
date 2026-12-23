@@ -69,18 +69,6 @@ impl From<crate::pow::PowError> for CryptoError {
     }
 }
 
-impl From<crate::error::CryptoError> for CryptoError {
-    fn from(err: crate::error::CryptoError) -> Self {
-        match err {
-            crate::error::CryptoError::InvalidKeyData => CryptoError::InvalidKeyData,
-            crate::error::CryptoError::InvalidCiphertext => CryptoError::InvalidCiphertext,
-            e => CryptoError::SessionInitializationFailed {
-                detail: e.to_string(),
-            },
-        }
-    }
-}
-
 /// Build a `SerializationFailed` that carries the underlying error's detail so an
 /// otherwise-opaque CFE/serde failure becomes diagnosable in client logs — e.g. the
 /// exact `CfeError` variant (`ChecksumMismatch` vs `DeserializeFailed`

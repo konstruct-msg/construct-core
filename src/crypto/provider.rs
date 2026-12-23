@@ -1,7 +1,7 @@
 //! `CryptoProvider`: the primitives the X25519 handshake and ratchet are written over.
 
+use crate::crypto::Error;
 use crate::crypto::aead_box::NONCE_LEN;
-use crate::error::CryptoError;
 use core::fmt::Debug;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -17,12 +17,12 @@ pub trait CryptoProvider: Clone + Send + Sync + 'static {
     type AeadKey: AsRef<[u8]> + Debug + Clone + Default + Zeroize + ZeroizeOnDrop + 'static;
 
     /// Generates a new KEM key pair.
-    fn generate_kem_keys() -> Result<(Self::KemPrivateKey, Self::KemPublicKey), CryptoError>;
+    fn generate_kem_keys() -> Result<(Self::KemPrivateKey, Self::KemPublicKey), Error>;
 
     /// Derives a KEM public key from a KEM private key.
     fn from_private_key_to_public_key(
         private_key: &Self::KemPrivateKey,
-    ) -> Result<Self::KemPublicKey, CryptoError>;
+    ) -> Result<Self::KemPublicKey, Error>;
 
     /// Creates a KEM public key from raw bytes
     fn kem_public_key_from_bytes(bytes: Vec<u8>) -> Self::KemPublicKey;
@@ -41,31 +41,28 @@ pub trait CryptoProvider: Clone + Send + Sync + 'static {
 
     /// Generates a new Signature key pair.
     fn generate_signature_keys()
-    -> Result<(Self::SignaturePrivateKey, Self::SignaturePublicKey), CryptoError>;
+    -> Result<(Self::SignaturePrivateKey, Self::SignaturePublicKey), Error>;
 
     /// Derives a Signature public key from a Signature private key.
     fn from_signature_private_to_public(
         private_key: &Self::SignaturePrivateKey,
-    ) -> Result<Self::SignaturePublicKey, CryptoError>;
+    ) -> Result<Self::SignaturePublicKey, Error>;
 
     /// Signs a message with the given private key.
-    fn sign(
-        private_key: &Self::SignaturePrivateKey,
-        message: &[u8],
-    ) -> Result<Vec<u8>, CryptoError>;
+    fn sign(private_key: &Self::SignaturePrivateKey, message: &[u8]) -> Result<Vec<u8>, Error>;
 
     /// Verifies a signature with the given public key.
     fn verify(
         public_key: &Self::SignaturePublicKey,
         message: &[u8],
         signature: &[u8],
-    ) -> Result<(), CryptoError>;
+    ) -> Result<(), Error>;
 
     /// Decapsulates a shared secret using the recipient's KEM private key and the encapsulated ciphertext.
     fn kem_decapsulate(
         private_key: &Self::KemPrivateKey,
         ciphertext: &[u8],
-    ) -> Result<Vec<u8>, CryptoError>;
+    ) -> Result<Vec<u8>, Error>;
 
     /// Performs AEAD encryption.
     /// `key`: The symmetric encryption key.
@@ -77,7 +74,7 @@ pub trait CryptoProvider: Clone + Send + Sync + 'static {
         nonce: &[u8; NONCE_LEN],
         plaintext: &[u8],
         associated_data: &[u8],
-    ) -> Result<Vec<u8>, CryptoError>;
+    ) -> Result<Vec<u8>, Error>;
 
     /// Performs AEAD decryption.
     /// `key`: The symmetric encryption key.
@@ -89,24 +86,19 @@ pub trait CryptoProvider: Clone + Send + Sync + 'static {
         nonce: &[u8; NONCE_LEN],
         ciphertext: &[u8],
         associated_data: &[u8],
-    ) -> Result<Vec<u8>, CryptoError>;
+    ) -> Result<Vec<u8>, Error>;
 
     /// Derives a key from input key material using HKDF.
-    fn hkdf_derive_key(
-        salt: &[u8],
-        ikm: &[u8],
-        info: &[u8],
-        len: usize,
-    ) -> Result<Vec<u8>, CryptoError>;
+    fn hkdf_derive_key(salt: &[u8], ikm: &[u8], info: &[u8], len: usize) -> Result<Vec<u8>, Error>;
 
     /// Derives a root key and a chain key from the current root key and DH output.
     fn kdf_rk(
         root_key: &Self::AeadKey,
         dh_output: &[u8],
-    ) -> Result<(Self::AeadKey, Self::AeadKey), CryptoError>;
+    ) -> Result<(Self::AeadKey, Self::AeadKey), Error>;
 
     /// Derives a message key and the next chain key from the current chain key.
-    fn kdf_ck(chain_key: &Self::AeadKey) -> Result<(Self::AeadKey, Self::AeadKey), CryptoError>;
+    fn kdf_ck(chain_key: &Self::AeadKey) -> Result<(Self::AeadKey, Self::AeadKey), Error>;
 
     /// Returns the SuiteID associated with this CryptoProvider.
     fn suite_id() -> u16;
