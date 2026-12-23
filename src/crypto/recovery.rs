@@ -40,7 +40,7 @@ pub fn validate_mnemonic(mnemonic: &str) -> bool {
 pub fn mnemonic_to_seed(mnemonic: &str) -> Result<[u8; 64]> {
     let m: Mnemonic = mnemonic
         .parse()
-        .map_err(|e| Error::InvalidInput(format!("mnemonic: {e}")))?;
+        .map_err(|e: bip39::Error| Error::InvalidInput(e.to_string()))?;
     Ok(m.to_seed(""))
 }
 

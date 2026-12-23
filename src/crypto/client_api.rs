@@ -46,7 +46,7 @@ impl<P: CryptoProvider> Client<P> {
         let mut key_manager = KeyManager::<P>::new();
         key_manager
             .initialize(now)
-            .map_err(|e| format!("Failed to initialize key manager: {:?}", e))?;
+            .map_err(|e| format!("Failed to initialize key manager: {e}"))?;
 
         Ok(Self::with_keys(key_manager))
     }
@@ -367,7 +367,7 @@ impl<P: CryptoProvider> Client<P> {
         let local_identity_priv = self
             .key_manager
             .identity_secret_key()
-            .map_err(|e| format!("Failed to get identity key: {:?}", e))?;
+            .map_err(|e| format!("Failed to get identity key: {e}"))?;
 
         let opened = open_as_initiator::<P>(
             local_identity_priv,
@@ -469,7 +469,7 @@ impl<P: CryptoProvider> Client<P> {
         let local_identity = self
             .key_manager
             .identity_secret_key()
-            .map_err(|e| format!("Failed to get identity key: {:?}", e))?
+            .map_err(|e| format!("Failed to get identity key: {e}"))?
             .clone();
 
         // Try current prekey first, then fall back to older prekeys (in case the
@@ -922,7 +922,7 @@ impl<P: CryptoProvider> Client<P> {
     pub fn generate_one_time_prekeys(&mut self, count: u32) -> Result<Vec<(u32, Vec<u8>)>, String> {
         self.key_manager
             .generate_one_time_prekeys(count)
-            .map_err(|e| format!("Failed to generate OTPKs: {:?}", e))
+            .map_err(|e| format!("Failed to generate OTPKs: {e}"))
     }
 
     /// How many one-time prekeys are stored locally (not yet consumed by incoming sessions).
@@ -1193,7 +1193,7 @@ impl ClassicClient {
                 keys.spk_id,
                 keys.hybrid_sig_priv.map(|b| b.into_vec()),
             )
-            .map_err(|e| format!("Failed to initialize key manager from keys: {e:?}"))?;
+            .map_err(|e| format!("Failed to initialize key manager from keys: {e}"))?;
         for e in keys.old_spks {
             let id = e.spk_id;
             key_manager
@@ -1205,12 +1205,12 @@ impl ClassicClient {
                     e.retired_at,
                     now,
                 )
-                .map_err(|err| format!("Failed to restore old prekey {id}: {err:?}"))?;
+                .map_err(|err| format!("Failed to restore old prekey {id}: {err}"))?;
         }
         if let Some(pending) = keys.pending_spk {
             key_manager
                 .restore_pending_prekey(pending)
-                .map_err(|e| format!("Failed to restore the pending prekey: {e:?}"))?;
+                .map_err(|e| format!("Failed to restore the pending prekey: {e}"))?;
         }
 
         Ok(Self::with_keys(key_manager))

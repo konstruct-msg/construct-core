@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::crypto::client_api::ClassicClient;
 
-use super::error::{CryptoError, serialization_failed};
+use super::error::{CryptoError, operation_failed, serialization_failed};
 
 // Registration bundle fields exposed across the UniFFI boundary as raw bytes.
 // Mirrors the UDL `RegistrationBundleFields` dictionary — no base64, no JSON.
@@ -95,16 +95,13 @@ pub(super) fn client_from_key_record(
     )
     .map_err(|e| serialization_failed(context, e))?;
     ClassicClient::from_private_keys_cfe(decoded, crate::utils::time::now())
-        .map_err(|_| CryptoError::InitializationFailed)
+        .map_err(operation_failed)
 }
 
 /// Fresh device keys — identity, signing, a signed prekey — as a key record.
 pub fn generate_private_keys() -> Result<Vec<u8>, CryptoError> {
-    let client = ClassicClient::new(crate::utils::time::now())
-        .map_err(|_| CryptoError::InitializationFailed)?;
-    let record = client
-        .to_private_keys_cfe()
-        .map_err(|_| CryptoError::InvalidKeyData)?;
+    let client = ClassicClient::new(crate::utils::time::now()).map_err(operation_failed)?;
+    let record = client.to_private_keys_cfe().map_err(operation_failed)?;
     crate::cfe::encode(crate::cfe::CfeMessageType::PrivateKeys, &record)
         .map_err(|e| serialization_failed("generate_private_keys/encode", e))
 }
@@ -118,7 +115,7 @@ pub fn registration_bundle_fields_from_keys(
     client
         .export_x3dh_registration_bundle()
         .map(RegistrationBundleFields::from)
-        .map_err(|_| CryptoError::InitializationFailed)
+        .map_err(operation_failed)
 }
 
 /// Ed25519 signature over `bundle_data_json` with the key record's signing key —
@@ -130,5 +127,5 @@ pub fn sign_bundle_data_with_keys(
     let client = client_from_key_record(&keys, "sign_bundle_data_with_keys/decode")?;
     client
         .sign_with_device_key(&bundle_data_json)
-        .map_err(|_| CryptoError::InitializationFailed)
+        .map_err(operation_failed)
 }

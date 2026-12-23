@@ -799,15 +799,79 @@ fn forget_contact_state_is_reachable_and_outlives_remove_session() {
     );
 }
 
+/// The cause an `OperationFailed` carries to the apps' logs; anything else is a failure.
+fn refusal<T>(result: Result<T, CryptoError>) -> String {
+    match result {
+        Err(CryptoError::OperationFailed { detail }) => detail,
+        Err(other) => panic!("not an OperationFailed: {other:?}"),
+        Ok(_) => panic!("not refused"),
+    }
+}
+
+/// Every call below used to answer a bare "Initialization failed" or "Invalid key data".
+#[test]
+fn a_refused_operation_says_why() {
+    let core = make_orchestrator("refusals");
+    assert_eq!(
+        refusal(core.begin_kyber_spk_rotation()),
+        "hybrid identity key, which signs Kyber prekeys, not held"
+    );
+    assert_eq!(
+        refusal(core.import_hybrid_signature_private_key(vec![0; 3])),
+        "Invalid input: hybrid sig priv size 3 != 2016"
+    );
+    assert!(refusal(generate_mnemonic(13)).starts_with("Invalid input: BIP39 generate failed"));
+    assert!(refusal(compute_pow("🦀".repeat(16), 0)).starts_with("Argon2id failed: "));
+    assert_eq!(
+        refusal(sr_create_recovery_shares(vec![7; 32], 3, 2)),
+        "Invalid input: share_count must be >= threshold and <= 10"
+    );
+}
+
+#[test]
+fn a_key_record_that_holds_no_key_is_refused_with_the_reason() {
+    use crate::cfe::{CfeMessageType, CfePrivateKeysV1, decode_as, encode};
+    let record = generate_private_keys().unwrap();
+    let mut keys: CfePrivateKeysV1 = decode_as(&record, CfeMessageType::PrivateKeys).unwrap();
+    keys.sk_priv = vec![7u8; 3].into();
+    let damaged = encode(CfeMessageType::PrivateKeys, &keys).unwrap();
+    let detail = refusal(sign_bundle_data_with_keys(damaged, vec![1]));
+    assert!(detail.contains("Invalid signing key length"), "{detail}");
+}
+
+/// What a refused phrase is told goes to the apps' logs: which word, never the word.
+#[test]
+fn a_refused_phrase_is_told_by_position_and_never_quoted() {
+    let phrase = generate_mnemonic(12).unwrap();
+    let mut words: Vec<&str> = phrase.split(' ').collect();
+    words[4] = "qwertyuiop";
+    let detail = refusal(recovery_public_key(words.join(" ")));
+    assert_eq!(
+        detail,
+        "Invalid input: mnemonic contains an unknown word (word 4)"
+    );
+
+    let shares = sr_create_recovery_shares(vec![7; 32], 2, 2).unwrap();
+    let mut words: Vec<&str> = shares[0].split(' ').collect();
+    words[4] = "qwertyuiop";
+    let mistyped = words.join(" ");
+    match sr_reconstruct_vault_key(vec![mistyped, shares[1].clone()]) {
+        Err(CryptoError::DecryptionFailed { detail }) => {
+            assert_eq!(detail, "Invalid input: word 5 of 28 is not a SLIP-39 word");
+        }
+        other => panic!("a mistyped share must be refused: {:?}", other.is_ok()),
+    }
+}
+
 #[test]
 fn hybrid_signing_requires_an_explicit_key_and_keeps_it_across_restore() {
     let core = make_orchestrator("hybrid_signer");
     let message = vec![0x00, 0xff, 0x80];
     assert!(core.hybrid_signature_public_key().is_none());
-    assert!(matches!(
-        core.sign_hybrid(message.clone()),
-        Err(CryptoError::InitializationFailed)
-    ));
+    assert_eq!(
+        refusal(core.sign_hybrid(message.clone())),
+        "hybrid signature key not held"
+    );
     assert!(core.hybrid_signature_public_key().is_none());
 
     let public = core.ensure_hybrid_signature_key().unwrap();
@@ -839,12 +903,10 @@ fn kyber_prekeys_survive_export_and_restore() {
 
     let core = make_orchestrator("kyber_owner");
     let before = core.export_kyber_prekeys().unwrap();
-    assert!(
-        matches!(
-            core.generate_kyber_one_time_prekeys(1),
-            Err(CryptoError::InitializationFailed)
-        ),
-        "no hybrid identity key yet: generation is refused, not silently keyed"
+    // No hybrid identity key yet: generation is refused, not silently keyed.
+    assert_eq!(
+        refusal(core.generate_kyber_one_time_prekeys(1)),
+        "hybrid identity key, which signs Kyber prekeys, not held"
     );
     assert!(
         core.export_kyber_prekeys().unwrap() == before,

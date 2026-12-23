@@ -404,10 +404,9 @@ pub fn decode_share(mnemonic: &str) -> Result<Share> {
 
     let mut indices = [0u16; 28];
     for (i, word) in words.iter().enumerate() {
-        let idx = WORDLIST
-            .iter()
-            .position(|&w| w == *word)
-            .ok_or_else(|| Error::InvalidInput(format!("unknown SLIP-39 word: '{word}'")))?;
+        let idx = WORDLIST.iter().position(|&w| w == *word).ok_or_else(|| {
+            Error::InvalidInput(format!("word {} of 28 is not a SLIP-39 word", i + 1))
+        })?;
         indices[i] = idx as u16;
     }
 

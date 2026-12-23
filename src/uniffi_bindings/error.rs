@@ -4,8 +4,10 @@ use crate::orchestration::pq_prekey_plan::PqxdhRefusal;
 // Note: We use UDL definition, not derive macro
 #[derive(Debug, thiserror::Error)]
 pub enum CryptoError {
-    #[error("Initialization failed")]
-    InitializationFailed,
+    /// The core could not do what was asked; `detail` says why. The one way a
+    /// `crypto::Error` reaches the apps, unless the call names a closer kind.
+    #[error("Operation failed: {detail}")]
+    OperationFailed { detail: String },
 
     #[error("Session not found")]
     SessionNotFound,
@@ -27,9 +29,6 @@ pub enum CryptoError {
 
     #[error("Serialization failed: {detail}")]
     SerializationFailed { detail: String },
-
-    #[error("MessagePack deserialization failed - check format")]
-    MessagePackDeserializationFailed,
 
     /// Peer's Signed Pre-Key is older than the staleness limit (10 days).
     /// The peer must open their app to trigger SPK rotation before a session can be established.
@@ -64,8 +63,21 @@ impl From<crate::pow::PowError> for CryptoError {
             crate::pow::PowError::DifficultyTooHigh { difficulty, max } => {
                 CryptoError::PowDifficultyTooHigh { difficulty, max }
             }
-            crate::pow::PowError::Hash(_) => CryptoError::InitializationFailed,
+            e @ crate::pow::PowError::Hash(_) => operation_failed(e),
         }
+    }
+}
+
+impl From<crate::crypto::Error> for CryptoError {
+    fn from(err: crate::crypto::Error) -> Self {
+        operation_failed(err)
+    }
+}
+
+/// An `OperationFailed` with the cause in it.
+pub(super) fn operation_failed(err: impl std::fmt::Display) -> CryptoError {
+    CryptoError::OperationFailed {
+        detail: err.to_string(),
     }
 }
 
