@@ -270,7 +270,7 @@ impl ReaderSnapshot {
 }
 
 /// `text` as a sender writes it: one KNST frame.
-fn framed(text: &[u8]) -> Vec<u8> {
+pub fn framed(text: &[u8]) -> Vec<u8> {
     construct_core::knst::frame_whole(text, 1, &[0x5a; 16]).unwrap()
 }
 
