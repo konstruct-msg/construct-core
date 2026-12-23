@@ -353,7 +353,9 @@ impl Orchestrator {
         for d in delegations {
             match self.server_trust.ring.admit(&d) {
                 Ok(_) => admitted += 1,
-                Err(e) => tracing::warn!(error = %e, "server delegation not admitted"),
+                Err(e) => {
+                    tracing::warn!(target: "crypto::security", error = %e, "server delegation not admitted");
+                }
             }
         }
         admitted

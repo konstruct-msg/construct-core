@@ -271,15 +271,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
 
         // Apply padding to hide message length (traffic analysis protection)
         use crate::traffic_protection::padding::pad_message_default;
-        let padded_plaintext = pad_message_default(plaintext).map_err(|e| {
-            tracing::error!(
-                target: "crypto::double_ratchet",
-                error = %e,
-                plaintext_len = plaintext.len(),
-                "Padding failed"
-            );
-            format!("Padding failed: {}", e)
-        })?;
+        let padded_plaintext =
+            pad_message_default(plaintext).map_err(|e| format!("Padding failed: {}", e))?;
 
         // PQ-ratchet suite: hybridize the DR message key with the next key of the current
         // epoch's send chain, and name both (epoch, index) so the receiver takes the same key
@@ -288,14 +281,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         self.maybe_start_pq_exchange_by_age(now)?;
         let (pq_message_epoch, pq_key_index, mut pq_key) = self.pq_send_key()?;
 
-        let (message_key, next_chain_key) = P::kdf_ck(&self.sending_chain_key).map_err(|e| {
-            tracing::error!(
-                target: "crypto::double_ratchet",
-                error = %e,
-                "KDF (CK) failed"
-            );
-            format!("KDF (CK) failed: {}", e)
-        })?;
+        let (message_key, next_chain_key) =
+            P::kdf_ck(&self.sending_chain_key).map_err(|e| format!("KDF (CK) failed: {}", e))?;
         let mixed = Self::mix_pq_message_key(&message_key, pq_key.as_deref());
         if let Some(k) = pq_key.as_mut() {
             k.zeroize();
@@ -375,15 +362,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         );
 
         let ciphertext = P::aead_encrypt(&message_key, &nonce, &padded_plaintext, &associated_data)
-            .map_err(|e| {
-                tracing::error!(
-                    target: "crypto::double_ratchet",
-                    error = %e,
-                    padded_plaintext_len = padded_plaintext.len(),
-                    "AEAD encryption failed"
-                );
-                format!("Encryption failed: {}", e)
-            })?;
+            .map_err(|e| format!("Encryption failed: {}", e))?;
 
         trace!(
             target: "crypto::double_ratchet",

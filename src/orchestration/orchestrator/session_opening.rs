@@ -105,17 +105,9 @@ impl Orchestrator {
                 now: lifecycle.now_secs(),
                 pinned_hybrid_identity: lifecycle.pinned_hybrid_identity(contact_id),
             };
-            let choice = plan_pqxdh(&offer, &ctx).map_err(|reason| {
-                tracing::error!(
-                    target: "crypto::security",
-                    contact_id = %contact_id,
-                    reason = ?reason,
-                    "PQXDH refused: this bundle does not yield a Kyber prekey this device can trust"
-                );
-                OpenRefusal::PqRequired {
-                    reason,
-                    contact_id: contact_id.to_string(),
-                }
+            let choice = plan_pqxdh(&offer, &ctx).map_err(|reason| OpenRefusal::PqRequired {
+                reason,
+                contact_id: contact_id.to_string(),
             })?;
             match choice.one_time_prekey_rejected {
                 Some(
@@ -230,15 +222,7 @@ impl Orchestrator {
                 allow_stale,
             )
         });
-        if let Err(e) = &opened {
-            if self.lifecycle.has_active_session(contact_id) {
-                tracing::warn!(
-                    target: "crypto::orchestrator",
-                    contact_id = %contact_id,
-                    error = %e,
-                    "reopen refused — keeping the session already held"
-                );
-            }
+        if opened.is_err() {
             self.reopen_refused(contact_id);
         }
         opened
@@ -401,11 +385,6 @@ impl Orchestrator {
         if let Some(pinned) = lifecycle.pinned_kem_identity(contact_id)
             && *pinned != fingerprint
         {
-            tracing::error!(
-                target: "crypto::security",
-                contact_id = %contact_id,
-                "first message names a KEM identity key other than the one pinned for its device"
-            );
             return Err(format!(
                 "KEM_IDENTITY_CHANGED: device {contact_id} presented a KEM identity key other than \
                  the pinned one"

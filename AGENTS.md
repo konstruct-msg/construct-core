@@ -107,7 +107,9 @@ the same change, or is removed.
 
 - **I/O-free and deterministic.** Side effects (storage, network, filesystem) are `Action`s the
   platform executes; `OrchestratorCore` (`src/orchestration`) takes `IncomingEvent`s and returns
-  `CfeAction`s. Logging goes through `tracing`. Orchestrator state stays exportable/importable
+  `CfeAction`s. Logging goes through `tracing`; `warn` and
+  `error` reach the app's log (`src/core_log.rs`): an ordinary conversation writes none, and an
+  error that is returned is not logged too. Orchestrator state stays exportable/importable
   (`export_orchestrator_state` / `import_orchestrator_state`). I/O lives in `construct-store`.
 - **Workspace crates.** `.` the core (crypto, sessions, protocol, the one UniFFI component);
   `store` the local store; `server-trust` the server signature format; `rules` the client rules

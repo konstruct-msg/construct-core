@@ -904,7 +904,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             // device addressing, which changed what belongs in these fields without touching this
             // line. A stale diagnostic is worse than none: it is read exactly when someone is
             // already lost, and it sends them the wrong way.
-            tracing::error!(
+            // `debug`: a message is tried on every state held, and all but one refuse it.
+            tracing::debug!(
                 target: "crypto::double_ratchet",
                 local_user_id_len = %self.local_user_id.len(),
                 contact_id_len = %self.contact_id.len(),

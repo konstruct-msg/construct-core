@@ -48,6 +48,8 @@ pub static CONSTRUCT_CORE_VERSION: &str = concat!(
 mod byte_reader;
 pub mod cfe;
 pub mod contact_card;
+pub mod core_log;
+pub use core_log::{CoreLog, CoreLogError, CoreLogLevel, set_core_log};
 pub mod crypto;
 pub mod device_id;
 pub mod device_link_qr;

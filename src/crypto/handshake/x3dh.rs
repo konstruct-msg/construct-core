@@ -184,7 +184,7 @@ impl<P: CryptoProvider> X3DHProtocol<P> {
         remote_bundle: &X3DHPublicKeyBundle,
         pq: Option<&super::PqxdhInput<'_>>,
     ) -> Result<(Vec<u8>, InitiatorState<P>), String> {
-        use tracing::{debug, error, trace};
+        use tracing::{debug, trace};
 
         debug!(target: "crypto::x3dh", "Starting X3DH as initiator (Alice)");
         trace!(suite_id = %remote_bundle.suite_id);
@@ -264,12 +264,6 @@ impl<P: CryptoProvider> X3DHProtocol<P> {
         message.extend_from_slice(remote_signed_prekey_bytes);
 
         P::verify(&remote_verifying_key, &message, &remote_bundle.signature).map_err(|e| {
-            error!(
-                target: "crypto::x3dh",
-                error = %e,
-                suite_id = %remote_bundle.suite_id,
-                "Signed prekey signature verification failed"
-            );
             format!(
                 "Invalid signed prekey signature: {}. The contact needs to re-register.",
                 e
