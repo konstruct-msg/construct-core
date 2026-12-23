@@ -160,36 +160,43 @@ fn a_kyber_prekey_is_stamped_by_the_clock() {
 }
 
 /// The key of a message that was passed over reads it for a week from when it was passed over,
-/// also after a restart, and also when the state had been replaced before.
+/// also after a restart, and whether its state is the current one, was replaced and made current
+/// again by the message that passed over it, or was replaced a day later.
 ///
-/// Mutation: decrypt on either state or restore the session at any other time than the clock's — this reddens.
+/// Mutation: decrypt on either state, or restore either, at any other time than the clock's.
 #[test]
 fn a_skipped_key_is_kept_for_exactly_its_week() {
+    const DAY: u64 = 24 * 3600;
     let week = MAX_SKIPPED_MESSAGE_AGE_SECONDS as u64;
-    for (replaced, waited, reads) in [
-        (false, week - 1, true),
-        (false, week, false),
-    ] {
-        let case = format!("state replaced: {replaced}, after {waited} s");
-        let clock = clock();
-        let ((mut alice, alice_id), (mut bob, bob_id)) = talking(&clock);
-        let late = alice.encrypt_text_for(&bob_id, b"late").unwrap();
-        let ahead = alice.encrypt_text_for(&bob_id, b"ahead").unwrap();
-        clock.advance_ms(24 * 3600 * 1_000);
-        if replaced {
-            assert!(alice.lifecycle.retire_current(&bob_id));
-            open_and_answer(&mut alice, &alice_id, &mut bob, &bob_id);
-            assert_eq!(bob.lifecycle.previous_state_count(&alice_id), 1);
-        }
-        bob.decrypt_text_for(&alice_id, &ahead).unwrap();
-        clock.advance_ms(waited * 1_000);
+    for state in ["current", "promoted", "previous"] {
+        for (waited, reads) in [(week - 1, true), (week, false)] {
+            let clock = clock();
+            let ((mut alice, alice_id), (mut bob, bob_id)) = talking(&clock);
+            let late = alice.encrypt_text_for(&bob_id, b"late").unwrap();
+            let ahead = alice.encrypt_text_for(&bob_id, b"ahead").unwrap();
+            clock.advance_ms(DAY * 1_000);
+            let replace = |alice: &mut Orchestrator, bob: &mut Orchestrator| {
+                assert!(alice.lifecycle.retire_current(&bob_id));
+                open_and_answer(alice, &alice_id, bob, &bob_id);
+                assert_eq!(bob.lifecycle.previous_state_count(&alice_id), 1);
+            };
+            if state == "promoted" {
+                replace(&mut alice, &mut bob);
+            }
+            bob.decrypt_text_for(&alice_id, &ahead).unwrap();
+            clock.advance_ms(DAY * 1_000);
+            if state == "previous" {
+                replace(&mut alice, &mut bob);
+            }
+            clock.advance_ms((waited - DAY) * 1_000);
 
-        let mut restarted = restarted_on(&clock, &bob, &bob_id);
-        restarted
-            .import_session_cfe(&alice_id, &bob.export_session_cfe(&alice_id).unwrap())
-            .unwrap();
-        let read = restarted.decrypt_text_for(&alice_id, &late);
-        assert_eq!(read.is_ok(), reads, "{case}: {read:?}");
+            let mut restarted = restarted_on(&clock, &bob, &bob_id);
+            restarted
+                .import_session_cfe(&alice_id, &bob.export_session_cfe(&alice_id).unwrap())
+                .unwrap();
+            let read = restarted.decrypt_text_for(&alice_id, &late);
+            assert_eq!(read.is_ok(), reads, "{state}, after {waited} s: {read:?}");
+        }
     }
 }
 

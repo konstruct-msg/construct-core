@@ -146,14 +146,16 @@ impl EnvelopeBook {
         self.retire_device_except(device, &[], now);
     }
 
-    /// Retire every pair of `device` whose session is not in `held`.
+    /// Retire every pair of `device` whose session is not in `held`. A held one is live, also when
+    /// it had been retired: until 0.120.2 a state made current again lost its pair this way, and
+    /// such records are on devices.
     pub fn retire_device_except(&mut self, device: &str, held: &[String], now: u64) {
-        for e in self
-            .entries
-            .iter_mut()
-            .filter(|e| e.device == device && !held.contains(&e.session_id))
-        {
-            e.retired_at.get_or_insert(now);
+        for e in self.entries.iter_mut().filter(|e| e.device == device) {
+            if held.contains(&e.session_id) {
+                e.retired_at = None;
+            } else {
+                e.retired_at.get_or_insert(now);
+            }
         }
     }
 

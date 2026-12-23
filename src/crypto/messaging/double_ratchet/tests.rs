@@ -3594,6 +3594,7 @@ fn test_pq_skipped_key_past_the_age_bound_is_dropped() {
     let read = alice.encrypt(b"read", NOW).unwrap();
     bob.decrypt(&read, NOW).unwrap();
     assert_eq!(bob.pq_skipped_keys.len(), 2);
+    assert!(bob.pq_skipped_key_timestamps.values().all(|at| *at == NOW));
 
     let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS;
     let mut slots: Vec<_> = bob.pq_skipped_keys.keys().copied().collect();

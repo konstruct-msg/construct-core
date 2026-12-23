@@ -817,10 +817,12 @@ impl SessionLifecycleManager {
     /// Use this when the replacement is already built, such as when promoting a previous state.
     /// Use `reopen_with` when constructing the replacement needs the current slot to be empty.
     pub(crate) fn install_current(&mut self, contact_id: &str, session: HeldSession) {
-        if let Some(replaced) = self.client.take_session(contact_id) {
+        let replaced = self.client.take_session(contact_id);
+        // Current first: `retire` keeps the envelope pairs of the states held at that moment.
+        self.client.put_back_session(contact_id, session);
+        if let Some(replaced) = replaced {
             self.retire(contact_id, replaced);
         }
-        self.client.put_back_session(contact_id, session);
     }
 
     /// Set the current state aside while `open` installs its replacement. A successful open
@@ -1575,6 +1577,83 @@ mod tests {
             "forgetting a contact still prunes expired pairs"
         );
         assert!(!bob.open_envelope(&current).unwrap().retired);
+    }
+
+    /// A state a late message made current again is written on for as long as it lives, so its
+    /// envelope pair stays live too: past the retention of a retired pair the session still seals,
+    /// still names its writer, and still loads after a restart. Until 0.120.2 the promotion retired
+    /// the pair, and a week later the conversation had no envelope: what the peer wrote was from
+    /// nobody, and the record was refused as made before the envelope.
+    ///
+    /// Mutation: retire the replaced state in `install_current` before the new one is current.
+    #[test]
+    fn a_state_that_became_current_again_keeps_its_envelope() {
+        use crate::crypto::sealed_sender::book::RETIRED_RETENTION_SECS;
+        use crate::crypto::sealed_sender::envelope::EnvelopeKind;
+
+        let clock = Arc::new(crate::orchestration::clock::MockClock::new(1_000_000_000));
+        let (mut alice, mut bob, alice_id, bob_id) = lifecycle_pair_with_clock(clock.clone());
+        let session = alice.active_session_id(&bob_id).unwrap();
+        let on_it = |body: &[u8]| {
+            alice
+                .client
+                .envelopes()
+                .seal(&session, EnvelopeKind::Ratchet, body)
+                .unwrap()
+        };
+        let (soon, a_week_later) = (on_it(b"soon"), on_it(b"a week later"));
+        let late = alice
+            .client
+            .encrypt_message(&bob_id, b"late", clock.now_secs())
+            .unwrap();
+        reopen(&mut alice, &mut bob, &alice_id, &bob_id);
+        assert_ne!(bob.active_session_id(&alice_id), Some(session.clone()));
+
+        bob.decrypt_ratchet_message(&alice_id, &late).unwrap();
+        assert_eq!(bob.active_session_id(&alice_id), Some(session));
+        assert!(!bob.open_envelope(&soon).unwrap().retired);
+
+        clock.advance_ms(RETIRED_RETENTION_SECS * 1000);
+        let record = bob.export_session_bytes_for(&alice_id).unwrap();
+        let client = ClassicClient::new(clock.now_secs()).unwrap();
+        let mut restarted =
+            SessionLifecycleManager::new_with_clock(client, bob_id.clone(), clock.clone());
+        carry_orchestrator_state(&bob, &mut restarted);
+        restarted.import_session_bytes(&alice_id, &record).unwrap();
+        let opened = restarted
+            .open_envelope(&a_week_later)
+            .expect("the writer is still named");
+        assert_eq!(opened.device, alice_id);
+        assert!(!opened.retired);
+    }
+
+    /// A record saved by a core before 0.120.2 after such a promotion: the current state's pair is
+    /// marked retired in it. Loading the session within the retention makes the pair live again.
+    ///
+    /// Mutation: leave `retired_at` of a held pair in `retire_device_except`.
+    #[test]
+    fn a_held_state_whose_pair_was_retired_gets_it_back_on_load() {
+        use crate::crypto::sealed_sender::book::RETIRED_RETENTION_SECS;
+
+        let clock = Arc::new(crate::orchestration::clock::MockClock::new(1_000_000_000));
+        let (mut alice, mut bob, alice_id, bob_id) = lifecycle_pair_with_clock(clock.clone());
+        reopen(&mut alice, &mut bob, &alice_id, &bob_id);
+        let session = bob.active_session_id(&alice_id).unwrap();
+        bob.client
+            .envelopes_mut()
+            .retire_session(&session, clock.now_secs());
+
+        clock.advance_ms((RETIRED_RETENTION_SECS - 1) * 1000);
+        let client = ClassicClient::new(clock.now_secs()).unwrap();
+        let mut restarted =
+            SessionLifecycleManager::new_with_clock(client, bob_id.clone(), clock.clone());
+        carry_orchestrator_state(&bob, &mut restarted);
+        let record = bob.export_session_bytes_for(&alice_id).unwrap();
+        restarted.import_session_bytes(&alice_id, &record).unwrap();
+
+        clock.advance_ms(RETIRED_RETENTION_SECS * 1000);
+        restarted.forget_contact_state("another-device");
+        assert!(restarted.client.has_session_envelope_pair(&session));
     }
 
     /// A wire payload whose sealed box cannot hold the 12-byte nonce is refused as such, not
