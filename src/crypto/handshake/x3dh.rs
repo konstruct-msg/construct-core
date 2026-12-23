@@ -62,7 +62,6 @@
 use super::signing::build_prologue;
 use crate::crypto::SuiteID;
 use crate::crypto::handshake::InitiatorState;
-use crate::crypto::log_fingerprint::{public_prefix, secret_fingerprint};
 use crate::crypto::provider::CryptoProvider;
 use serde::{Deserialize, Serialize};
 use std::marker::PhantomData;
@@ -184,22 +183,11 @@ impl<P: CryptoProvider> X3DHProtocol<P> {
         remote_bundle: &X3DHPublicKeyBundle,
         pq: Option<&super::PqxdhInput<'_>>,
     ) -> Result<(Vec<u8>, InitiatorState<P>), String> {
-        use tracing::{debug, trace};
-
-        debug!(target: "crypto::x3dh", "Starting X3DH as initiator (Alice)");
-        trace!(suite_id = %remote_bundle.suite_id);
-
         // ===================================================================
         // ВАЖНО: Генерируем ephemeral key для этой сессии (Forward Secrecy!)
         // ===================================================================
-        debug!(target: "crypto::x3dh", "Generating ephemeral key for this session");
-        let (ephemeral_private, ephemeral_public) = P::generate_kem_keys()
+        let (ephemeral_private, _) = P::generate_kem_keys()
             .map_err(|e| format!("Failed to generate ephemeral key: {}", e))?;
-
-        trace!(
-            ephemeral_public_len = %ephemeral_public.as_ref().len(),
-            "Ephemeral key generated"
-        );
 
         // ✅ Validate key sizes before parsing (security check)
         const EXPECTED_KEM_KEY_SIZE: usize = 32; // X25519 public key size
@@ -248,14 +236,6 @@ impl<P: CryptoProvider> X3DHProtocol<P> {
 
         // 1. Verify signature on signed prekey
         // message = "KonstruktX3DH-v1" || [0x00, suite_id] || signed_prekey_bytes
-        debug!(
-            target: "crypto::x3dh",
-            suite_id = %remote_bundle.suite_id,
-            signed_prekey_len = remote_signed_prekey_public.as_ref().len(),
-            verifying_key_len = remote_verifying_key.as_ref().len(),
-            signature_len = remote_bundle.signature.len(),
-            "Verifying signed prekey signature"
-        );
 
         let prologue = build_prologue(remote_bundle.suite_id);
         let remote_signed_prekey_bytes: &[u8] = remote_signed_prekey_public.as_ref();
@@ -271,24 +251,20 @@ impl<P: CryptoProvider> X3DHProtocol<P> {
         })?;
 
         // 2. Perform three DH operations (Full X3DH)
-        debug!(target: "crypto::x3dh", "Step 2: Performing DH operations");
 
         // DH1 = DH(IK_A, SPK_B)
-        trace!(target: "crypto::x3dh", "Computing DH1 = DH(IK_A, SPK_B)");
         let dh1 = zeroize::Zeroizing::new(
             P::kem_decapsulate(local_identity, remote_signed_prekey_public.as_ref())
                 .map_err(|e| format!("DH1 failed: {}", e))?,
         );
 
         // DH2 = DH(EK_A, IK_B)
-        trace!(target: "crypto::x3dh", "Computing DH2 = DH(EK_A, IK_B)");
         let dh2 = zeroize::Zeroizing::new(
             P::kem_decapsulate(&ephemeral_private, remote_identity_public.as_ref())
                 .map_err(|e| format!("DH2 failed: {}", e))?,
         );
 
         // DH3 = DH(EK_A, SPK_B)
-        trace!(target: "crypto::x3dh", "Computing DH3 = DH(EK_A, SPK_B)");
         let dh3 = zeroize::Zeroizing::new(
             P::kem_decapsulate(&ephemeral_private, remote_signed_prekey_public.as_ref())
                 .map_err(|e| format!("DH3 failed: {}", e))?,
@@ -304,71 +280,13 @@ impl<P: CryptoProvider> X3DHProtocol<P> {
                     ));
                 }
                 let remote_otpk = P::kem_public_key_from_bytes(otpk_bytes.clone());
-                trace!(target: "crypto::x3dh", "Computing DH4 = DH(EK_A, OPK_B)");
                 Some(zeroize::Zeroizing::new(
                     P::kem_decapsulate(&ephemeral_private, remote_otpk.as_ref())
                         .map_err(|e| format!("DH4 failed: {}", e))?,
                 ))
             } else {
-                trace!(target: "crypto::x3dh", "Skipping DH4 (no OTPK in bundle — fallback mode)");
                 None
             };
-
-        let local_identity_public_prefix = P::from_private_key_to_public_key(local_identity)
-            .map(|k| public_prefix(k.as_ref()))
-            .unwrap_or_default();
-        trace!(
-            target: "crypto::x3dh",
-            key_prefix = %local_identity_public_prefix,
-            "INITIATOR IK_A_pub"
-        );
-        trace!(
-            target: "crypto::x3dh",
-            key_prefix = %public_prefix(remote_signed_prekey_public.as_ref()),
-            "INITIATOR SPK_B_pub"
-        );
-        let ephemeral_public_prefix = P::from_private_key_to_public_key(&ephemeral_private)
-            .map(|k| public_prefix(k.as_ref()))
-            .unwrap_or_default();
-        trace!(
-            target: "crypto::x3dh",
-            key_prefix = %ephemeral_public_prefix,
-            "INITIATOR EK_A_pub"
-        );
-        trace!(
-            target: "crypto::x3dh",
-            key_prefix = %public_prefix(remote_identity_public.as_ref()),
-            "INITIATOR IK_B_pub"
-        );
-        trace!(
-            target: "crypto::x3dh",
-            dh1_fp = %secret_fingerprint("x3dh-dh1", &dh1),
-            dh2_fp = %secret_fingerprint("x3dh-dh2", &dh2),
-            dh3_fp = %secret_fingerprint("x3dh-dh3", &dh3),
-            dh4_fp = %dh4_opt
-                .as_ref()
-                .map(|d| secret_fingerprint("x3dh-dh4", d))
-                .unwrap_or_else(|| "NONE".to_string()),
-            has_dh4 = dh4_opt.is_some(),
-            "INITIATOR DH1..DH4"
-        );
-        if let Some(otpk_bytes) = &remote_bundle.one_time_prekey_public {
-            trace!(
-                target: "crypto::x3dh",
-                key_prefix = %public_prefix(otpk_bytes),
-                otpk_id = ?remote_bundle.one_time_prekey_id,
-                "INITIATOR OTPK_B_pub"
-            );
-        }
-
-        debug!(
-            target: "crypto::x3dh",
-            dh1_len = %dh1.len(),
-            dh2_len = %dh2.len(),
-            dh3_len = %dh3.len(),
-            has_dh4 = dh4_opt.is_some(),
-            "DH operations completed"
-        );
 
         // 3. Combine DH outputs: DH1 || DH2 || DH3 [|| DH4]
         let capacity = dh1.len() + dh2.len() + dh3.len() + dh4_opt.as_ref().map_or(0, |d| d.len());
@@ -381,19 +299,7 @@ impl<P: CryptoProvider> X3DHProtocol<P> {
         }
 
         // 4. Derive root key using HKDF
-        debug!(target: "crypto::x3dh", "Step 3: Deriving root key with HKDF");
         let root_key = derive_root_key::<P>(combined_dh, pq)?;
-
-        debug!(
-            target: "crypto::x3dh",
-            root_key_len = %root_key.len(),
-            "X3DH completed successfully as initiator"
-        );
-        tracing::info!(
-            target: "crypto::x3dh",
-            root_key_fp = %secret_fingerprint("root_key", &root_key),
-            "INITIATOR X3DH root_key"
-        );
 
         // ===================================================================
         // ВАЖНО: Возвращаем ephemeral_private в InitiatorState
@@ -413,29 +319,22 @@ impl<P: CryptoProvider> X3DHProtocol<P> {
         local_one_time_prekey: Option<&P::KemPrivateKey>,
         pq: Option<&super::PqxdhInput<'_>>,
     ) -> Result<Vec<u8>, String> {
-        use tracing::{debug, trace};
-
-        debug!(target: "crypto::x3dh", "Starting X3DH as responder (Bob)");
-
         // Perform three DH operations (Bob's perspective)
         // Bob вычисляет те же DH секреты, но с другой стороны
 
         // DH1 = DH(SPK_B, IK_A)
-        trace!(target: "crypto::x3dh", "Computing DH1 = DH(SPK_B, IK_A)");
         let dh1 = zeroize::Zeroizing::new(
             P::kem_decapsulate(local_signed_prekey, remote_identity.as_ref())
                 .map_err(|e| format!("DH1 failed: {}", e))?,
         );
 
         // DH2 = DH(IK_B, EK_A)
-        trace!(target: "crypto::x3dh", "Computing DH2 = DH(IK_B, EK_A)");
         let dh2 = zeroize::Zeroizing::new(
             P::kem_decapsulate(local_identity, remote_ephemeral.as_ref())
                 .map_err(|e| format!("DH2 failed: {}", e))?,
         );
 
         // DH3 = DH(SPK_B, EK_A)
-        trace!(target: "crypto::x3dh", "Computing DH3 = DH(SPK_B, EK_A)");
         let dh3 = zeroize::Zeroizing::new(
             P::kem_decapsulate(local_signed_prekey, remote_ephemeral.as_ref())
                 .map_err(|e| format!("DH3 failed: {}", e))?,
@@ -444,51 +343,13 @@ impl<P: CryptoProvider> X3DHProtocol<P> {
         // DH4 = DH(OPK_B, EK_A) — optional, mirrors Alice's DH4
         let dh4_opt: Option<zeroize::Zeroizing<Vec<u8>>> =
             if let Some(otpk_priv) = local_one_time_prekey {
-                trace!(target: "crypto::x3dh", "Computing DH4 = DH(OPK_B, EK_A)");
                 Some(zeroize::Zeroizing::new(
                     P::kem_decapsulate(otpk_priv, remote_ephemeral.as_ref())
                         .map_err(|e| format!("DH4 failed: {}", e))?,
                 ))
             } else {
-                trace!(target: "crypto::x3dh", "Skipping DH4 (no OTPK consumed — fallback mode)");
                 None
             };
-
-        let local_spk_public_prefix = P::from_private_key_to_public_key(local_signed_prekey)
-            .map(|k| public_prefix(k.as_ref()))
-            .unwrap_or_default();
-        let local_identity_public_prefix = P::from_private_key_to_public_key(local_identity)
-            .map(|k| public_prefix(k.as_ref()))
-            .unwrap_or_default();
-        tracing::info!(
-            target: "crypto::x3dh",
-            spk_b_pub_prefix = %local_spk_public_prefix,
-            ik_b_pub_prefix = %local_identity_public_prefix,
-            ik_a_pub_prefix = %public_prefix(remote_identity.as_ref()),
-            ek_a_pub_prefix = %public_prefix(remote_ephemeral.as_ref()),
-            "[X3DH RESPONDER] keys"
-        );
-        tracing::debug!(
-            target: "crypto::x3dh",
-            dh1_fp = %secret_fingerprint("x3dh-dh1", &dh1),
-            dh2_fp = %secret_fingerprint("x3dh-dh2", &dh2),
-            dh3_fp = %secret_fingerprint("x3dh-dh3", &dh3),
-            dh4_fp = %dh4_opt
-                .as_ref()
-                .map(|d| secret_fingerprint("x3dh-dh4", d))
-                .unwrap_or_else(|| "NONE".to_string()),
-            has_dh4 = dh4_opt.is_some(),
-            "[X3DH RESPONDER] DH1..DH4"
-        );
-
-        debug!(
-            target: "crypto::x3dh",
-            dh1_len = %dh1.len(),
-            dh2_len = %dh2.len(),
-            dh3_len = %dh3.len(),
-            has_dh4 = dh4_opt.is_some(),
-            "DH operations completed (responder)"
-        );
 
         // Combine DH outputs: DH1 || DH2 || DH3 [|| DH4]
         let capacity = dh1.len() + dh2.len() + dh3.len() + dh4_opt.as_ref().map_or(0, |d| d.len());
@@ -501,21 +362,7 @@ impl<P: CryptoProvider> X3DHProtocol<P> {
         }
 
         // Derive root key using HKDF
-        debug!(target: "crypto::x3dh", "Deriving root key with HKDF");
-        let root_key = derive_root_key::<P>(combined_dh, pq)?;
-
-        debug!(
-            target: "crypto::x3dh",
-            root_key_len = %root_key.len(),
-            "X3DH completed successfully (responder)"
-        );
-        tracing::info!(
-            target: "crypto::x3dh",
-            root_key_fp = %secret_fingerprint("root_key", &root_key),
-            "RESPONDER X3DH root_key"
-        );
-
-        Ok(root_key)
+        derive_root_key::<P>(combined_dh, pq)
     }
 }
 

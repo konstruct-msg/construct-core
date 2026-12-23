@@ -82,7 +82,7 @@ pub fn encode_intake_published(
 pub fn decode_intake_published(kept: &[u8]) -> Option<sending::intake::Published> {
     cfe::decode_as(kept, CfeMessageType::IntakePublished)
         .map_err(
-            |e| tracing::info!(target: "rules", "kept intake publish marker does not read: {e}"),
+            |e| tracing::warn!(target: "rules", "kept intake publish marker does not read: {e}"),
         )
         .ok()
 }

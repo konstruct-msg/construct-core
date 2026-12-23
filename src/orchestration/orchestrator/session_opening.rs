@@ -109,23 +109,16 @@ impl Orchestrator {
                 reason,
                 contact_id: contact_id.to_string(),
             })?;
-            match choice.one_time_prekey_rejected {
-                Some(
-                    PqxdhRefusal::KyberSignatureInvalid | PqxdhRefusal::HybridSignatureInvalid,
-                ) => {
-                    tracing::error!(
-                        target: "crypto::security",
-                        contact_id = %contact_id,
-                        "Kyber one-time prekey signature does not verify — using the signed prekey"
-                    );
-                }
-                Some(reason) => tracing::debug!(
-                    target: "crypto::orchestrator",
+            // Any other reason — none offered, too old — is an ordinary bundle.
+            if let Some(
+                PqxdhRefusal::KyberSignatureInvalid | PqxdhRefusal::HybridSignatureInvalid,
+            ) = choice.one_time_prekey_rejected
+            {
+                tracing::error!(
+                    target: "crypto::security",
                     contact_id = %contact_id,
-                    reason = ?reason,
-                    "Kyber one-time prekey unusable — using the signed prekey"
-                ),
-                None => {}
+                    "Kyber one-time prekey signature does not verify — using the signed prekey"
+                );
             }
 
             let enc = crate::crypto::pq_x3dh::mlkem1024_encapsulate(&choice.kyber_public)
@@ -166,12 +159,6 @@ impl Orchestrator {
 
         lifecycle.finish_initiator_open(contact_id, header, hybrid_pin, first_flight, spk_epoch);
         open_without_one_time_prekey.remove(contact_id);
-        tracing::info!(
-            target: "crypto::orchestrator",
-            contact_id = %contact_id,
-            pq = true,
-            "session opened (PQXDH v2 initiator)"
-        );
         Ok(contact_id.to_string())
     }
 

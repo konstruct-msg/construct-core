@@ -333,7 +333,6 @@ impl<P: CryptoProvider> Client<P> {
         pq: Option<&PqxdhInput<'_>>,
         now: u64,
     ) -> Result<String, String> {
-        use tracing::info;
         self.ensure_local_user_id_set()?;
 
         // Check if session already exists
@@ -357,12 +356,6 @@ impl<P: CryptoProvider> Client<P> {
             ));
         }
 
-        info!(
-            target: "crypto::client",
-            contact_id = %contact_id,
-            "Initializing session as initiator"
-        );
-
         // Get our identity private key
         let local_identity_priv = self
             .key_manager
@@ -384,13 +377,6 @@ impl<P: CryptoProvider> Client<P> {
             self.pending_otpk_ids
                 .insert(contact_id.to_string(), one_time_prekey_id);
         }
-
-        info!(
-            target: "crypto::client",
-            contact_id = %contact_id,
-            session_id = %crate::utils::diagnostics::id_prefix(&session_id),
-            "Session initialized successfully"
-        );
 
         Ok(session_id)
     }
@@ -415,26 +401,18 @@ impl<P: CryptoProvider> Client<P> {
         pq: Option<&PqxdhInput<'_>>,
         now: u64,
     ) -> Result<(String, Vec<u8>), String> {
-        use tracing::{debug, info, warn};
         self.ensure_local_user_id_set()?;
 
         // If a session already exists it was created by the INITIATOR path (we sent
         // first).  Remove it so we can establish the canonical RESPONDER session.
         if self.sessions.contains_key(contact_id) {
-            warn!(
+            tracing::warn!(
                 target: "crypto::client",
                 contact_id = %contact_id,
                 "Removing existing session before RESPONDER init"
             );
             self.sessions.remove(contact_id);
         }
-
-        info!(
-            target: "crypto::client",
-            contact_id = %contact_id,
-            has_otpk = (one_time_prekey_id != 0),
-            "Initializing session as responder"
-        );
 
         // Read the OTPK; burn it only once a handshake has actually been built on it.
         //
@@ -480,7 +458,7 @@ impl<P: CryptoProvider> Client<P> {
         }
 
         let mut last_err = String::from("No prekeys tried");
-        for (idx, prekey) in candidate_prekeys.iter().enumerate() {
+        for prekey in &candidate_prekeys {
             match open_as_responder::<P>(
                 &local_identity,
                 prekey,
@@ -502,34 +480,9 @@ impl<P: CryptoProvider> Client<P> {
                         self.key_manager.consume_one_time_prekey(one_time_prekey_id);
                     }
 
-                    if idx > 0 {
-                        info!(
-                            target: "crypto::client",
-                            contact_id = %contact_id,
-                            prekey_index = idx,
-                            "Receiving session initialized with old prekey (index {})",
-                            idx
-                        );
-                    }
-
-                    info!(
-                        target: "crypto::client",
-                        contact_id = %contact_id,
-                        session_id = %crate::utils::diagnostics::id_prefix(&session_id),
-                        plaintext_len = %plaintext.len(),
-                        "Receiving session initialized and first message decrypted"
-                    );
-
                     return Ok((session_id, plaintext));
                 }
                 Err(e) => {
-                    debug!(
-                        target: "crypto::client",
-                        contact_id = %contact_id,
-                        prekey_index = idx,
-                        error = %e,
-                        "prekey failed, trying the next"
-                    );
                     last_err = e;
                 }
             }
@@ -563,29 +516,18 @@ impl<P: CryptoProvider> Client<P> {
         plaintext: &[u8],
         now: u64,
     ) -> Result<EncryptedRatchetMessage, String> {
-        self.session_for_encryption(contact_id, plaintext.len())?
+        self.session_for_encryption(contact_id)?
             .encrypt(plaintext, now)
     }
 
     fn session_for_encryption(
         &mut self,
         contact_id: &str,
-        plaintext_len: usize,
     ) -> Result<&mut DoubleRatchetSession<P>, String> {
         self.ensure_local_user_id_set()?;
-        let session = self
-            .sessions
+        self.sessions
             .get_mut(contact_id)
-            .ok_or_else(|| format!("No session with contact: {contact_id}"))?;
-
-        tracing::debug!(
-            target: "crypto::client",
-            contact_id = %contact_id,
-            plaintext_len,
-            "Encrypting message"
-        );
-
-        Ok(session)
+            .ok_or_else(|| format!("No session with contact: {contact_id}"))
     }
 
     /// Расшифровать сообщение от контакта
@@ -880,15 +822,7 @@ impl<P: CryptoProvider> Client<P> {
     /// Pop the pending one-time prekey id for a contact (used by first encrypt, message_number==0).
     /// Returns 0 if no pending OTPK (fallback 3-DH mode).
     pub fn take_pending_otpk_id(&mut self, contact_id: &str) -> u32 {
-        let id = self.pending_otpk_ids.remove(contact_id).unwrap_or(0);
-        tracing::debug!(
-            target: "crypto::client",
-            contact_id = %contact_id,
-            one_time_prekey_id = id,
-            pending_count = self.pending_otpk_ids.len(),
-            "take_pending_otpk_id"
-        );
-        id
+        self.pending_otpk_ids.remove(contact_id).unwrap_or(0)
     }
 
     #[cfg(test)]
@@ -1089,7 +1023,7 @@ impl ClassicClient {
         plaintext: &[u8],
         now: u64,
     ) -> Result<(EncryptedRatchetMessage, Option<PrekeyHeader>), String> {
-        self.session_for_encryption(contact_id, plaintext.len())?
+        self.session_for_encryption(contact_id)?
             .encrypt_with_prekey_header(plaintext, now)
     }
 

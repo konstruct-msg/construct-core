@@ -5,9 +5,7 @@
 # Until 2026-09-24 the X3DH and ratchet code logged the first bytes of the root key, of every
 # DH output and of the *private* identity and signed prekeys, at `info`. Every one of those
 # lines was written as a tracing field formatted straight from `hex::encode(...)`, so that is
-# the shape this rejects. Log-safe forms live in `src/crypto/log_fingerprint.rs`:
-# `secret_fingerprint(label, secret)` for "are these equal on both sides",
-# `public_prefix(public)` for "which key was this".
+# the shape this rejects. No line needs a key: say which one by its id, role or length.
 #
 # Run by CI (job `test`) and by .githooks/pre-push.
 
@@ -18,7 +16,7 @@ fail=0
 
 # 1. A tracing field formatted directly from raw bytes: `name = %hex::encode(...)`.
 if grep -rnE '[%?]hex::encode\(' src --include='*.rs'; then
-    echo "::error::tracing field built from hex::encode — use log_fingerprint::{secret_fingerprint, public_prefix}"
+    echo "::error::tracing field built from hex::encode — name the key by its id, role or length"
     fail=1
 fi
 
@@ -32,6 +30,14 @@ fi
 #    message and the initiator's empty receiving chain; `id_prefix` is enough to correlate lines.
 if grep -rnE '^\s*session_id\s*=\s*[%?]' src --include='*.rs' | grep -v 'id_prefix(' | grep -v '/tests\.rs:'; then
     echo "::error::session_id logged whole — use double_ratchet::id_prefix"
+    fail=1
+fi
+
+# 4. A line below `warn`. The app's log takes warnings and errors only (`src/core_log.rs`), so
+#    anything lower is written for nobody. 69 such lines went on 2026-12-23; each side of a
+#    handshake derived two public keys only to print them.
+if grep -rnE '\b(info|debug|trace)!\(' src --include='*.rs' | grep -v '^src/core_log\.rs:'; then
+    echo "::error::log line below warn: nothing reads it — make it a warning or remove it"
     fail=1
 fi
 
