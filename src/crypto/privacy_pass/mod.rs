@@ -29,12 +29,16 @@ use hkdf::Hkdf;
 use rand_core::OsRng;
 use sha2::{Digest, Sha512};
 
+use crate::crypto::x25519_box::{Domain, seal_in_domain};
 use crate::error::CryptoError;
 
 pub mod wallet;
 
 const HKDF_INFO: &[u8] = b"ConstructPP-v1";
-const TOKEN_SEAL_INFO: &[u8] = b"construct-token-seal-v1";
+const TOKEN_BOX: Domain = Domain {
+    salt: b"",
+    info: b"construct-token-seal-v1",
+};
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Shared helper
@@ -329,51 +333,13 @@ pub fn pp_verify_dleq(
 
 /// Seal a finalized token to the server's X25519 token-encryption public key
 /// (`token_encryption_key` from `/.well-known/construct-server`) so relay
-/// operators cannot read spent tokens in transit.
-///
-/// Format: `ephemeral_pub(32) ‖ nonce(12) ‖ ciphertext ‖ tag(16)`.
-/// Key: `HKDF-SHA256(ikm = X25519(eph, server), salt = ∅,
-/// info = "construct-token-seal-v1")` — matches iOS `ServerKeyManager.sealBox`
-/// and construct-server's `privacy_pass::open_sealed_token_bytes`.
+/// operators cannot read spent tokens in transit. The server opens it with
+/// `privacy_pass::open_sealed_token_bytes`.
 pub fn pp_seal_token_bytes(
     token: Vec<u8>,
     server_encryption_key: Vec<u8>,
 ) -> Result<Vec<u8>, CryptoError> {
-    use chacha20poly1305::aead::Aead;
-    use chacha20poly1305::{ChaCha20Poly1305, Key, KeyInit, Nonce};
-    use rand_core::RngCore;
-    use sha2::Sha256;
-    use x25519_dalek::{PublicKey, StaticSecret};
-
-    let server_pub_arr: [u8; 32] = server_encryption_key.try_into().map_err(|_| {
-        CryptoError::InvalidInputError("pp_seal_token_bytes: server key must be 32 bytes".into())
-    })?;
-    let server_pub = PublicKey::from(server_pub_arr);
-
-    let mut eph_seed = [0u8; 32];
-    OsRng.fill_bytes(&mut eph_seed);
-    let ephemeral = StaticSecret::from(eph_seed);
-    let ephemeral_pub = PublicKey::from(&ephemeral);
-
-    let shared = ephemeral.diffie_hellman(&server_pub);
-    let hk = Hkdf::<Sha256>::new(None, shared.as_bytes());
-    let mut key = [0u8; 32];
-    hk.expand(TOKEN_SEAL_INFO, &mut key)
-        .expect("HKDF-SHA256 with 32-byte output always succeeds");
-
-    let mut nonce = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce);
-
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
-    let ct_and_tag = cipher
-        .encrypt(Nonce::from_slice(&nonce), token.as_slice())
-        .map_err(|_| CryptoError::AeadEncryptionError("token seal failed".into()))?;
-
-    let mut out = Vec::with_capacity(32 + 12 + ct_and_tag.len());
-    out.extend_from_slice(ephemeral_pub.as_bytes());
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&ct_and_tag);
-    Ok(out)
+    seal_in_domain(&token, &server_encryption_key, &TOKEN_BOX)
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -475,7 +441,7 @@ mod tests {
         let shared = server_secret.diffie_hellman(&eph_pub);
         let hk = Hkdf::<Sha256>::new(None, shared.as_bytes());
         let mut key = [0u8; 32];
-        hk.expand(TOKEN_SEAL_INFO, &mut key).unwrap();
+        hk.expand(b"construct-token-seal-v1", &mut key).unwrap();
         let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
         let opened = cipher
             .decrypt(Nonce::from_slice(&sealed[32..44]), &sealed[44..])

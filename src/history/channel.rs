@@ -19,13 +19,12 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use super::HistoryFailure;
+use crate::crypto::aead_box::{NONCE_LEN, OVERHEAD, TAG_LEN};
 
 /// Plaintext per chunk. The sender fills each chunk to this before sealing it.
 pub const CHUNK_PLAINTEXT: usize = 65_536;
-const NONCE_LEN: usize = 12;
-const TAG_LEN: usize = 16;
 /// The most a sealed chunk may claim; checked before a byte of it is read.
-pub const MAX_SEALED_CHUNK: usize = CHUNK_PLAINTEXT + NONCE_LEN + TAG_LEN;
+pub const MAX_SEALED_CHUNK: usize = CHUNK_PLAINTEXT + OVERHEAD;
 pub const LEN_PREFIX: usize = 4;
 pub const EOF: [u8; 4] = [0; 4];
 

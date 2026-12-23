@@ -313,7 +313,7 @@ fn a_decryption_error_in_the_certificate_domain_is_rejected() {
         hint: DecryptionErrorHint::None,
     };
     let wrong_domain =
-        crate::crypto::sealed_sender::seal_to_x25519_public(&error.encode().unwrap(), &identity)
+        crate::crypto::x25519_box::seal_to_x25519_public(&error.encode().unwrap(), &identity)
             .unwrap();
     let actions = boxed(&mut alice, &bob_id, wrong_domain);
     assert!(

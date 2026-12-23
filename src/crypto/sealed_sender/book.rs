@@ -15,8 +15,9 @@
 //! pair is dropped after `RETIRED_RETENTION_SECS`, the time the server holds an undelivered
 //! message.
 
-use super::envelope::{EnvelopeKind, EnvelopePair};
+use super::envelope::{DirectionKeys, EnvelopeKind, EnvelopePair};
 use super::first_flight::{FiledFirstFlightKey, FirstFlightKey};
+use crate::byte_reader::ByteReader;
 use crate::error::CryptoError;
 
 /// How long a retired pair still names its writer: the server's queue window — after it nothing
@@ -245,26 +246,22 @@ impl EnvelopeBook {
         let entries = entries
             .iter()
             .filter_map(|e| {
-                let k = e.keys.expose();
-                if k.len() != 128 {
-                    return None;
-                }
+                let (send, recv) = e.keys.expose().split_at_checked(DirectionKeys::LEN)?;
                 Some(BookEntry {
                     device: e.device_id.clone(),
                     session_id: e.session_id.clone(),
                     keys: EnvelopePair {
-                        send: super::envelope::DirectionKeys::from_bytes(&k[..64]).ok()?,
-                        recv: super::envelope::DirectionKeys::from_bytes(&k[64..]).ok()?,
+                        send: DirectionKeys::from_bytes(send).ok()?,
+                        recv: DirectionKeys::from_bytes(recv).ok()?,
                     },
                     retired_at: e.retired_at,
                     // A malformed first-flight record costs only the later first flights.
                     first_flight: e.first_flight.as_ref().and_then(|f| {
-                        let f = f.expose();
-                        (f.len() == 72).then_some(())?;
+                        let mut fields = ByteReader::new(f.expose());
                         Some(FiledFirstFlightKey {
-                            ciphertext_hash: f[..32].try_into().ok()?,
-                            key: FirstFlightKey::from_bytes(&f[32..64]).ok()?,
-                            handshake_at: u64::from_be_bytes(f[64..].try_into().ok()?),
+                            ciphertext_hash: fields.array().ok()?,
+                            key: FirstFlightKey::from_bytes(fields.take(32).ok()?).ok()?,
+                            handshake_at: u64::from_be_bytes(fields.rest().try_into().ok()?),
                         })
                     }),
                 })

@@ -100,10 +100,11 @@ pub fn sealed_seal_sender_cert(
     cert_bytes: Vec<u8>,
     recipient_identity_key: Vec<u8>,
 ) -> Result<Vec<u8>, CryptoError> {
-    crate::crypto::sealed_sender::seal_to_x25519_public(&cert_bytes, &recipient_identity_key)
-        .map_err(|e| CryptoError::EncryptionFailed {
+    crate::crypto::x25519_box::seal_to_x25519_public(&cert_bytes, &recipient_identity_key).map_err(
+        |e| CryptoError::EncryptionFailed {
             detail: e.to_string(),
-        })
+        },
+    )
 }
 
 /// Seal a device's own metadata to one of its account's devices.
@@ -122,8 +123,9 @@ pub fn seal_to_device_key(
     plaintext: Vec<u8>,
     device_identity_public: Vec<u8>,
 ) -> Result<Vec<u8>, CryptoError> {
-    crate::crypto::sealed_sender::seal_to_x25519_public(&plaintext, &device_identity_public)
-        .map_err(|e| CryptoError::EncryptionFailed {
+    crate::crypto::x25519_box::seal_to_x25519_public(&plaintext, &device_identity_public).map_err(
+        |e| CryptoError::EncryptionFailed {
             detail: e.to_string(),
-        })
+        },
+    )
 }

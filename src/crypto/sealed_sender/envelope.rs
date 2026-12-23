@@ -23,25 +23,20 @@
 //!
 //! Keys run per direction, so a device's own envelopes never match its own receive keys.
 
-use chacha20poly1305::aead::{Aead, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, Key, KeyInit, Nonce};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
-use rand_core::{OsRng, RngCore};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::crypto::aead_box::{self, NONCE_LEN};
 use crate::error::CryptoError;
 
 const INFO: &[u8] = b"construct-envelope-v1";
-/// Random per envelope.
-pub const ENVELOPE_NONCE_LEN: usize = 12;
 /// HMAC-SHA256 truncated to 128 bits: a stranger's envelope matches one held key pair with
 /// probability 2⁻¹²⁸.
 pub const ENVELOPE_TAG_LEN: usize = 16;
-const AEAD_TAG_LEN: usize = 16;
 /// The smallest envelope: an empty body.
-pub const ENVELOPE_OVERHEAD: usize = ENVELOPE_NONCE_LEN + ENVELOPE_TAG_LEN + AEAD_TAG_LEN;
+pub const ENVELOPE_OVERHEAD: usize = aead_box::OVERHEAD + ENVELOPE_TAG_LEN;
 
 /// One direction's keys: what a sender seals with, or what a recipient matches and opens with.
 #[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
@@ -80,11 +75,15 @@ impl DirectionKeys {
         keys
     }
 
+    /// Length of `to_bytes`.
+    pub(crate) const LEN: usize = 64;
+
     /// Rebuild from stored bytes (`env ‖ tag`).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
-        if bytes.len() != 64 {
+        if bytes.len() != Self::LEN {
             return Err(CryptoError::InvalidInputError(format!(
-                "envelope keys must be 64 bytes, got {}",
+                "envelope keys must be {} bytes, got {}",
+                Self::LEN,
                 bytes.len()
             )));
         }
@@ -114,60 +113,53 @@ impl DirectionKeys {
 
     /// Seal `body` as an envelope under these (sending) keys.
     pub fn seal(&self, body: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        let mut nonce = [0u8; ENVELOPE_NONCE_LEN];
-        OsRng.fill_bytes(&mut nonce);
-        self.seal_with_nonce(body, &nonce)
+        self.seal_with_nonce(body, &aead_box::random_nonce())
     }
 
     pub(crate) fn seal_with_nonce(
         &self,
         body: &[u8],
-        nonce: &[u8; ENVELOPE_NONCE_LEN],
+        nonce: &[u8; NONCE_LEN],
     ) -> Result<Vec<u8>, CryptoError> {
         let tag = self.tag_mac(nonce).finalize().into_bytes();
         let tag = &tag[..ENVELOPE_TAG_LEN];
-        let ct = ChaCha20Poly1305::new(Key::from_slice(&self.env))
-            .encrypt(
-                Nonce::from_slice(nonce),
-                Payload {
-                    msg: body,
-                    aad: tag,
-                },
-            )
+        let ct = aead_box::encrypt(&self.env, nonce, tag, body)
             .map_err(|_| CryptoError::AeadEncryptionError("envelope seal failed".into()))?;
-        let mut out = Vec::with_capacity(ENVELOPE_NONCE_LEN + ENVELOPE_TAG_LEN + ct.len());
-        out.extend_from_slice(nonce);
-        out.extend_from_slice(tag);
-        out.extend_from_slice(&ct);
-        Ok(out)
+        Ok([nonce, tag, &ct].concat())
+    }
+
+    /// The parts of `envelope`, if its tag is one these keys make — constant time.
+    fn matching<'a>(&self, envelope: &'a [u8]) -> Option<Parts<'a>> {
+        let (nonce, rest) = envelope.split_first_chunk()?;
+        let (tag, ct) = rest.split_at_checked(ENVELOPE_TAG_LEN)?;
+        if ct.len() < aead_box::TAG_LEN {
+            return None;
+        }
+        self.tag_mac(nonce).verify_truncated_left(tag).ok()?;
+        Some(Parts { nonce, tag, ct })
     }
 
     /// Whether `envelope` was sealed under these keys, by its tag alone — constant time. The
     /// body is not touched; a match is then confirmed by `open`.
     pub fn matches(&self, envelope: &[u8]) -> bool {
-        if envelope.len() < ENVELOPE_OVERHEAD {
-            return false;
-        }
-        let (nonce, rest) = envelope.split_at(ENVELOPE_NONCE_LEN);
-        self.tag_mac(nonce)
-            .verify_truncated_left(&rest[..ENVELOPE_TAG_LEN])
-            .is_ok()
+        self.matching(envelope).is_some()
     }
 
     /// Open an envelope sealed under these keys. Fails if the tag or the body does not verify.
     pub fn open(&self, envelope: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        if !self.matches(envelope) {
-            return Err(CryptoError::AeadDecryptionError(
-                "envelope tag does not match".into(),
-            ));
-        }
-        let nonce = &envelope[..ENVELOPE_NONCE_LEN];
-        let tag = &envelope[ENVELOPE_NONCE_LEN..ENVELOPE_NONCE_LEN + ENVELOPE_TAG_LEN];
-        let ct = &envelope[ENVELOPE_NONCE_LEN + ENVELOPE_TAG_LEN..];
-        ChaCha20Poly1305::new(Key::from_slice(&self.env))
-            .decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad: tag })
+        let Parts { nonce, tag, ct } = self.matching(envelope).ok_or_else(|| {
+            CryptoError::AeadDecryptionError("envelope tag does not match".into())
+        })?;
+        aead_box::decrypt(&self.env, nonce, tag, ct)
             .map_err(|_| CryptoError::AeadDecryptionError("envelope body does not open".into()))
     }
+}
+
+/// An envelope taken apart.
+struct Parts<'a> {
+    nonce: &'a [u8; NONCE_LEN],
+    tag: &'a [u8],
+    ct: &'a [u8],
 }
 
 /// What an envelope's body is: its first byte, inside the ciphertext. A number, not a string,
@@ -267,8 +259,8 @@ mod tests {
         let one = keys.seal(b"same").unwrap();
         let two = keys.seal(b"same").unwrap();
         assert_ne!(
-            one[..ENVELOPE_NONCE_LEN + ENVELOPE_TAG_LEN],
-            two[..ENVELOPE_NONCE_LEN + ENVELOPE_TAG_LEN]
+            one[..NONCE_LEN + ENVELOPE_TAG_LEN],
+            two[..NONCE_LEN + ENVELOPE_TAG_LEN]
         );
     }
 

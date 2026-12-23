@@ -12,13 +12,10 @@
 //! 1. User enters ≥ threshold mnemonics → reconstruct `vault_key` via Lagrange interpolation
 //! 2. Decrypt bundle with `vault_key` → restore device keys
 
-use chacha20poly1305::{
-    ChaCha20Poly1305, Nonce,
-    aead::{Aead, AeadCore, KeyInit, OsRng},
-};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 
+use crate::crypto::aead_box;
 use crate::utils::error::{ConstructError, Result};
 
 // ── GF(2^8) arithmetic ────────────────────────────────────────────────────────
@@ -445,35 +442,20 @@ impl std::fmt::Debug for RecoveryBundle {
 
 // ── Bundle encryption / decryption ───────────────────────────────────────────
 
-/// Encrypt a JSON string with ChaCha20-Poly1305.
-///
-/// Output layout: `nonce (12 bytes) || ciphertext_with_tag`.
+/// Seal a JSON string under the vault key (`crypto::aead_box`).
 pub fn encrypt_bundle(vault_key: &[u8; 32], plaintext_json: &str) -> Result<Vec<u8>> {
-    let cipher = ChaCha20Poly1305::new(vault_key.into());
-    let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
-    let ciphertext = cipher
-        .encrypt(&nonce, plaintext_json.as_bytes())
-        .map_err(|e| ConstructError::InternalError(format!("bundle encryption failed: {e}")))?;
-    let mut out = Vec::with_capacity(12 + ciphertext.len());
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&ciphertext);
-    Ok(out)
+    aead_box::seal(vault_key, b"", plaintext_json.as_bytes())
+        .map_err(|e| ConstructError::InternalError(format!("bundle encryption failed: {e}")))
 }
 
-/// Decrypt a bundle produced by `encrypt_bundle`.
-///
-/// Expects `ciphertext[0..12]` to be the nonce.
+/// Open a bundle sealed by `encrypt_bundle`.
 pub fn decrypt_bundle(vault_key: &[u8; 32], ciphertext: &[u8]) -> Result<String> {
-    if ciphertext.len() < 12 {
+    if ciphertext.len() < aead_box::NONCE_LEN {
         return Err(ConstructError::InvalidInput(
-            "ciphertext is too short (< 12 bytes)".into(),
+            "ciphertext is too short to hold its nonce".into(),
         ));
     }
-    let (nonce_bytes, ct) = ciphertext.split_at(12);
-    let nonce = Nonce::from_slice(nonce_bytes);
-    let cipher = ChaCha20Poly1305::new(vault_key.into());
-    let plaintext = cipher
-        .decrypt(nonce, ct)
+    let plaintext = aead_box::open(vault_key, b"", ciphertext)
         .map_err(|e| ConstructError::InternalError(format!("bundle decryption failed: {e}")))?;
     String::from_utf8(plaintext)
         .map_err(|e| ConstructError::InternalError(format!("bundle is not valid UTF-8: {e}")))
@@ -739,10 +721,28 @@ mod tests {
         assert!(decrypt_bundle(&key, &ct).is_err());
     }
 
+    /// A bundle cut anywhere is refused, whether or not its nonce is whole.
     #[test]
-    fn bundle_too_short_fails() {
+    fn a_cut_bundle_is_refused() {
         let key = generate_vault_key();
-        assert!(decrypt_bundle(&key, &[0u8; 11]).is_err());
+        let ct = encrypt_bundle(&key, "data").unwrap();
+        for len in 0..ct.len() {
+            assert!(decrypt_bundle(&key, &ct[..len]).is_err(), "{len} bytes");
+        }
+    }
+
+    /// A bundle is stored for years, so its layout is written out here by hand: the nonce, then
+    /// ChaCha20-Poly1305 under the vault key with no associated data.
+    ///
+    /// Mutation: give either side associated data.
+    #[test]
+    fn a_bundle_of_the_first_layout_opens() {
+        use chacha20poly1305::{ChaCha20Poly1305, KeyInit, aead::Aead};
+        let (key, nonce) = ([7; 32], [9; 12]);
+        let cipher = ChaCha20Poly1305::new((&key).into());
+        let mut stored = nonce.to_vec();
+        stored.extend(cipher.encrypt((&nonce).into(), &b"{}"[..]).unwrap());
+        assert_eq!(decrypt_bundle(&key, &stored).unwrap(), "{}");
     }
 
     // ── RecoveryBundle seal / open ─────────────────────────────────────────

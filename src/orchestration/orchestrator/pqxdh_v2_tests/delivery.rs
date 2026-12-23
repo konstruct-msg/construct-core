@@ -777,7 +777,7 @@ fn open_sealed_names_the_writer_on_every_route() {
     let b3_identity = b3.get_registration_bundle_fields().unwrap().identity_public;
     let cert = certificate(&server3, &a3);
     let sealed_cert =
-        crate::crypto::sealed_sender::seal_to_x25519_public(&encode_cert(&cert), &b3_identity)
+        crate::crypto::x25519_box::seal_to_x25519_public(&encode_cert(&cert), &b3_identity)
             .unwrap();
     let inner = [bytes_field(3, &sealed_cert), bytes_field(4, b"body")].concat();
     match b3.open_sealed(&inner).unwrap() {
