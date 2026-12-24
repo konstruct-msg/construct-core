@@ -22,6 +22,7 @@ shallow-module construct_store
 shallow-module construct_store::store
 wide-directory src/
 wide-directory src/crypto/
+wide-directory store/src/store/
 long-file src/crypto/messaging/double_ratchet/tests.rs
 long-file src/orchestration/session_lifecycle.rs
 long-file store/tests/store_test.rs

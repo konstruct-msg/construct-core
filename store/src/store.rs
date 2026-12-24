@@ -12,6 +12,7 @@ use crate::observer::{Change, StoreObserver, Table};
 mod calls;
 mod chats;
 mod contacts;
+mod continuation;
 mod delivery;
 mod history;
 mod invites;

@@ -164,6 +164,7 @@ mirror!(LocalMessage <=> store::Message {
     edited_at: Option<i64>, reply_to_message_id: Option<String>,
     reply_to_content: Option<String>, transcript_text: Option<String>,
     transcript_language: Option<String>, transcript_generated_at: Option<i64>,
+    past_account: Option<String>,
 });
 
 mirror!(LocalReaction <=> store::Reaction {
@@ -224,6 +225,43 @@ mirror!(LocalSearchHit <=> store::SearchHit {
 });
 
 mirror!(LocalMessagePlace <=> store::MessagePlace { message_id: String, order_key: String });
+
+mirror!(LocalSeparatedChats <=> store::SeparatedChats { past_chat_id: String, chat_id: String });
+
+pub struct LocalChatContinuation {
+    pub account_id: String,
+    pub next_account_id: String,
+    pub continued_at: i64,
+    pub starts: Option<LocalMessagePlace>,
+}
+
+impl From<store::ChatContinuation> for LocalChatContinuation {
+    fn from(c: store::ChatContinuation) -> Self {
+        Self {
+            account_id: c.account_id,
+            next_account_id: c.next_account_id,
+            continued_at: c.continued_at,
+            starts: c.starts.map(Into::into),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalChatContinued {
+    Continued,
+    SameAccount,
+    Missing,
+}
+
+impl From<store::ChatContinued> for LocalChatContinued {
+    fn from(c: store::ChatContinued) -> Self {
+        match c {
+            store::ChatContinued::Continued => Self::Continued,
+            store::ChatContinued::SameAccount => Self::SameAccount,
+            store::ChatContinued::Missing => Self::Missing,
+        }
+    }
+}
 
 pub enum LocalMediaKind {
     Photo,
@@ -618,6 +656,33 @@ impl LocalStore {
     }
     pub fn delete_chat(&self, id: String) -> Result<()> {
         self.with(|s| s.delete_chat(&id))
+    }
+    pub fn continue_chat(
+        &self,
+        chat_id: String,
+        account_id: String,
+        at_ms: i64,
+    ) -> Result<LocalChatContinued> {
+        Ok(self
+            .with(|s| s.continue_chat(&chat_id, &account_id, at_ms))?
+            .into())
+    }
+    pub fn undo_chat_continuation(
+        &self,
+        chat_id: String,
+        past_account: String,
+    ) -> Result<Option<LocalSeparatedChats>> {
+        Ok(self
+            .with(|s| s.undo_chat_continuation(&chat_id, &past_account))?
+            .map(Into::into))
+    }
+    pub fn chat_continuations(&self, chat_id: String) -> Result<Vec<LocalChatContinuation>> {
+        Ok(all(self.with(|s| s.chat_continuations(&chat_id))?))
+    }
+    pub fn chat_of_account(&self, account_id: String) -> Result<Option<LocalChat>> {
+        Ok(self
+            .with(|s| s.chat_of_account(&account_id))?
+            .map(Into::into))
     }
 
     pub fn insert_message(

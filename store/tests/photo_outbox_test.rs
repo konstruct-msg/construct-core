@@ -223,3 +223,41 @@ fn crash_orphans_are_collected_and_wiping_removes_the_live_ciphertext() {
     assert!(!blobs.exists());
     assert!(!path.exists());
 }
+
+/// The chat goes on with another account while a photo to the old one is being uploaded: the
+/// upload is not started again, and one the server had already taken is not queued for the new
+/// account. Undone, it is the old account's to send again.
+///
+/// Mutation: queue it whatever the account — the photo waits in a chat that sends it nowhere.
+#[test]
+fn a_photo_to_a_past_account_is_not_sent_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("construct.db"), &KEY).unwrap();
+    let photo = photo_chat(&store);
+    store
+        .upsert_contact(&Contact {
+            id: "new".into(),
+            ..Contact::default()
+        })
+        .unwrap();
+    store
+        .stage_photo_upload(&photo, CHECKPOINT, CIPHERTEXT)
+        .unwrap();
+
+    store.continue_chat("chat", "new", 1).unwrap();
+    assert!(store.pending_photo_ids().unwrap().is_empty());
+    assert!(
+        store
+            .complete_photo_upload(ID, &ready_body(), None)
+            .unwrap()
+    );
+    let status = |id: &str| store.message(id).unwrap().unwrap().delivery_status;
+    assert_eq!(status(ID), delivery::FAILED);
+    assert!(store.pending_sends(None, 5, 10).unwrap().is_empty());
+
+    store
+        .undo_chat_continuation("chat", "peer")
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.pending_sends(None, 5, 10).unwrap()[0].id, ID);
+}

@@ -75,12 +75,14 @@ impl Store {
         Ok(true)
     }
 
-    /// IDs of jobs not yet handed to the message outbox, in transcript order.
+    /// IDs of jobs not yet handed to the message outbox, in transcript order. One for an account
+    /// the chat was with before waits until the chat is with it again.
     pub fn pending_photo_ids(&self) -> Result<Vec<String>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT p.message_id FROM photo_outbox p JOIN messages m ON m.id = p.message_id
-             WHERE p.checkpoint IS NOT NULL ORDER BY m.order_key, m.id",
+             WHERE p.checkpoint IS NOT NULL AND m.past_account IS NULL
+             ORDER BY m.order_key, m.id",
         )?;
         Ok(stmt
             .query_map([], |row| row.get(0))?
@@ -146,7 +148,8 @@ impl Store {
 
     /// Record the upload ACK as the ready CTM1 wire-content body and queue the same message in
     /// one transaction. The old upload checkpoint (including its key) is replaced, not duplicated.
-    /// False for an already-applied ACK or a job cancelled while waiting for the server.
+    /// False for an already-applied ACK or a job cancelled while waiting for the server. When the
+    /// chat went on with another account meanwhile, the message is failed instead of queued.
     pub fn complete_photo_upload(
         &self,
         id: &str,
@@ -170,8 +173,10 @@ impl Store {
                 return Ok(false);
             }
             tx.execute(
-                "UPDATE messages SET body = ?2, delivery_status = ?3, retry_count = 0 WHERE id = ?1",
-                params![id, body, delivery::QUEUED],
+                "UPDATE messages SET body = ?2, retry_count = 0,
+                     delivery_status = CASE WHEN past_account IS NULL THEN ?3 ELSE ?4 END
+                 WHERE id = ?1",
+                params![id, body, delivery::QUEUED, delivery::FAILED],
             )?;
             // The placeholder had no search entry. Index the caption, not the CFE or media key.
             if let Some(text) = search_text.filter(|text| !text.is_empty()) {

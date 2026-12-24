@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use construct_core::{
     HistoryError, HistoryMessageExport, HistoryMessageImport, LocalArchiveOutcome, LocalCall,
-    LocalChat, LocalContact, LocalInsert, LocalIssuedInvite, LocalMediaEntry, LocalMediaKind,
-    LocalMessage, LocalMessageInsert, LocalOwnProfile, LocalPartOutcome, LocalPeerDevice,
-    LocalPendingResend, LocalStore, LocalStoreChange, LocalStoreError, LocalStoreObserver,
-    LocalStoreTable, MessagePart, history_export_chat, history_export_message, history_import_chat,
-    history_import_message, sealed_copy_name,
+    LocalChat, LocalChatContinued, LocalContact, LocalInsert, LocalIssuedInvite, LocalMediaEntry,
+    LocalMediaKind, LocalMessage, LocalMessageInsert, LocalOwnProfile, LocalPartOutcome,
+    LocalPeerDevice, LocalPendingResend, LocalStore, LocalStoreChange, LocalStoreError,
+    LocalStoreObserver, LocalStoreTable, MessagePart, history_export_chat, history_export_message,
+    history_import_chat, history_import_message, sealed_copy_name,
 };
 
 const KEY: [u8; 32] = [3; 32];
@@ -59,6 +59,7 @@ fn message(id: &str, order_key: &str) -> LocalMessage {
         transcript_text: None,
         transcript_language: None,
         transcript_generated_at: None,
+        past_account: None,
     }
 }
 
@@ -536,6 +537,7 @@ fn the_history_projection_crosses() {
         transcript_text: None,
         transcript_language: None,
         transcript_generated_at: None,
+        past_account: None,
     };
     let HistoryMessageExport::Record { record, media } =
         history_export_message(row, own.into(), Some(peer.into()))
@@ -561,6 +563,61 @@ fn the_history_projection_crosses() {
     ));
     let chat = history_import_chat(history_export_chat(peer.into(), true)).unwrap();
     assert_eq!((chat.peer_id.as_str(), chat.pin), (peer, true));
+}
+
+/// A chat goes on with another account and back, as the apps see it.
+#[test]
+fn a_continued_chat_crosses_the_boundary() {
+    let store = LocalStore::in_memory(KEY.to_vec()).unwrap();
+    store.upsert_contact(contact("old")).unwrap();
+    store.upsert_contact(contact("new")).unwrap();
+    store
+        .upsert_chat(LocalChat {
+            id: "c1".into(),
+            peer_id: "old".into(),
+            last_message_text: None,
+            last_message_time: None,
+            is_pinned: false,
+            unread_count: 0,
+        })
+        .unwrap();
+    store.insert_message(message("m1", "1"), None).unwrap();
+    let on = |chat: &str, account: &str| store.continue_chat(chat.into(), account.into(), 5);
+    assert_eq!(on("c1", "nobody").unwrap(), LocalChatContinued::Missing);
+    assert_eq!(on("c1", "old").unwrap(), LocalChatContinued::SameAccount);
+    assert_eq!(on("c1", "new").unwrap(), LocalChatContinued::Continued);
+    store.insert_message(message("m2", "2"), None).unwrap();
+
+    let past = store.message("m1".into()).unwrap().unwrap();
+    assert_eq!(past.past_account.as_deref(), Some("old"));
+    let steps = store.chat_continuations("c1".into()).unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(
+        (
+            steps[0].account_id.as_str(),
+            steps[0].next_account_id.as_str(),
+            steps[0].continued_at
+        ),
+        ("old", "new", 5)
+    );
+    assert_eq!(steps[0].starts.as_ref().unwrap().message_id, "m2");
+    assert_eq!(
+        store
+            .chat_of_account("old".into())
+            .unwrap()
+            .unwrap()
+            .peer_id,
+        "new"
+    );
+
+    let undo = || store.undo_chat_continuation("c1".into(), "old".into());
+    let apart = undo().unwrap().unwrap();
+    assert_eq!(apart.chat_id, "c1");
+    assert_eq!(
+        store.chat(apart.past_chat_id).unwrap().unwrap().peer_id,
+        "old"
+    );
+    assert!(undo().unwrap().is_none());
 }
 
 /// The call log crosses the boundary: recorded, listed newest first, one entry deleted, cleared.

@@ -143,8 +143,8 @@ impl Store {
     /// The session an outgoing message was encrypted under was archived: keep it (the peer
     /// confirmed), queue it again, or give up when `max_retries` is spent. This is the one write
     /// that may lower the evidence — `SENT` stops meaning anything once the peer can no longer
-    /// decrypt — and `Keep` is the branch that protects `DELIVERED`. `None` when there is no
-    /// such message.
+    /// decrypt — and `Keep` is the branch that protects `DELIVERED`. One written to an account the
+    /// chat was with before has no attempts left. `None` when there is no such message.
     pub fn apply_session_archive(
         &self,
         id: &str,
@@ -153,16 +153,24 @@ impl Store {
         let (outcome, changed) = {
             let mut conn = self.lock();
             let tx = conn.transaction()?;
-            let Some((status, retry_count)) = tx
+            let Some((status, retry_count, past)) = tx
                 .query_row(
-                    "SELECT delivery_status, retry_count FROM messages WHERE id = ?1",
+                    "SELECT delivery_status, retry_count, past_account IS NOT NULL
+                     FROM messages WHERE id = ?1",
                     [id],
-                    |row| Ok((row.get::<_, DeliveryStatus>(0)?, row.get::<_, i16>(1)?)),
+                    |row| {
+                        Ok((
+                            row.get::<_, DeliveryStatus>(0)?,
+                            row.get::<_, i16>(1)?,
+                            row.get::<_, bool>(2)?,
+                        ))
+                    },
                 )
                 .optional()?
             else {
                 return Ok(None);
             };
+            let max_retries = if past { 0 } else { max_retries };
             let outcome = delivery::after_session_archive(status, retry_count, max_retries);
             let target = match outcome {
                 delivery::ArchiveOutcome::Keep => None,
@@ -287,7 +295,8 @@ impl Store {
     }
 
     /// Our messages waiting to be sent: queued, or failed with attempts left under
-    /// `retry_ceiling`; in one chat, or in every chat for `None`. Transcript order.
+    /// `retry_ceiling`; in one chat, or in every chat for `None`. Transcript order. None written
+    /// to an account the chat was with before: a chat's messages go to its peer.
     pub fn pending_sends(
         &self,
         chat_id: Option<&str>,
@@ -299,7 +308,7 @@ impl Store {
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE is_sent_by_me = 1 AND (?1 IS NULL OR chat_id = ?1)
                AND (delivery_status = ?2 OR (delivery_status = ?3 AND retry_count < ?4))
-               AND {NOT_WAITING_FOR_PHOTO_UPLOAD}
+               AND past_account IS NULL AND {NOT_WAITING_FOR_PHOTO_UPLOAD}
              ORDER BY order_key, id LIMIT ?5"
         ))?;
         let rows = stmt
@@ -318,7 +327,8 @@ impl Store {
     }
 
     /// Our messages in `status`, every chat, transcript order. Photo jobs before upload ACK
-    /// belong to their own worker, not to the normal message restart or retry pass.
+    /// belong to their own worker, not to the normal message restart or retry pass; what was
+    /// written to a chat's past account belongs to neither.
     pub fn own_messages_in_status(
         &self,
         status: DeliveryStatus,
@@ -327,7 +337,8 @@ impl Store {
         let conn = self.lock();
         let mut stmt = conn.prepare(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE is_sent_by_me = 1 AND delivery_status = ?1 AND {NOT_WAITING_FOR_PHOTO_UPLOAD}
+             WHERE is_sent_by_me = 1 AND delivery_status = ?1 AND past_account IS NULL
+               AND {NOT_WAITING_FOR_PHOTO_UPLOAD}
              ORDER BY order_key, id LIMIT ?2"
         ))?;
         let rows = stmt
@@ -489,14 +500,14 @@ pub(super) fn insert_message_in(
     let added = tx.execute(
         &format!(
             "INSERT OR IGNORE INTO messages ({MESSAGE_COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
         ),
         params![
             m.id, m.chat_id, m.from_user_id, m.to_user_id, m.is_sent_by_me, m.timestamp,
             m.order_key, m.body, m.content_type, m.delivery_status, m.retry_count,
             m.suite_id, m.is_edited, m.edited_at, m.reply_to_message_id,
             m.reply_to_content, m.transcript_text, m.transcript_language,
-            m.transcript_generated_at
+            m.transcript_generated_at, m.past_account
         ],
     )? > 0;
     if added && let Some(text) = search_text.filter(|t| !t.is_empty()) {
@@ -522,7 +533,7 @@ const NOT_WAITING_FOR_PHOTO_UPLOAD: &str = "NOT EXISTS (SELECT 1 FROM photo_outb
 const MESSAGE_COLUMNS: &str = "id, chat_id, from_user_id, to_user_id, is_sent_by_me, timestamp,
     order_key, body, content_type, delivery_status, retry_count, suite_id, is_edited, edited_at,
     reply_to_message_id, reply_to_content, transcript_text, transcript_language,
-    transcript_generated_at";
+    transcript_generated_at, past_account";
 
 fn message_row(row: &Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
@@ -545,5 +556,6 @@ fn message_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         transcript_text: row.get(16)?,
         transcript_language: row.get(17)?,
         transcript_generated_at: row.get(18)?,
+        past_account: row.get(19)?,
     })
 }

@@ -178,6 +178,7 @@ pub fn import_message(record: &[u8], own_account_id: &str) -> Result<MessageImpo
         transcript_language: non_empty(r.transcript_language),
         transcript_generated_at: (r.transcript_generated_at_unix > 0)
             .then(|| secs_to_ms(r.transcript_generated_at_unix)),
+        past_account: None,
     };
     Ok(MessageImport::Row {
         peer_id,
@@ -315,7 +316,8 @@ const CONTROL_CONTENT_TYPES: [i16; 4] = [1, 10, 11, 12];
 
 /// A row as a record. A side whose stored id is not an account id is the one the row's role
 /// names: ours for a sent row, the chat's peer (`chat_peer_id`) for a received one — older iOS
-/// rows carry something else there, and a record without a parseable side is refused whole.
+/// rows carry something else there, and a record without a parseable side is refused whole. For a
+/// row from before the chat went on with another account the peer is the account it was with.
 pub fn export_message(
     m: &Message,
     own_account_id: &str,
@@ -334,6 +336,7 @@ pub fn export_message(
         Payload::Profile(b) => MessageBody::Profile(b.to_vec()),
         Payload::Legacy(_) => return MessageExport::Legacy,
     };
+    let chat_peer_id = m.past_account.as_deref().or(chat_peer_id);
     let side = |stored: &str, ours: bool| {
         records::raw(stored)
             .or_else(|| records::raw(if ours { own_account_id } else { chat_peer_id? }))
@@ -594,6 +597,7 @@ mod tests {
             transcript_text: Some("words".into()),
             transcript_language: Some("en".into()),
             transcript_generated_at: Some(1_700_000_001_000),
+            past_account: None,
         };
         let MessageExport::Record { record, media } = export_message(&row, OWN, Some(PEER)) else {
             panic!("a record")
@@ -664,6 +668,26 @@ mod tests {
         let r = records::MessageRecord::decode(&record).unwrap();
         assert_eq!(records::dashed(&r.from_user_id).as_deref(), Some(PEER));
         assert_eq!(records::dashed(&r.to_user_id).as_deref(), Some(OWN));
+    }
+
+    /// The chat goes on with another account; what the past one said is still theirs. Mutation:
+    /// ignore `past_account` — the record names the new account as the sender.
+    #[test]
+    fn a_past_accounts_row_exports_under_that_account() {
+        let past = "00000000-0000-4000-8000-00000000000a";
+        let row = Message {
+            id: "m".into(),
+            from_user_id: "SYSTEM".into(),
+            to_user_id: OWN.into(),
+            body: payload::encode(payload::kind::TEXT, b"x"),
+            past_account: Some(past.into()),
+            ..Default::default()
+        };
+        let MessageExport::Record { record, .. } = export_message(&row, OWN, Some(PEER)) else {
+            panic!("a record")
+        };
+        let r = records::MessageRecord::decode(&record).unwrap();
+        assert_eq!(records::dashed(&r.from_user_id).as_deref(), Some(past));
     }
 
     /// The media an album or a voice note refers to. Mutation: skip the voice codec's id.

@@ -3255,6 +3255,10 @@ dictionary LocalMessage {
     string? transcript_text;
     string? transcript_language;
     i64? transcript_generated_at;
+    /// The account the message was exchanged with, when the chat has gone on with another one
+    /// since (`continue_chat`); null for the chat's peer. Not editable, resendable or answerable:
+    /// what the chat sends goes to its peer, who never had this message.
+    string? past_account = null;
 };
 
 dictionary LocalReaction {
@@ -3399,6 +3403,31 @@ dictionary ShareDraft {
 dictionary LocalMessagePlace {
     string message_id;
     string order_key;
+};
+
+/// An account a chat was with before it went on with another one. `starts` is the first message
+/// exchanged with the next account, where the line about it stands; null while there is none, and
+/// the same for two accounts that went on with one.
+dictionary LocalChatContinuation {
+    string account_id;
+    string next_account_id;
+    i64 continued_at;
+    LocalMessagePlace? starts;
+};
+
+enum LocalChatContinued {
+    "Continued",
+    /// The chat was with that account already.
+    "SameAccount",
+    /// No such chat, or no contact for the account; nothing was changed.
+    "Missing",
+};
+
+/// The two chats left by `undo_chat_continuation`.
+dictionary LocalSeparatedChats {
+    /// With the past account again.
+    string past_chat_id;
+    string chat_id;
 };
 
 dictionary LocalSearchHit {
@@ -3607,6 +3636,25 @@ interface LocalStore {
     sequence<LocalChat> chats();
     [Throws=LocalStoreError]
     void delete_chat(string id);
+
+    /// The person says their contact has a new account: the chat goes on with it. It keeps its id,
+    /// messages and settings; a chat that account already had is merged into it. What was not sent
+    /// yet to the old account is failed and never sent to the new one. Only ever on the person's
+    /// word — an account that says so of itself may be anybody.
+    [Throws=LocalStoreError]
+    LocalChatContinued continue_chat(string chat_id, string account_id, i64 at_ms);
+    /// Takes the past account out again, with its messages: both chats, or null when the chat was
+    /// never with it. Both previews lose their text; set them from each transcript's last message.
+    [Throws=LocalStoreError]
+    LocalSeparatedChats? undo_chat_continuation(string chat_id, string past_account);
+    /// The accounts the chat was with before, the earliest continuation first.
+    [Throws=LocalStoreError]
+    sequence<LocalChatContinuation> chat_continuations(string chat_id);
+    /// The chat to show for an account: its own, or the one that went on from it with another
+    /// account. Then `peer_id` is another: a message arriving from `account_id` does not go there
+    /// (`chat_for_peer`), and nothing is sent there for it.
+    [Throws=LocalStoreError]
+    LocalChat? chat_of_account(string account_id);
 
     /// `search_text` is what the message says, for the full-text index; null for media/control.
     [Throws=LocalStoreError]

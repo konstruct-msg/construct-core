@@ -4,15 +4,14 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::error::Result;
-use crate::model::{CallRecord, Chat, Contact, Message, PeerDevice, Reaction};
+use crate::model::{CallRecord, Contact, Message, PeerDevice, Reaction};
 use crate::observer::Table;
 
 use super::Store;
 use super::calls::{CALL_INSERT, call_params};
-use super::chats::{CHAT_COLUMNS, chat_row};
-use super::contacts::{
-    CONTACT_COLUMNS, CONTACT_INSERT, contact_params, contact_row, upsert_contact_in,
-};
+use super::chats::open_chat_in;
+use super::contacts::{CONTACT_COLUMNS, contact_row, upsert_contact_in};
+use super::continuation::chat_of_account_in;
 use super::messages::insert_message_in;
 use super::reactions::{REACTION_INSERT, reaction_params};
 
@@ -102,47 +101,32 @@ impl HistoryBatch<'_> {
         Ok(())
     }
 
-    /// Keep the receiver's chat id, preview and unread count. Pin only when requested. A missing
-    /// chat gets a new local id and, if necessary, a placeholder contact.
+    /// Keep the receiver's chat id, preview and unread count. Pin only when requested. An account
+    /// whose chat went on with another one has that chat. A missing chat gets a new local id and,
+    /// if necessary, a placeholder contact.
     ///
     /// # Errors
     /// The database could not find or create the required rows.
     pub fn ensure_chat(&mut self, peer_id: &str, pin: bool) -> Result<String> {
-        let held: Option<Chat> = self
-            .tx
-            .query_row(
-                &format!("SELECT {CHAT_COLUMNS} FROM chats WHERE peer_id = ?1"),
-                [peer_id],
-                chat_row,
-            )
-            .optional()?;
-        if let Some(chat) = held {
+        Ok(self.chat_of(peer_id, pin)?.0)
+    }
+
+    /// The chat of `peer_id`, and whether it is with another account by now.
+    fn chat_of(&mut self, peer_id: &str, pin: bool) -> Result<(String, bool)> {
+        if let Some(chat) = chat_of_account_in(&self.tx, peer_id)? {
             if pin && !chat.is_pinned {
                 self.tx
                     .execute("UPDATE chats SET is_pinned = 1 WHERE id = ?1", [&chat.id])?;
                 self.chats.push(chat.id.clone());
             }
-            return Ok(chat.id);
+            return Ok((chat.id, chat.peer_id != peer_id));
         }
-
-        let contact = Contact {
-            id: peer_id.to_owned(),
-            ..Default::default()
-        };
-        let added = self.tx.execute(
-            &format!("{CONTACT_INSERT} ON CONFLICT(id) DO NOTHING"),
-            contact_params(&contact).as_slice(),
-        )?;
-        if added != 0 {
-            self.contacts.push(contact.id);
+        let (chat_id, contact_added) = open_chat_in(&self.tx, peer_id, pin)?;
+        if contact_added {
+            self.contacts.push(peer_id.to_owned());
         }
-        let chat_id = uuid::Uuid::new_v4().to_string();
-        self.tx.execute(
-            "INSERT INTO chats (id, peer_id, is_pinned) VALUES (?1, ?2, ?3)",
-            params![chat_id, peer_id, pin],
-        )?;
         self.chats.push(chat_id.clone());
-        Ok(chat_id)
+        Ok((chat_id, false))
     }
 
     /// Insert a message with the receiver's chat id. A held message is left unchanged, even if the
@@ -164,7 +148,9 @@ impl HistoryBatch<'_> {
         if held {
             return Ok(false);
         }
-        message.chat_id = self.ensure_chat(peer_id, false)?;
+        let (chat_id, past) = self.chat_of(peer_id, false)?;
+        message.chat_id = chat_id;
+        message.past_account = past.then(|| peer_id.to_owned());
         let inserted = insert_message_in(&self.tx, &message, search_text)?;
         if inserted {
             self.messages.push(message.id);
@@ -254,7 +240,7 @@ impl HistoryBatch<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Change, StoreObserver};
+    use crate::{Change, Chat, StoreObserver};
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
