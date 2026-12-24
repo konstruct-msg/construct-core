@@ -1,5 +1,6 @@
 //! What a chat shows: the order of its rows, their days, reactions, how far it is read.
 
+pub mod continuation;
 pub mod days;
 pub mod message_order;
 pub mod reactions;

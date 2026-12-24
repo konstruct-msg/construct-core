@@ -95,6 +95,16 @@ namespace construct_core {
     /// counted from 1970-01-01 in the reader's time zone, of the time the bubble shows. The client
     /// writes the date (construct-rules `chat::days`).
     sequence<TranscriptDayHeader> transcript_day_headers(sequence<i32> days, i32 today);
+    /// The "new account" lines of a transcript showing `rows`, oldest first (construct-rules
+    /// `chat::continuation`). `starts` is `LocalChatContinuation.starts` of each continuation, in
+    /// the order `chat_continuations` gives them; with none there is no line, and no need to ask.
+    /// `ends_with_chat`: the last row shown is the chat's newest.
+    TranscriptAccountLines transcript_account_lines(
+        sequence<LocalMessagePlace> rows, sequence<LocalMessagePlace?> starts, boolean ends_with_chat);
+    /// What the card of `account_id` can do about its chat (`chat_of_account`), which is with
+    /// `peer_id` now and was with `past_accounts` before (`chat_continuations`).
+    ChatContinuationOffer chat_continuation_offer(
+        string account_id, string peer_id, sequence<string> past_accounts);
 
     /// Waits in milliseconds between attempts of a media transfer, not before the first attempt.
     sequence<u64> media_retry_delays_ms(MediaTransferDirection direction);
@@ -426,6 +436,25 @@ dictionary TranscriptDayHeader {
     /// The row the header stands before.
     u32 before_row;
     TranscriptDayLabel label;
+};
+
+[Remote]
+dictionary TranscriptAccountLines {
+    /// The rows a line stands before, in order.
+    sequence<u32> before_rows;
+    /// A line stands after the last row: nothing was said with the account the chat is with now.
+    boolean at_end;
+};
+
+[Remote]
+dictionary ChatContinuationOffer {
+    /// The chat is with this account, so it can go on with another.
+    boolean can_continue;
+    /// The past accounts this card can take out: every one in its own chat, or itself in the chat
+    /// that went on without it.
+    sequence<string> separable;
+    /// Whom the chat is with now, when that is another account.
+    string? continues_with;
 };
 
 /// A GIF or WebP with the picture and nothing else (`picture_file`).
