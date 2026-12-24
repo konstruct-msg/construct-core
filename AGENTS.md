@@ -130,8 +130,9 @@ the same change, or is removed.
 ### Code shape
 
 From the architecture lint of 2026-11-26 (vault `todo/epic-core-architecture-lint-2026-11-26.md`,
-tasks 348–366, closed 2026-12-13). The lint is now the gate that only new findings fail; why the
-remaining entries stay is in `~/Code/construct-docs/decisions/architecture-lint-gate.md`.
+tasks 348–366, closed 2026-12-13). The third-party lint that watched them was removed on 2026-12-24;
+nothing checks these rules until our own does, so a reviewer does
+(`~/Code/construct-docs/decisions/architecture-lint-gate.md`).
 
 - **Layers point down:** `cfe`, `wire_payload` → `crypto` → `history` → `orchestration` →
   bindings. A lower module never names a higher one. A trait a lower layer declares is
@@ -152,12 +153,6 @@ remaining entries stay is in `~/Code/construct-docs/decisions/architecture-lint-
   area's module (364, 365).
 - **Size is a signal, not a rule.** Split along the sections a file already has, after ownership
   has moved out of it; never to satisfy a counter.
-- **Measure with `deslop-please -F mac,post-quantum`.** Without the feature the bindings, store and
-  rules are not checked (26 findings instead of 34). A PR that moves ownership quotes the
-  before/after field-leak counts.
-- **Architecture is a local pre-push gate, not a report.** `scripts/check-architecture.sh` fails on
-  a finding not in `.deslop-please.allow` **and** on a baseline entry that no longer occurs.
-  A change that fixes a finding tightens the baseline in the same PR; otherwise it can return silently.
 
 ### Session lifecycle
 
