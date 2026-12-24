@@ -1,11 +1,12 @@
 //! Chat rows and per-chat state, including previews and unread counts.
 
-use rusqlite::{OptionalExtension, Row, ToSql, params};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 
 use crate::error::Result;
-use crate::model::{Chat, MessagePlace};
+use crate::model::{Chat, Contact, MessagePlace};
 use crate::observer::Table;
 
+use super::contacts::{CONTACT_INSERT, contact_params};
 use super::reactions::delete_reactions_on;
 use super::sql::ids_where;
 use super::{Insert, Store};
@@ -242,4 +243,27 @@ pub(super) fn chat_row(row: &Row<'_>) -> rusqlite::Result<Chat> {
         is_pinned: row.get(4)?,
         unread_count: row.get(5)?,
     })
+}
+
+/// A new chat with `peer_id`, who has none, and a placeholder contact if there is no row for them.
+/// The chat's id, and whether the contact was added.
+pub(super) fn open_chat_in(
+    conn: &Connection,
+    peer_id: &str,
+    pin: bool,
+) -> rusqlite::Result<(String, bool)> {
+    let contact = Contact {
+        id: peer_id.to_owned(),
+        ..Default::default()
+    };
+    let added = conn.execute(
+        &format!("{CONTACT_INSERT} ON CONFLICT(id) DO NOTHING"),
+        contact_params(&contact).as_slice(),
+    )? > 0;
+    let chat_id = uuid::Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO chats (id, peer_id, is_pinned) VALUES (?1, ?2, ?3)",
+        params![chat_id, peer_id, pin],
+    )?;
+    Ok((chat_id, added))
 }

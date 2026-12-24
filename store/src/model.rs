@@ -140,6 +140,9 @@ pub struct Message {
     pub transcript_text: Option<String>,
     pub transcript_language: Option<String>,
     pub transcript_generated_at: Option<i64>,
+    /// The account this message was exchanged with, when the chat has gone on with another one
+    /// since (`Store::continue_chat`); `None` for the chat's peer.
+    pub past_account: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -257,6 +260,37 @@ pub struct SearchHit {
 pub struct MessagePlace {
     pub message_id: String,
     pub order_key: String,
+}
+
+/// An account a chat was with before it went on with another one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatContinuation {
+    pub account_id: String,
+    pub next_account_id: String,
+    pub continued_at: i64,
+    /// The first message exchanged with the next account; `None` while there is none. Two
+    /// accounts that went on with the same one share it.
+    pub starts: Option<MessagePlace>,
+}
+
+/// What `Store::continue_chat` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatContinued {
+    /// The chat is with the other account now, under the id it had.
+    Continued,
+    /// It was with that account already.
+    SameAccount,
+    /// There is no such chat, or no contact for the account: nothing was changed.
+    Missing,
+}
+
+/// The two chats `Store::undo_chat_continuation` left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeparatedChats {
+    /// With the past account again.
+    pub past_chat_id: String,
+    /// The one it was taken out of.
+    pub chat_id: String,
 }
 
 /// What one media item of a message is, for the chat gallery and the storage screen (vault todo

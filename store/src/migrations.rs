@@ -388,6 +388,21 @@ pub(crate) const STEPS: &[&str] = &[
         DELETE FROM held_frames WHERE message_id = lower(old.id);
     END;
     "#,
+    // 13 — a chat that went on with another account of the same person (construct-docs
+    // `decisions/a-chat-continues-with-a-new-account.md`). A message keeps the account it was
+    // exchanged with, so the chat can be taken apart again and nothing written to that account
+    // is sent to the next one.
+    r#"
+    ALTER TABLE messages ADD COLUMN past_account TEXT; -- NULL: the chat's peer
+    CREATE TABLE chat_continuations (
+        chat_id         TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        account_id      TEXT NOT NULL,           -- whom the chat was with; the contact may be gone
+        next_account_id TEXT NOT NULL,           -- whom it went on with
+        continued_at    INTEGER NOT NULL,        -- ms since the epoch
+        PRIMARY KEY (chat_id, account_id)
+    );
+    CREATE INDEX chat_continuations_by_account ON chat_continuations(account_id);
+    "#,
 ];
 
 pub(crate) const VERSION: i64 = STEPS.len() as i64;
