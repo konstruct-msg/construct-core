@@ -130,7 +130,7 @@ fn a_replaced_prekey_opens_for_exactly_its_window() {
 
         let mut bob = restarted_on(&clock, &bob, &bob_id);
         assert_eq!(
-            bob.lifecycle.client.key_manager().old_prekeys_count(),
+            bob.lifecycle.keys().old_prekeys_count(),
             usize::from(opens && !kyber_alone),
             "{case}: the classic key"
         );

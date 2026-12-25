@@ -2,7 +2,6 @@
 //! between, the responder's Kyber keys held by its own core.
 
 use super::*;
-use crate::crypto::keys::KeyManager;
 use crate::crypto::kyber_prekey_auth::{PqAuthentication, PqHandshake};
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::sealed_sender::SenderCertificate;
@@ -15,8 +14,7 @@ use crate::utils::time::now;
 fn device(name: &str) -> Orchestrator {
     let mut o = Orchestrator::new(ClassicClient::new(now()).unwrap(), name.to_string());
     o.lifecycle
-        .client
-        .key_manager_mut()
+        .keys_mut()
         .ensure_hybrid_signature_key()
         .unwrap();
     o.begin_kyber_spk_rotation().unwrap();
@@ -34,10 +32,10 @@ fn bundle_of(
     KyberBundleKeys,
 ) {
     let x3dh = peer.get_registration_bundle_fields().unwrap();
-    let km = peer.lifecycle.client.key_manager();
+    let km = peer.lifecycle.keys();
     let hybrid = km.hybrid_signature_public_key().unwrap();
-    let bind = KeyManager::<ClassicSuiteProvider>::build_hybrid_identity_bind_message(&hybrid);
-    let binding = ClassicSuiteProvider::sign(km.signing_secret_key().unwrap(), &bind).unwrap();
+    let bind = Orchestrator::build_hybrid_identity_bind_message(&hybrid);
+    let binding = km.sign(&bind).unwrap();
     let spk = peer.current_kyber_spk_upload().unwrap().unwrap();
     let otpk = with_otpk.then(|| peer.generate_kyber_one_time_prekeys(1).unwrap().remove(0));
     let kyber = KyberBundleKeys {
@@ -116,8 +114,7 @@ fn clocked_device(clock: Arc<MockClock>) -> (Orchestrator, String) {
         clock,
     );
     o.lifecycle
-        .client
-        .key_manager_mut()
+        .keys_mut()
         .ensure_hybrid_signature_key()
         .unwrap();
     o.begin_kyber_spk_rotation().unwrap();

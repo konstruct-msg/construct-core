@@ -22,14 +22,7 @@ fn the_responder_knows_the_initiator_once_it_reads_the_answer() {
     let first = crate::wire_payload::unpack(&msg0).unwrap();
     assert_eq!(
         first.kem_identity,
-        Some(
-            alice
-                .lifecycle
-                .client
-                .key_manager()
-                .kem_identity_public()
-                .unwrap()
-        ),
+        Some(alice.lifecycle.keys().kem_identity_public().unwrap()),
         "the first flight names the initiator's KEM identity key"
     );
     respond(&mut bob, &alice, "alice", &msg0).unwrap();
@@ -133,12 +126,7 @@ fn a_kem_identity_key_swapped_in_transit_fails_the_first_message() {
     open(&mut alice, &mut bob, false);
     let mut message = alice.encrypt_message_for("bob", b"first").unwrap();
     let mut mallory = device("mallory");
-    let theirs = mallory
-        .lifecycle
-        .client
-        .key_manager_mut()
-        .kem_identity_public()
-        .unwrap();
+    let theirs = mallory.lifecycle.keys_mut().kem_identity_public().unwrap();
     assert!(message.kem_identity.replace(theirs).is_some());
     let swapped = crate::wire_payload::pack(&message).unwrap();
     assert!(respond(&mut bob, &alice, "alice", &swapped).is_err());
@@ -157,8 +145,7 @@ fn a_changed_kem_identity_key_is_refused_and_the_held_session_kept() {
 
     alice
         .lifecycle
-        .client
-        .key_manager_mut()
+        .keys_mut()
         .set_hybrid_signature_private(another_hybrid_key())
         .unwrap();
     alice.lifecycle.client.remove_session("bob", now());
@@ -230,11 +217,10 @@ fn the_kem_identity_pin_survives_a_restart() {
 fn the_kem_identity_key_is_restored_with_the_private_keys() {
     let alice = device("alice");
     let client = &alice.lifecycle.client;
-    let restored =
-        ClassicClient::from_private_keys_cfe(client.to_private_keys_cfe().unwrap(), now()).unwrap();
+    let restored = ClassicClient::from_private_keys_cfe(client.keys().to_record(), now()).unwrap();
     assert_eq!(
-        restored.key_manager().kem_identity_public().unwrap(),
-        client.key_manager().kem_identity_public().unwrap()
+        restored.keys().kem_identity_public().unwrap(),
+        client.keys().kem_identity_public().unwrap()
     );
 }
 
@@ -420,10 +406,9 @@ fn a_changed_hybrid_identity_is_refused_across_a_restart() {
     let (x3dh, mut kyber) = bundle_of(&mut bob, false);
     // Bob's Ed25519 key binds a hybrid key that is not his.
     let (_, foreign) = crate::crypto::hybrid_signature::generate_keypair();
-    let km = bob.lifecycle.client.key_manager();
-    let bind = KeyManager::<ClassicSuiteProvider>::build_hybrid_identity_bind_message(&foreign);
-    kyber.hybrid_identity_signature =
-        Some(ClassicSuiteProvider::sign(km.signing_secret_key().unwrap(), &bind).unwrap());
+    let km = bob.lifecycle.keys();
+    let bind = Orchestrator::build_hybrid_identity_bind_message(&foreign);
+    kyber.hybrid_identity_signature = Some(km.sign(&bind).unwrap());
     kyber.hybrid_identity_key = Some(foreign);
     let err = restarted
         .init_session_with_bundle("bob", x3dh, kyber, false)

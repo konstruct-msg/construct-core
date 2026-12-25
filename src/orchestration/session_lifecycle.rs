@@ -11,11 +11,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::crypto::client_api::{ClassicClient, MissingSessionEnvelope};
-use crate::crypto::decryption_error::{BoxOpenError, DecryptionError};
-use crate::crypto::device_certificate::{CertError, DeviceKeys, LinkEvidence};
+use crate::crypto::decryption_error::DecryptionError;
 use crate::crypto::handshake::{PqxdhInput, x3dh::X3DHPublicKeyBundle};
-use crate::crypto::keys::OtpkImport;
-use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
+use crate::crypto::keys::KeyManager;
 use crate::crypto::messaging::double_ratchet::{
     DoubleRatchetSession, DrHealthSnapshot, EncryptedRatchetMessage, PrekeyHeader,
 };
@@ -249,239 +247,22 @@ impl SessionLifecycleManager {
         self.client.set_local_user_id(user_id);
     }
 
-    // ── Local device keys ──────────────────────────────────────────────────
-
-    pub(super) fn export_x3dh_registration_bundle(
-        &self,
-    ) -> crate::crypto::Result<crate::crypto::handshake::x3dh::X3DHPublicKeyBundle> {
-        self.client.export_x3dh_registration_bundle()
+    /// The device's long-term keys, and what it does with them.
+    pub(super) fn keys(&self) -> &KeyManager<ClassicSuiteProvider> {
+        self.client.keys()
     }
 
-    pub(super) fn mls_signer(&self) -> crate::crypto::Result<(Vec<u8>, Vec<u8>)> {
-        self.client.mls_signer()
+    pub(super) fn keys_mut(&mut self) -> &mut KeyManager<ClassicSuiteProvider> {
+        self.client.keys_mut()
     }
 
-    pub(super) fn sign_with_device_key(&self, message: &[u8]) -> crate::crypto::Result<Vec<u8>> {
-        self.client.sign_with_device_key(message)
-    }
-
-    pub(super) fn ensure_hybrid_signature_key(&mut self) -> crate::crypto::Result<Vec<u8>> {
-        self.client.ensure_hybrid_signature_key()
-    }
-
-    pub(super) fn hybrid_signature_public_key(&self) -> Option<Vec<u8>> {
-        self.client.hybrid_signature_public_key()
-    }
-
-    pub(super) fn sign_hybrid(&self, message: &[u8]) -> crate::crypto::Result<Vec<u8>> {
-        self.client.sign_hybrid(message)
-    }
-
-    pub(super) fn sign_hybrid_prekey(
-        &mut self,
-        suite_id: u8,
-        public_key: &[u8],
-    ) -> crate::crypto::Result<Vec<u8>> {
-        self.client.sign_hybrid_prekey(suite_id, public_key)
-    }
-
-    pub(super) fn import_hybrid_signature_private_key(
-        &mut self,
-        priv_bytes: Vec<u8>,
-    ) -> crate::crypto::Result<()> {
-        self.client.import_hybrid_signature_private_key(priv_bytes)
-    }
-
-    pub(super) fn kem_identity_public(&self) -> crate::crypto::Result<Vec<u8>> {
-        self.client.kem_identity_public()
-    }
-
-    pub(super) fn kyber_prekey_decapsulate(
-        &self,
-        key_id: u32,
-        ciphertext: &[u8],
-    ) -> crate::crypto::Result<crate::crypto::SecretBytes> {
-        self.client.kyber_prekey_decapsulate(key_id, ciphertext)
-    }
-
-    pub(super) fn history_file_channel_key(
-        &self,
-        sender_eph_pub: &[u8],
-        kem_key_id: u32,
-        kem_ciphertext: &[u8],
-        snapshot_id: &[u8],
-    ) -> Result<Vec<u8>, String> {
-        self.client.history_file_channel_key(
-            sender_eph_pub,
-            kem_key_id,
-            kem_ciphertext,
-            snapshot_id,
-        )
-    }
-
-    pub(super) fn seal_own_recovery_bundle(
-        &self,
-        vault_key: &[u8; 32],
-        created_at: i64,
-    ) -> crate::crypto::Result<Vec<u8>> {
-        self.client.seal_own_recovery_bundle(vault_key, created_at)
-    }
-
-    pub(super) fn issue_device_certificate(
-        &self,
-        subject: &DeviceKeys<'_>,
-        evidence: &LinkEvidence<'_>,
-    ) -> Result<Vec<u8>, CertError> {
-        self.client
-            .issue_device_certificate(subject, evidence, self.now_secs())
-    }
-
-    pub(super) fn device_link_key_proof(&self, secret: &[u8]) -> Result<[u8; 32], CertError> {
-        self.client.device_link_key_proof(secret)
-    }
-
-    pub(super) fn open_sealed_to_device(&self, sealed_box: &[u8]) -> Result<Vec<u8>, String> {
-        self.client.open_sealed_to_device(sealed_box)
-    }
-
+    /// Reply on the envelope pair that carried the unread message, even if it is retired.
     pub(super) fn seal_decryption_error_reply(
         &self,
         session_id: &str,
         error: &DecryptionError,
     ) -> Result<Vec<u8>, String> {
         self.client.seal_decryption_error_reply(session_id, error)
-    }
-
-    pub(super) fn open_decryption_error(
-        &self,
-        payload: &[u8],
-    ) -> Result<DecryptionError, BoxOpenError> {
-        self.client.open_decryption_error(payload)
-    }
-
-    pub(super) fn device_copy_tag(
-        &self,
-        base_message_id: &str,
-        target_device_id: &str,
-        peer_identity_public: &[u8],
-    ) -> Result<String, String> {
-        self.client
-            .device_copy_tag(base_message_id, target_device_id, peer_identity_public)
-    }
-
-    pub(super) fn device_copy_tag_matches(
-        &self,
-        tag: &str,
-        base_message_id: &str,
-        peer_identity_public: &[u8],
-    ) -> bool {
-        self.client
-            .device_copy_tag_matches(tag, base_message_id, peer_identity_public)
-    }
-
-    #[cfg(test)]
-    pub(super) fn signed_prekey_count(&self) -> usize {
-        self.client.signed_prekey_count()
-    }
-
-    pub(super) fn begin_spk_rotation(
-        &mut self,
-    ) -> crate::crypto::Result<crate::crypto::keys::SpkRotation> {
-        self.client.begin_spk_rotation(self.clock.now_secs())
-    }
-
-    pub(super) fn commit_spk_rotation(&mut self, classic_key_id: u32, kyber_key_id: u32) -> bool {
-        self.client
-            .commit_spk_rotation(classic_key_id, kyber_key_id, self.clock.now_secs())
-    }
-
-    pub(super) fn generate_one_time_prekeys(
-        &mut self,
-        count: u32,
-    ) -> Result<Vec<(u32, Vec<u8>)>, String> {
-        self.client.generate_one_time_prekeys(count)
-    }
-
-    pub(super) fn one_time_prekey_count(&self) -> usize {
-        self.client.one_time_prekey_count()
-    }
-
-    pub(super) fn prune_one_time_prekeys_below(&mut self, min_keep_id: u32) -> usize {
-        self.client.prune_one_time_prekeys_below(min_keep_id)
-    }
-
-    pub(super) fn export_private_keys_cfe(&self) -> Result<Vec<u8>, String> {
-        let payload = self.client.to_private_keys_cfe()?;
-        crate::cfe::encode(crate::cfe::CfeMessageType::PrivateKeys, &payload)
-            .map_err(|e| e.to_string())
-    }
-
-    pub(super) fn export_one_time_prekeys_cfe(&self) -> Result<Vec<u8>, crate::cfe::CfeError> {
-        self.client.export_one_time_prekeys_cfe()
-    }
-
-    pub(super) fn restore_one_time_prekeys(&mut self, snapshot: OtpkImport) {
-        self.client.restore_one_time_prekeys(snapshot);
-    }
-
-    pub(super) fn begin_kyber_spk_rotation(&mut self) -> crate::crypto::Result<KyberPrekeyUpload> {
-        self.client.begin_kyber_spk_rotation(self.clock.now_secs())
-    }
-
-    pub(super) fn commit_kyber_spk_rotation(&mut self) -> bool {
-        self.client.commit_kyber_spk_rotation(self.clock.now_secs())
-    }
-
-    pub(super) fn rollback_kyber_spk_rotation(&mut self) {
-        self.client.rollback_kyber_spk_rotation();
-    }
-
-    pub(super) fn current_kyber_spk_upload(
-        &self,
-    ) -> crate::crypto::Result<Option<KyberPrekeyUpload>> {
-        self.client.current_kyber_spk_upload()
-    }
-
-    pub(super) fn generate_kyber_one_time_prekeys(
-        &mut self,
-        count: u32,
-    ) -> crate::crypto::Result<Vec<KyberPrekeyUpload>> {
-        self.client
-            .generate_kyber_one_time_prekeys(count, self.clock.now_secs())
-    }
-
-    pub(super) fn kyber_one_time_prekey_count(&self) -> usize {
-        self.client.kyber_one_time_prekey_count()
-    }
-
-    /// Drop Kyber OTPKs with IDs below `min_keep_id` after a replace-all upload.
-    pub(super) fn prune_kyber_one_time_prekeys_below(&mut self, min_keep_id: u32) -> usize {
-        self.client.prune_kyber_one_time_prekeys_below(min_keep_id)
-    }
-
-    pub(super) fn consume_kyber_one_time_prekey(&mut self, key_id: u32) -> bool {
-        self.client.consume_kyber_one_time_prekey(key_id)
-    }
-
-    pub(super) fn export_kyber_prekeys_cfe(&self) -> Result<Vec<u8>, crate::cfe::CfeError> {
-        self.client.export_kyber_prekeys_cfe()
-    }
-
-    pub(super) fn import_kyber_prekeys_cfe(
-        &mut self,
-        data: &[u8],
-    ) -> Result<(), crate::cfe::CfeError> {
-        self.client
-            .import_kyber_prekeys_cfe(data, self.clock.now_secs())
-    }
-
-    pub(super) fn decapsulate_responder_kyber_prekey(
-        &self,
-        key_id: u32,
-        ciphertext: &[u8],
-    ) -> Result<Option<(Vec<u8>, crate::crypto::SecretBytes)>, String> {
-        self.client
-            .decapsulate_responder_kyber_prekey(key_id, ciphertext)
     }
 
     // ── Decrypt ───────────────────────────────────────────────────────────────
@@ -638,7 +419,10 @@ impl SessionLifecycleManager {
             contact_id,
             super::pq_prekey_plan::kem_identity_fingerprint(pq.initiator_kem_identity),
         );
-        if self.consume_kyber_one_time_prekey(kyber_prekey_id) {
+        if self
+            .keys_mut()
+            .consume_kyber_one_time_prekey(kyber_prekey_id)
+        {
             *kyber_prekeys_dirty = true;
         }
         if kyber_prekey_id != 0
@@ -794,7 +578,7 @@ impl SessionLifecycleManager {
         msg.identity_proof_ciphertext
             .as_deref()
             .map(|ct| {
-                self.client
+                self.keys()
                     .kem_identity_decapsulate(ct)
                     .map_err(|e| e.to_string())
             })
@@ -1199,10 +983,10 @@ mod tests {
         let mut bob = SessionLifecycleManager::new(bob_client, "bob".to_string());
 
         // Exchange registration bundles.
-        let bob_bundle = bob.client.export_x3dh_registration_bundle().unwrap();
+        let bob_bundle = bob.keys().registration_bundle();
         let bob_device_id = derive_device_id(&bob_bundle.identity_public);
 
-        let alice_bundle = alice.client.export_x3dh_registration_bundle().unwrap();
+        let alice_bundle = alice.keys().registration_bundle();
         let alice_device_id = derive_device_id(&alice_bundle.identity_public);
 
         alice.set_my_user_id(alice_device_id.clone());
@@ -1250,8 +1034,8 @@ mod tests {
         alice_id: &str,
         bob_id: &str,
     ) {
-        let bob_bundle = bob.client.export_x3dh_registration_bundle().unwrap();
-        let alice_bundle = alice.client.export_x3dh_registration_bundle().unwrap();
+        let bob_bundle = bob.keys().registration_bundle();
+        let alice_bundle = alice.keys().registration_bundle();
         let old = alice.client.take_session(bob_id).unwrap();
         alice.retire(bob_id, old);
         alice

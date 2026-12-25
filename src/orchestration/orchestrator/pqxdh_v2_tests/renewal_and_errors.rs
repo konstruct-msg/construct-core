@@ -559,7 +559,11 @@ fn a_handshake_whose_prekey_is_gone_asks_for_an_open_without_one() {
     alice
         .init_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
-    assert!(bob.lifecycle.consume_kyber_one_time_prekey(burned));
+    assert!(
+        bob.lifecycle
+            .keys_mut()
+            .consume_kyber_one_time_prekey(burned)
+    );
 
     let m0 = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
     let answer = receive(&mut bob, &alice, &alice_id, &server, "m0", m0);
@@ -603,7 +607,11 @@ fn the_open_after_the_hint_goes_without_the_missing_prekey() {
     alice
         .init_session_with_bundle(&bob_id, x3dh.clone(), kyber.clone(), false)
         .unwrap();
-    assert!(bob.lifecycle.consume_kyber_one_time_prekey(burned));
+    assert!(
+        bob.lifecycle
+            .keys_mut()
+            .consume_kyber_one_time_prekey(burned)
+    );
     let m0 = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
     let answer = receive(&mut bob, &alice, &alice_id, &server, "m0", m0);
     alice.handle_event(IncomingEvent::DecryptionErrorReceived {
@@ -638,8 +646,7 @@ fn the_open_after_the_hint_goes_without_the_missing_classical_prekey() {
     let (mut x3dh, kyber) = bundle_of(&mut bob, false);
     let (id, public) = bob
         .lifecycle
-        .client
-        .key_manager_mut()
+        .keys_mut()
         .generate_one_time_prekeys(1)
         .unwrap()
         .remove(0);
@@ -654,11 +661,10 @@ fn the_open_after_the_hint_goes_without_the_missing_classical_prekey() {
         0,
         "the header owns the prekey ID; no pending copy is left"
     );
-    bob.lifecycle
-        .client
-        .key_manager_mut()
-        .consume_one_time_prekey(id)
-        .expect("Bob held it");
+    assert!(
+        bob.lifecycle.keys_mut().consume_one_time_prekey(id),
+        "Bob held it"
+    );
     let m0 = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
     assert_eq!(
         crate::wire_payload::unpack(&m0).unwrap().one_time_prekey_id,

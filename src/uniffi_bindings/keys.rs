@@ -101,8 +101,9 @@ pub(super) fn client_from_key_record(
 /// Fresh device keys — identity, signing, a signed prekey — as a key record.
 pub fn generate_private_keys() -> Result<Vec<u8>, CryptoError> {
     let client = ClassicClient::new(crate::utils::time::now()).map_err(operation_failed)?;
-    let record = client.to_private_keys_cfe().map_err(operation_failed)?;
-    crate::cfe::encode(crate::cfe::CfeMessageType::PrivateKeys, &record)
+    client
+        .keys()
+        .export_private_keys_cfe()
         .map_err(|e| serialization_failed("generate_private_keys/encode", e))
 }
 
@@ -112,10 +113,7 @@ pub fn registration_bundle_fields_from_keys(
     keys: Vec<u8>,
 ) -> Result<RegistrationBundleFields, CryptoError> {
     let client = client_from_key_record(&keys, "registration_bundle_fields_from_keys/decode")?;
-    client
-        .export_x3dh_registration_bundle()
-        .map(RegistrationBundleFields::from)
-        .map_err(operation_failed)
+    Ok(client.keys().registration_bundle().into())
 }
 
 /// Ed25519 signature over `bundle_data_json` with the key record's signing key —
@@ -126,6 +124,7 @@ pub fn sign_bundle_data_with_keys(
 ) -> Result<Vec<u8>, CryptoError> {
     let client = client_from_key_record(&keys, "sign_bundle_data_with_keys/decode")?;
     client
-        .sign_with_device_key(&bundle_data_json)
+        .keys()
+        .sign(&bundle_data_json)
         .map_err(operation_failed)
 }

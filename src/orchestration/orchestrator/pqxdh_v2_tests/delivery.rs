@@ -399,12 +399,7 @@ fn first_flights_are_sealed_whole_and_the_later_ones_open_after_the_prekey_burns
         .seal_first_flight(&bob_id, &bob_identity, &m1, b"certificate")
         .unwrap()
         .unwrap();
-    let kem_identity = alice
-        .lifecycle
-        .client
-        .key_manager()
-        .kem_identity_public()
-        .unwrap();
+    let kem_identity = alice.lifecycle.keys().kem_identity_public().unwrap();
     assert!(
         !s0.windows(32).any(|w| w == &kem_identity[..32]),
         "the initiator's KEM identity key is readable outside the box"
@@ -650,7 +645,7 @@ fn a_first_flight_to_a_prekey_not_held_does_not_open() {
         .seal_first_flight(&bob_id, &bob_identity, &m0, b"c")
         .unwrap()
         .unwrap();
-    assert!(bob.lifecycle.consume_kyber_one_time_prekey(otpk));
+    assert!(bob.lifecycle.keys_mut().consume_kyber_one_time_prekey(otpk));
     let err = bob.open_first_flight(&s0).unwrap_err();
     assert!(err.starts_with("FIRST_FLIGHT_KEY_UNAVAILABLE"), "{err}");
 }

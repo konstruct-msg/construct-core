@@ -124,6 +124,7 @@ impl Orchestrator {
             let enc = crate::crypto::pq_x3dh::mlkem1024_encapsulate(&choice.kyber_public)
                 .map_err(|e| format!("PQXDH_ENCAPSULATION_FAILED: {e}"))?;
             let kem_identity = lifecycle
+                .keys()
                 .kem_identity_public()
                 .map_err(|e| format!("KEM_IDENTITY_UNAVAILABLE: {e}"))?;
             let pq = PqxdhInput {
@@ -257,6 +258,7 @@ impl Orchestrator {
             ));
         }
         lifecycle
+            .keys()
             .decapsulate_responder_kyber_prekey(kyber_prekey_id, kem_ciphertext)?
             .ok_or_else(|| {
                 format!("PQXDH_KEY_UNAVAILABLE: Kyber prekey {kyber_prekey_id} is not held")

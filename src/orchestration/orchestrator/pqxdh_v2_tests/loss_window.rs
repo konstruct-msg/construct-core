@@ -72,7 +72,7 @@ fn a_message_survives_the_app_dying_at_any_point() {
     open(&mut alice, &mut bob, false);
     let first = alice.encrypt_text_for("bob", b"first").unwrap();
     respond(&mut bob, &alice, "alice", &first).unwrap();
-    let keys = bob.lifecycle.client.to_private_keys_cfe().unwrap();
+    let keys = bob.lifecycle.keys().to_record();
     let disk = Disk {
         session: bob.lifecycle.export_session_bytes_for("alice").unwrap(),
         state: bob.export_orchestrator_state_cfe().unwrap(),

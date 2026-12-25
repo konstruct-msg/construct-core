@@ -55,6 +55,7 @@ use sha2::{Digest, Sha256};
 
 use super::device_fingerprint::qr_fingerprint;
 use crate::byte_reader::ByteReader;
+use crate::crypto::handshake::signing;
 use crate::crypto::hybrid_signature;
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
@@ -239,9 +240,7 @@ fn check_keys(keys: &DeviceKeys<'_>) -> Result<[u8; DEVICE_ID_LEN], CertError> {
     {
         return Err(CertError::KeysMalformed);
     }
-    use crate::crypto::keys::KeyManager;
-    let bind =
-        KeyManager::<ClassicSuiteProvider>::build_hybrid_identity_bind_message(keys.hybrid_public);
+    let bind = signing::build_hybrid_identity_bind_message(keys.hybrid_public);
     let vk = ClassicSuiteProvider::signature_public_key_from_bytes(keys.verifying_key.to_vec());
     ClassicSuiteProvider::verify(&vk, &bind, keys.hybrid_binding)
         .map_err(|_| CertError::BindingInvalid)?;
@@ -430,10 +429,7 @@ mod tests {
             let ed = SigningKey::from_bytes(&[seed.wrapping_add(100); 32]);
             let (hybrid_private, hybrid_public) =
                 hybrid_signature::keypair_from_seeds(&[seed.wrapping_add(50); 32], &[seed; 32]);
-            use crate::crypto::keys::KeyManager;
-            let bind = KeyManager::<ClassicSuiteProvider>::build_hybrid_identity_bind_message(
-                &hybrid_public,
-            );
+            let bind = signing::build_hybrid_identity_bind_message(&hybrid_public);
             let binding = ed.sign(&bind).to_bytes().to_vec();
             Self {
                 identity,

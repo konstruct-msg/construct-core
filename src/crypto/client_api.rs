@@ -3,12 +3,11 @@
 //! Previous states of a session, storage and the network are not here: the first is
 //! `orchestration::session_lifecycle`, the rest is the platform's.
 
-use crate::crypto::decryption_error::{BoxOpenError, DecryptionError};
-use crate::crypto::device_certificate::{self, CertError, DeviceKeys, LinkEvidence};
+use crate::cfe::CfePrivateKeysV1;
+use crate::crypto::decryption_error::DecryptionError;
 use crate::crypto::handshake::x3dh::stale_prekey_age_secs;
 use crate::crypto::handshake::{PqxdhInput, X3DHPublicKeyBundle};
-use crate::crypto::keys::{KeyManager, OtpkImport};
-use crate::crypto::kyber_prekeys::KyberPrekeyUpload;
+use crate::crypto::keys::KeyManager;
 use crate::crypto::messaging::double_ratchet::{
     DoubleRatchetSession, EncryptedRatchetMessage, PrekeyHeader, verify_record_identity,
 };
@@ -21,17 +20,16 @@ pub use crate::limits::SPK_MAX_AGE_SECS;
 
 /// The keys of this device and one current session per peer device.
 pub struct Client<P: CryptoProvider> {
-    /// Управление долгосрочными ключами
-    key_manager: KeyManager<P>,
+    keys: KeyManager<P>,
 
-    /// Активные сессии с контактами
+    /// The current session with each peer device.
     sessions: HashMap<String, DoubleRatchetSession<P>>,
 
     /// Pending one-time prekey IDs for outbound sessions:
     /// stored at init_session time, consumed on first encrypt (message_number==0)
     pending_otpk_ids: HashMap<String, u32>,
 
-    /// Идентификатор локального пользователя (UUID от сервера)
+    /// This device's id, which every session binds into its associated data.
     local_user_id: String,
 
     /// Every session envelope key pair, by peer device and session — filed here when a session
@@ -43,17 +41,22 @@ pub struct Client<P: CryptoProvider> {
 impl<P: CryptoProvider> Client<P> {
     /// A client with newly generated keys.
     pub fn new(now: u64) -> Result<Self, String> {
-        let mut key_manager = KeyManager::<P>::new();
-        key_manager
-            .initialize(now)
-            .map_err(|e| format!("Failed to initialize key manager: {e}"))?;
-
-        Ok(Self::with_keys(key_manager))
+        KeyManager::generate(now)
+            .map(Self::with_keys)
+            .map_err(|e| format!("Failed to generate device keys: {e}"))
     }
 
-    fn with_keys(key_manager: KeyManager<P>) -> Self {
+    /// A client holding the keys of a record (`KeyManager::to_record`). `local_user_id` is not in
+    /// it; the caller sets it.
+    pub fn from_private_keys_cfe(record: CfePrivateKeysV1, now: u64) -> Result<Self, String> {
+        KeyManager::from_record(record, now)
+            .map(Self::with_keys)
+            .map_err(|e| format!("Failed to restore device keys: {e}"))
+    }
+
+    fn with_keys(keys: KeyManager<P>) -> Self {
         Self {
-            key_manager,
+            keys,
             sessions: HashMap::new(),
             pending_otpk_ids: HashMap::new(),
             envelopes: Default::default(),
@@ -61,172 +64,13 @@ impl<P: CryptoProvider> Client<P> {
         }
     }
 
-    /// Our public keys, as a peer takes them to open a session with us.
-    pub(crate) fn export_x3dh_registration_bundle(
-        &self,
-    ) -> crate::crypto::Result<X3DHPublicKeyBundle> {
-        self.key_manager.export_registration_bundle()
+    /// The device's long-term keys, and what it does with them.
+    pub fn keys(&self) -> &KeyManager<P> {
+        &self.keys
     }
 
-    pub(crate) fn mls_signer(&self) -> crate::crypto::Result<(Vec<u8>, Vec<u8>)> {
-        let bundle = self.export_x3dh_registration_bundle()?;
-        let private = self.key_manager.signing_secret_key_bytes()?;
-        Ok((private, bundle.verifying_key))
-    }
-
-    pub(crate) fn sign_with_device_key(&self, message: &[u8]) -> crate::crypto::Result<Vec<u8>> {
-        self.key_manager.sign(message)
-    }
-
-    pub(crate) fn ensure_hybrid_signature_key(&mut self) -> crate::crypto::Result<Vec<u8>> {
-        self.key_manager.ensure_hybrid_signature_key()
-    }
-
-    pub(crate) fn hybrid_signature_public_key(&self) -> Option<Vec<u8>> {
-        self.key_manager.hybrid_signature_public_key()
-    }
-
-    pub(crate) fn sign_hybrid(&self, message: &[u8]) -> crate::crypto::Result<Vec<u8>> {
-        self.key_manager.sign_hybrid(message)
-    }
-
-    pub(crate) fn sign_hybrid_prekey(
-        &mut self,
-        suite_id: u8,
-        public_key: &[u8],
-    ) -> crate::crypto::Result<Vec<u8>> {
-        self.key_manager.sign_hybrid_prekey(suite_id, public_key)
-    }
-
-    pub(crate) fn import_hybrid_signature_private_key(
-        &mut self,
-        priv_bytes: Vec<u8>,
-    ) -> crate::crypto::Result<()> {
-        self.key_manager.set_hybrid_signature_private(priv_bytes)
-    }
-
-    pub(crate) fn kem_identity_public(&self) -> crate::crypto::Result<Vec<u8>> {
-        self.key_manager.kem_identity_public()
-    }
-
-    pub(crate) fn kem_identity_decapsulate(
-        &self,
-        ciphertext: &[u8],
-    ) -> crate::crypto::Result<crate::crypto::SecretBytes> {
-        self.key_manager.kem_identity_decapsulate(ciphertext)
-    }
-
-    pub(crate) fn kyber_prekey_decapsulate(
-        &self,
-        key_id: u32,
-        ciphertext: &[u8],
-    ) -> crate::crypto::Result<crate::crypto::SecretBytes> {
-        self.key_manager
-            .decapsulate_with_kyber_prekey(key_id, ciphertext)
-    }
-
-    pub(crate) fn history_file_channel_key(
-        &self,
-        sender_eph_pub: &[u8],
-        kem_key_id: u32,
-        kem_ciphertext: &[u8],
-        snapshot_id: &[u8],
-    ) -> Result<Vec<u8>, String> {
-        use zeroize::Zeroize;
-        const HISTORY_FILE_SALT: &[u8] = b"construct_history_file_v1";
-
-        let eph: [u8; 32] = sender_eph_pub
-            .try_into()
-            .map_err(|_| format!("sender ephemeral key is {} bytes", sender_eph_pub.len()))?;
-        let secret = self
-            .key_manager
-            .identity_secret_key()
-            .map_err(|e| e.to_string())?;
-        let mut ours: [u8; 32] = secret
-            .as_ref()
-            .try_into()
-            .map_err(|_| "identity key is not 32 bytes".to_string())?;
-        let shared = x25519_dalek::StaticSecret::from(ours)
-            .diffie_hellman(&x25519_dalek::PublicKey::from(eph));
-        ours.zeroize();
-        let kem = self
-            .kyber_prekey_decapsulate(kem_key_id, kem_ciphertext)
-            .map_err(|e| e.to_string())?;
-
-        let mut ikm = Vec::with_capacity(32 + kem.as_ref().len());
-        ikm.extend_from_slice(shared.as_bytes());
-        ikm.extend_from_slice(kem.as_ref());
-        let mut key = vec![0u8; 32];
-        let expanded = hkdf::Hkdf::<sha2::Sha256>::new(Some(HISTORY_FILE_SALT), &ikm)
-            .expand(snapshot_id, &mut key)
-            .map_err(|e| e.to_string());
-        ikm.zeroize();
-        expanded?;
-        Ok(key)
-    }
-
-    pub(crate) fn seal_own_recovery_bundle(
-        &self,
-        vault_key: &[u8; 32],
-        created_at: i64,
-    ) -> crate::crypto::Result<Vec<u8>> {
-        use crate::crypto::social_recovery::{self, RecoveryBundle};
-        use zeroize::Zeroize;
-
-        let identity_public = self.export_x3dh_registration_bundle()?.identity_public;
-        let mut bundle = RecoveryBundle {
-            device_signing_key: self.key_manager.signing_secret_key_bytes()?,
-            device_identity_key: self.key_manager.identity_secret_key_bytes()?,
-            device_id: crate::device_id::derive_device_id(&identity_public),
-            created_at,
-        };
-        let sealed = social_recovery::seal_recovery_bundle(vault_key, &bundle);
-        bundle.device_signing_key.zeroize();
-        bundle.device_identity_key.zeroize();
-        sealed
-    }
-
-    pub(crate) fn issue_device_certificate(
-        &self,
-        subject: &DeviceKeys<'_>,
-        evidence: &LinkEvidence<'_>,
-        now: u64,
-    ) -> Result<Vec<u8>, CertError> {
-        let identity = self
-            .key_manager
-            .identity_public_key()
-            .map_err(|_| CertError::SigningFailed)?;
-        let hybrid = self
-            .hybrid_signature_public_key()
-            .ok_or(CertError::SigningFailed)?;
-        device_certificate::issue(
-            identity.as_ref(),
-            &hybrid,
-            subject,
-            evidence,
-            now,
-            |message| self.sign_hybrid(message).ok(),
-        )
-    }
-
-    pub(crate) fn device_link_key_proof(&self, secret: &[u8]) -> Result<[u8; 32], CertError> {
-        let identity = self
-            .key_manager
-            .identity_public_key()
-            .map_err(|_| CertError::KeysMalformed)?;
-        let hybrid = self
-            .hybrid_signature_public_key()
-            .ok_or(CertError::KeysMalformed)?;
-        device_certificate::link_key_proof(secret, identity.as_ref(), &hybrid)
-    }
-
-    pub(crate) fn open_sealed_to_device(&self, sealed_box: &[u8]) -> Result<Vec<u8>, String> {
-        let secret = self
-            .key_manager
-            .identity_secret_key()
-            .map_err(|e| e.to_string())?;
-        crate::crypto::x25519_box::open_with_x25519_secret(sealed_box, secret.as_ref())
-            .map_err(|e| e.to_string())
+    pub fn keys_mut(&mut self) -> &mut KeyManager<P> {
+        &mut self.keys
     }
 
     pub(crate) fn open_session_envelope(
@@ -246,58 +90,6 @@ impl<P: CryptoProvider> Client<P> {
         self.envelopes
             .seal_reply(session_id, &plain)
             .map_err(|e| e.to_string())
-    }
-
-    pub(crate) fn open_decryption_error(
-        &self,
-        payload: &[u8],
-    ) -> Result<DecryptionError, BoxOpenError> {
-        let secret = self
-            .key_manager
-            .identity_secret_key()
-            .map_err(BoxOpenError::IdentityUnavailable)?;
-        DecryptionError::open(payload, secret.as_ref()).map_err(BoxOpenError::Unreadable)
-    }
-
-    pub(crate) fn device_copy_tag(
-        &self,
-        base_message_id: &str,
-        target_device_id: &str,
-        peer_identity_public: &[u8],
-    ) -> Result<String, String> {
-        let secret = self
-            .key_manager
-            .identity_secret_key()
-            .map_err(|e| e.to_string())?;
-        crate::crypto::device_copy_tag::device_copy_tag(
-            base_message_id,
-            target_device_id,
-            secret.as_ref(),
-            peer_identity_public,
-        )
-        .map_err(|e| e.to_string())
-    }
-
-    pub(crate) fn device_copy_tag_matches(
-        &self,
-        tag: &str,
-        base_message_id: &str,
-        peer_identity_public: &[u8],
-    ) -> bool {
-        let (Ok(secret), Ok(bundle)) = (
-            self.key_manager.identity_secret_key(),
-            self.export_x3dh_registration_bundle(),
-        ) else {
-            return false;
-        };
-        let our_device_id = crate::device_id::derive_device_id(&bundle.identity_public);
-        crate::crypto::device_copy_tag::device_copy_tag_matches(
-            tag,
-            base_message_id,
-            &our_device_id,
-            secret.as_ref(),
-            peer_identity_public,
-        )
     }
 
     /// Open a classical session from `remote_bundle`, refusing a stale signed prekey.
@@ -335,7 +127,6 @@ impl<P: CryptoProvider> Client<P> {
     ) -> Result<String, String> {
         self.ensure_local_user_id_set()?;
 
-        // Check if session already exists
         if self.sessions.contains_key(contact_id) {
             return Err(format!(
                 "Session already exists with contact: {}",
@@ -356,14 +147,8 @@ impl<P: CryptoProvider> Client<P> {
             ));
         }
 
-        // Get our identity private key
-        let local_identity_priv = self
-            .key_manager
-            .identity_secret_key()
-            .map_err(|e| format!("Failed to get identity key: {e}"))?;
-
         let opened = open_as_initiator::<P>(
-            local_identity_priv,
+            self.keys.identity_secret_key(),
             remote_bundle,
             contact_id.to_string(),
             self.local_user_id.clone(),
@@ -403,161 +188,85 @@ impl<P: CryptoProvider> Client<P> {
     ) -> Result<(String, Vec<u8>), String> {
         self.ensure_local_user_id_set()?;
 
-        // If a session already exists it was created by the INITIATOR path (we sent
-        // first).  Remove it so we can establish the canonical RESPONDER session.
         if self.sessions.contains_key(contact_id) {
-            tracing::warn!(
-                target: "crypto::client",
-                contact_id = %contact_id,
-                "Removing existing session before RESPONDER init"
-            );
-            self.sessions.remove(contact_id);
+            return Err(format!(
+                "Session already exists with contact: {}",
+                contact_id
+            ));
         }
 
-        // Read the OTPK; burn it only once a handshake has actually been built on it.
-        //
-        // If the sender specified an OTPK ID but we no longer hold that key
-        // (device reset, reinstall, key exhaustion) the 4-DH and 3-DH root keys
-        // will diverge — silently falling back would cause every subsequent
-        // message to fail AEAD. We return an explicit error so the caller can
-        // trigger session healing rather than creating a permanently broken session.
-        //
-        // This used to consume before the attempt. Until 2026-09-27 the same carrier was tried
-        // once per device of the sender's account, and burning up front meant the first wrong
-        // candidate destroyed the key the right one needed. The walk is gone — the sender
-        // certificate names the key — but a failed attempt must still leave the key: a damaged or
-        // mis-filed carrier is not the last one that may use it. See
-        // `KeyManager::peek_one_time_prekey`.
-        let consumed_otpk = if one_time_prekey_id != 0 {
-            let key = self.key_manager.peek_one_time_prekey(one_time_prekey_id);
-            if key.is_none() {
-                return Err(format!(
-                    "OTPK id={} not found — sender used 4-DH but we cannot reproduce it; \
-                     session healing required",
-                    one_time_prekey_id
-                ));
-            }
-            key
-        } else {
+        // A one-time prekey we no longer hold (a reset, a reinstall, a key already used) cannot be
+        // left out: the 4-DH and 3-DH root keys differ, and every message after would fail.
+        let one_time_prekey = if one_time_prekey_id == 0 {
             None
+        } else {
+            let held = self.keys.peek_one_time_prekey(one_time_prekey_id);
+            Some(held.ok_or_else(|| {
+                format!(
+                    "OTPK id={one_time_prekey_id} not found — sender used 4-DH but we cannot \
+                     reproduce it; session healing required"
+                )
+            })?)
         };
 
-        // Cloned rather than borrowed so the immutable borrow of `key_manager` ends here: the
-        // success branch below needs it mutably to burn the OTPK.
-        let local_identity = self
-            .key_manager
-            .identity_secret_key()
-            .map_err(|e| format!("Failed to get identity key: {e}"))?
-            .clone();
-
-        // Try current prekey first, then fall back to older prekeys (in case the
-        // sender encrypted using a prekey that predates our last rotation).
-        let candidate_prekeys = self.key_manager.all_prekey_private_keys();
-        if candidate_prekeys.is_empty() {
-            return Err("No signed prekeys available".to_string());
-        }
-
-        let mut last_err = String::from("No prekeys tried");
-        for prekey in &candidate_prekeys {
-            match open_as_responder::<P>(
-                &local_identity,
-                prekey,
-                consumed_otpk.as_ref(),
+        // The sender may have written to a signed prekey that has been rotated since.
+        let mut tried = 0;
+        let mut last_err = String::new();
+        let opened = self.keys.signed_prekeys().find_map(|prekey| {
+            tried += 1;
+            open_as_responder::<P>(
+                self.keys.identity_secret_key(),
+                &prekey.key_pair.0,
+                one_time_prekey,
                 remote_identity,
                 first_message,
                 contact_id.to_string(),
                 self.local_user_id.clone(),
                 pq,
                 now,
-            ) {
-                Ok((opened, plaintext)) => {
-                    let session_id = self.install_opened(contact_id, opened);
+            )
+            .map_err(|e| last_err = e)
+            .ok()
+        });
+        let Some((opened, plaintext)) = opened else {
+            return Err(format!(
+                "All {tried} prekey(s) failed. Last error: {last_err}"
+            ));
+        };
 
-                    // Burn it here and nowhere else: the handshake closed, so the key has now
-                    // genuinely been used. A replay of this same carrier will report it missing,
-                    // which is what one-time means.
-                    if one_time_prekey_id != 0 {
-                        self.key_manager.consume_one_time_prekey(one_time_prekey_id);
-                    }
-
-                    return Ok((session_id, plaintext));
-                }
-                Err(e) => {
-                    last_err = e;
-                }
-            }
+        // Burned here and nowhere else, once the handshake has closed: a damaged or mis-filed
+        // carrier must leave the key to the right one (`KeyManager::peek_one_time_prekey`).
+        if one_time_prekey_id != 0 {
+            self.keys.consume_one_time_prekey(one_time_prekey_id);
         }
-
-        Err(format!(
-            "All {} prekey(s) failed. Last error: {}",
-            candidate_prekeys.len(),
-            last_err
-        ))
+        Ok((self.install_opened(contact_id, opened), plaintext))
     }
 
-    /// Зашифровать сообщение для контакта
-    ///
-    /// # Параметры
-    ///
-    /// - `contact_id`: Идентификатор получателя
-    /// - `plaintext`: Данные для шифрования
-    ///
-    /// # Возвращает
-    ///
-    /// Зашифрованное сообщение для отправки
-    ///
-    /// # Ошибки
-    ///
-    /// - "No session with contact" - сессия не найдена
-    /// - Ошибки шифрования
+    /// Encrypt on the current session with `contact_id`.
     pub fn encrypt_message(
         &mut self,
         contact_id: &str,
         plaintext: &[u8],
         now: u64,
     ) -> Result<EncryptedRatchetMessage, String> {
-        self.session_for_encryption(contact_id)?
-            .encrypt(plaintext, now)
+        self.usable_session(contact_id)?.encrypt(plaintext, now)
     }
 
-    fn session_for_encryption(
-        &mut self,
-        contact_id: &str,
-    ) -> Result<&mut DoubleRatchetSession<P>, String> {
+    fn usable_session(&mut self, contact_id: &str) -> Result<&mut DoubleRatchetSession<P>, String> {
         self.ensure_local_user_id_set()?;
         self.sessions
             .get_mut(contact_id)
             .ok_or_else(|| format!("No session with contact: {contact_id}"))
     }
 
-    /// Расшифровать сообщение от контакта
-    ///
-    /// # Параметры
-    ///
-    /// - `contact_id`: Идентификатор отправителя
-    /// - `message`: Зашифрованное сообщение
-    ///
-    /// # Возвращает
-    ///
-    /// Расшифрованный plaintext
-    ///
-    /// # Ошибки
-    ///
-    /// - "No session with contact" - сессия не найдена
-    /// - Ошибки расшифровки
+    /// Decrypt on the current session with `contact_id`.
     pub fn decrypt_message(
         &mut self,
         contact_id: &str,
         message: &EncryptedRatchetMessage,
         now: u64,
     ) -> Result<Vec<u8>, String> {
-        self.ensure_local_user_id_set()?;
-        let session = self
-            .sessions
-            .get_mut(contact_id)
-            .ok_or_else(|| format!("No session with contact: {}", contact_id))?;
-
-        session.decrypt(message, now)
+        self.decrypt_message_with_identity_secret(contact_id, message, None, now)
     }
 
     /// `decrypt_message` with the answer to our KEM identity key, when the message carried one.
@@ -568,21 +277,14 @@ impl<P: CryptoProvider> Client<P> {
         identity_secret: Option<&[u8]>,
         now: u64,
     ) -> Result<Vec<u8>, String> {
-        self.ensure_local_user_id_set()?;
-        let session = self
-            .sessions
-            .get_mut(contact_id)
-            .ok_or_else(|| format!("No session with contact: {}", contact_id))?;
-
-        session.decrypt_with_identity_secret(message, identity_secret, now)
+        self.usable_session(contact_id)?
+            .decrypt_with_identity_secret(message, identity_secret, now)
     }
 
-    /// Проверить наличие сессии с контактом
     pub fn has_session(&self, contact_id: &str) -> bool {
         self.sessions.contains_key(contact_id)
     }
 
-    /// Получить session ID для контакта
     pub fn get_session_id(&self, contact_id: &str) -> Option<String> {
         self.sessions
             .get(contact_id)
@@ -660,7 +362,7 @@ impl<P: CryptoProvider> Client<P> {
             Some(key) => key.clone(),
             None => {
                 let shared = self
-                    .key_manager
+                    .keys
                     .decapsulate_named_kyber_prekey(
                         handshake.kyber_prekey_id,
                         handshake.kem_ciphertext,
@@ -674,14 +376,10 @@ impl<P: CryptoProvider> Client<P> {
                 FirstFlightKey::from_kem_secret(shared.expose())
             }
         };
-        let secret = self
-            .key_manager
-            .identity_secret_key()
-            .map_err(|e| e.to_string())?;
-        first_flight::open(&key, secret.as_ref(), sealed).map_err(|e| e.to_string())
+        first_flight::open(&key, self.keys.identity_secret_key().as_ref(), sealed)
+            .map_err(|e| e.to_string())
     }
 
-    /// Удалить сессию с контактом
     /// The envelope book (`crypto::sealed_sender::book`).
     pub fn envelopes(&self) -> &crate::crypto::sealed_sender::book::EnvelopeBook {
         &self.envelopes
@@ -750,7 +448,7 @@ impl<P: CryptoProvider> Client<P> {
         session_id
     }
 
-    /// Получить список контактов с активными сессиями
+    /// The peer devices a current session is held with.
     pub fn active_contacts(&self) -> Vec<String> {
         self.sessions.keys().cloned().collect()
     }
@@ -766,14 +464,7 @@ impl<P: CryptoProvider> Client<P> {
         self.sessions.get(contact_id).map(|s| s.health_snapshot())
     }
 
-    /// Получить изменяемую ссылку на KeyManager
-    ///
-    /// Для advanced использования
-    pub fn key_manager_mut(&mut self) -> &mut KeyManager<P> {
-        &mut self.key_manager
-    }
-
-    /// Установить идентификатор локального пользователя (вызывается после регистрации/логина).
+    /// Set this device's id (after registration or login).
     /// Must be called before `init_session`, `init_receiving_session`, `encrypt_message`,
     /// or `decrypt_message` — those methods return `Err` if `local_user_id` is still empty.
     pub fn set_local_user_id(&mut self, user_id: String) {
@@ -793,28 +484,14 @@ impl<P: CryptoProvider> Client<P> {
         Ok(())
     }
 
-    /// Получить идентификатор локального пользователя
     pub fn local_user_id(&self) -> &str {
         &self.local_user_id
     }
 
-    /// Получить неизменяемую ссылку на KeyManager
-    ///
-    /// Для advanced использования
-    pub fn key_manager(&self) -> &KeyManager<P> {
-        &self.key_manager
-    }
-
-    /// Получить изменяемую ссылку на сессию
-    ///
-    /// Для advanced использования
     pub fn get_session_mut(&mut self, contact_id: &str) -> Option<&mut DoubleRatchetSession<P>> {
         self.sessions.get_mut(contact_id)
     }
 
-    /// Получить неизменяемую ссылку на сессию
-    ///
-    /// Для advanced использования
     pub fn get_session(&self, contact_id: &str) -> Option<&DoubleRatchetSession<P>> {
         self.sessions.get(contact_id)
     }
@@ -823,126 +500,6 @@ impl<P: CryptoProvider> Client<P> {
     /// Returns 0 if no pending OTPK (fallback 3-DH mode).
     pub fn take_pending_otpk_id(&mut self, contact_id: &str) -> u32 {
         self.pending_otpk_ids.remove(contact_id).unwrap_or(0)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn signed_prekey_count(&self) -> usize {
-        self.key_manager.signed_prekey_count()
-    }
-
-    pub(crate) fn begin_spk_rotation(
-        &mut self,
-        now: u64,
-    ) -> crate::crypto::Result<crate::crypto::keys::SpkRotation> {
-        self.key_manager.begin_spk_rotation(now)
-    }
-
-    pub(crate) fn commit_spk_rotation(
-        &mut self,
-        classic_key_id: u32,
-        kyber_key_id: u32,
-        now: u64,
-    ) -> bool {
-        self.key_manager
-            .commit_spk_rotation(classic_key_id, kyber_key_id, now)
-    }
-
-    /// Generate new one-time prekeys and return (key_id, public_key_bytes) pairs for upload.
-    pub fn generate_one_time_prekeys(&mut self, count: u32) -> Result<Vec<(u32, Vec<u8>)>, String> {
-        self.key_manager
-            .generate_one_time_prekeys(count)
-            .map_err(|e| format!("Failed to generate OTPKs: {e}"))
-    }
-
-    /// How many one-time prekeys are stored locally (not yet consumed by incoming sessions).
-    pub fn one_time_prekey_count(&self) -> usize {
-        self.key_manager.one_time_prekey_count()
-    }
-
-    /// Export all stored OTPK private/public bytes for Keychain persistence.
-    pub fn export_one_time_prekeys(&self) -> Vec<(u32, Vec<u8>, Vec<u8>)> {
-        self.key_manager.export_one_time_prekeys()
-    }
-
-    pub(crate) fn export_one_time_prekeys_cfe(&self) -> Result<Vec<u8>, crate::cfe::CfeError> {
-        self.key_manager.export_one_time_prekeys_cfe()
-    }
-
-    /// Import previously persisted OTPKs back into the core after a Keychain restore.
-    pub fn import_one_time_prekeys(&mut self, keys: Vec<(u32, Vec<u8>, Vec<u8>)>) {
-        self.key_manager.import_one_time_prekeys(keys);
-    }
-
-    pub(crate) fn restore_one_time_prekeys(&mut self, snapshot: OtpkImport) {
-        snapshot.apply(&mut self.key_manager);
-    }
-
-    /// Prune OTPKs below `min_keep_id` after a replace-all upload converged the server set.
-    pub fn prune_one_time_prekeys_below(&mut self, min_keep_id: u32) -> usize {
-        self.key_manager.prune_one_time_prekeys_below(min_keep_id)
-    }
-
-    pub(crate) fn begin_kyber_spk_rotation(
-        &mut self,
-        now: u64,
-    ) -> crate::crypto::Result<KyberPrekeyUpload> {
-        self.key_manager.begin_kyber_spk_rotation(now)
-    }
-
-    pub(crate) fn commit_kyber_spk_rotation(&mut self, now: u64) -> bool {
-        self.key_manager.commit_kyber_spk_rotation(now)
-    }
-
-    pub(crate) fn rollback_kyber_spk_rotation(&mut self) {
-        self.key_manager.rollback_kyber_spk_rotation();
-    }
-
-    pub(crate) fn current_kyber_spk_upload(
-        &self,
-    ) -> crate::crypto::Result<Option<KyberPrekeyUpload>> {
-        self.key_manager.current_kyber_spk_upload()
-    }
-
-    pub(crate) fn generate_kyber_one_time_prekeys(
-        &mut self,
-        count: u32,
-        now: u64,
-    ) -> crate::crypto::Result<Vec<KyberPrekeyUpload>> {
-        self.key_manager.generate_kyber_one_time_prekeys(count, now)
-    }
-
-    pub(crate) fn kyber_one_time_prekey_count(&self) -> usize {
-        self.key_manager.kyber_one_time_prekey_count()
-    }
-
-    pub(crate) fn prune_kyber_one_time_prekeys_below(&mut self, min_keep_id: u32) -> usize {
-        self.key_manager
-            .prune_kyber_one_time_prekeys_below(min_keep_id)
-    }
-
-    pub(crate) fn consume_kyber_one_time_prekey(&mut self, key_id: u32) -> bool {
-        self.key_manager.consume_kyber_one_time_prekey(key_id)
-    }
-
-    pub(crate) fn export_kyber_prekeys_cfe(&self) -> Result<Vec<u8>, crate::cfe::CfeError> {
-        self.key_manager.export_kyber_prekeys_cfe()
-    }
-
-    pub(crate) fn import_kyber_prekeys_cfe(
-        &mut self,
-        data: &[u8],
-        now: u64,
-    ) -> Result<(), crate::cfe::CfeError> {
-        self.key_manager.import_kyber_prekeys_cfe(data, now)
-    }
-
-    pub(crate) fn decapsulate_responder_kyber_prekey(
-        &self,
-        key_id: u32,
-        ciphertext: &[u8],
-    ) -> Result<Option<(Vec<u8>, crate::crypto::SecretBytes)>, String> {
-        self.key_manager
-            .decapsulate_responder_kyber_prekey(key_id, ciphertext)
     }
 }
 
@@ -1023,7 +580,7 @@ impl ClassicClient {
         plaintext: &[u8],
         now: u64,
     ) -> Result<(EncryptedRatchetMessage, Option<PrekeyHeader>), String> {
-        self.session_for_encryption(contact_id)?
+        self.usable_session(contact_id)?
             .encrypt_with_prekey_header(plaintext, now)
     }
 
@@ -1041,108 +598,6 @@ impl ClassicClient {
                             >= MAX_UNANSWERED_HANDSHAKE_AGE_SECS
                     })
         })
-    }
-}
-
-/// The one mapping between a client's long-term keys and `CfePrivateKeysV1`, both ways.
-///
-/// It was written out five times — two exports and three restores — and two of the three restores
-/// (`create_orchestrator_core_from_keys` one of them) passed an empty list where the record had
-/// `old_spks`.
-/// The exporters wrote the pre-rotation signed prekeys precisely so that a responder restarted
-/// after a rotation can still open a session an initiator started from a cached bundle; those two
-/// constructors threw them away. One pair of functions cannot disagree with itself.
-impl ClassicClient {
-    /// The key record `from_private_keys_cfe` restores. Contact sessions are not part of it.
-    pub fn to_private_keys_cfe(&self) -> Result<crate::cfe::CfePrivateKeysV1, String> {
-        use serde_bytes::ByteBuf;
-
-        let km = &self.key_manager;
-        let identity_secret = km.identity_secret_key().map_err(|e| e.to_string())?;
-        let signing_secret = km.signing_secret_key().map_err(|e| e.to_string())?;
-        let prekey = km.current_signed_prekey().map_err(|e| e.to_string())?;
-
-        let ik_priv = identity_secret.clone();
-        let sk_priv = signing_secret.clone();
-        let spk_priv = prekey.key_pair.0.clone();
-        let spk_sig: Vec<u8> = prekey.signature.clone();
-
-        let ik_pub = ClassicSuiteProvider::from_private_key_to_public_key(&ik_priv)
-            .map_err(|e| e.to_string())?;
-        let vk_pub = ClassicSuiteProvider::from_signature_private_to_public(&sk_priv)
-            .map_err(|e| e.to_string())?;
-        let spk_pub = ClassicSuiteProvider::from_private_key_to_public_key(&spk_priv)
-            .map_err(|e| e.to_string())?;
-
-        // Sorted: the key manager keeps them in a HashMap, and one state should write one
-        // record, not a different byte string per process.
-        let mut old_spks: Vec<crate::cfe::CfeStoredSpkV1> = km
-            .old_prekeys_iter()
-            .map(|store| crate::cfe::CfeStoredSpkV1 {
-                spk_priv: store.key_pair.0.clone(),
-                spk_sig: ByteBuf::from(store.signature.clone()),
-                spk_id: store.key_id,
-                created_at: store.created_at,
-                retired_at: store.retired_at,
-            })
-            .collect();
-        old_spks.sort_by_key(|e| e.spk_id);
-
-        Ok(crate::cfe::CfePrivateKeysV1 {
-            suite_id: 1,
-            ik_priv,
-            sk_priv,
-            spk_priv,
-            spk_sig: ByteBuf::from(spk_sig),
-            spk_id: km.current_signed_prekey_id().unwrap_or(0),
-            ik_pub: ByteBuf::from(ik_pub),
-            vk_pub: ByteBuf::from(vk_pub),
-            spk_pub: ByteBuf::from(spk_pub),
-            old_spks,
-            pending_spk: km.pending_prekey_record(),
-            hybrid_sig_priv: km.hybrid_signature_private_bytes(),
-        })
-    }
-
-    /// A client holding exactly the keys `to_private_keys_cfe` recorded: identity, signing,
-    /// current, pending and pre-rotation signed prekeys, hybrid signature key, Kyber SPK.
-    /// `local_user_id` is not part of the record; the caller sets it. A pre-rotation key past its
-    /// retention at `now` is dropped.
-    pub fn from_private_keys_cfe(
-        keys: crate::cfe::CfePrivateKeysV1,
-        now: u64,
-    ) -> Result<Self, String> {
-        let mut key_manager = KeyManager::new();
-        key_manager
-            .initialize_from_keys_with_id_and_hybrid(
-                keys.ik_priv.into_vec(),
-                keys.sk_priv.into_vec(),
-                keys.spk_priv.into_vec(),
-                keys.spk_sig.into_vec(),
-                keys.spk_id,
-                keys.hybrid_sig_priv.map(|b| b.into_vec()),
-            )
-            .map_err(|e| format!("Failed to initialize key manager from keys: {e}"))?;
-        for e in keys.old_spks {
-            let id = e.spk_id;
-            key_manager
-                .add_old_prekey(
-                    e.spk_priv.into_vec(),
-                    e.spk_sig.into_vec(),
-                    id,
-                    e.created_at,
-                    e.retired_at,
-                    now,
-                )
-                .map_err(|err| format!("Failed to restore old prekey {id}: {err}"))?;
-        }
-        if let Some(pending) = keys.pending_spk {
-            key_manager
-                .restore_pending_prekey(pending)
-                .map_err(|e| format!("Failed to restore the pending prekey: {e}"))?;
-        }
-
-        Ok(Self::with_keys(key_manager))
     }
 }
 
@@ -1171,25 +626,7 @@ mod tests {
         alice.set_local_user_id("alice".to_string());
         bob.set_local_user_id("bob".to_string());
 
-        // Bob's registration bundle
-        let bob_identity_priv = bob.key_manager.identity_secret_key().unwrap();
-        let bob_identity_pub =
-            ClassicSuiteProvider::from_private_key_to_public_key(bob_identity_priv).unwrap();
-
-        let bob_prekey = bob.key_manager.current_signed_prekey().unwrap();
-        let bob_bundle = X3DHPublicKeyBundle {
-            identity_public: bob_identity_pub.clone(),
-            signed_prekey_public: bob_prekey.key_pair.1.clone(),
-            signature: bob_prekey.signature.clone(),
-            verifying_key: bob.key_manager.verifying_key().unwrap().to_vec(),
-            suite_id: SuiteID::CLASSIC,
-            one_time_prekey_public: None,
-            one_time_prekey_id: None,
-            spk_uploaded_at: 0,
-            spk_rotation_epoch: 0,
-            kyber_spk_uploaded_at: 0,
-            kyber_spk_rotation_epoch: 0,
-        };
+        let bob_bundle = bob.keys.registration_bundle();
 
         // Alice initiates session with Bob
         let session_id = alice.init_session("bob", &bob_bundle, 0, NOW).unwrap();
@@ -1201,12 +638,8 @@ mod tests {
         let plaintext1 = b"Hello Bob!";
         let encrypted1 = alice.encrypt_message("bob", plaintext1, NOW).unwrap();
 
-        let alice_identity_priv = alice.key_manager.identity_secret_key().unwrap();
-        let alice_identity_pub =
-            ClassicSuiteProvider::from_private_key_to_public_key(alice_identity_priv).unwrap();
+        let alice_identity_pub = alice.keys.identity_public_key().clone();
 
-        // NB: init_receiving_session теперь возвращает (session_id, plaintext)
-        // Первое сообщение уже расшифровано!
         let (bob_session_id, decrypted1) = bob
             .init_receiving_session("alice", &alice_identity_pub, &encrypted1, 0, None, NOW)
             .unwrap();
@@ -1244,7 +677,7 @@ mod tests {
         let bob = TestClient::new(NOW).unwrap();
         let old = NOW - SPK_MAX_AGE_SECS - 100;
         for (spk, kyber) in [(old, 0), (0, old)] {
-            let mut bundle = bob.export_x3dh_registration_bundle().unwrap();
+            let mut bundle = bob.keys().registration_bundle();
             bundle.spk_uploaded_at = spk;
             bundle.kyber_spk_uploaded_at = kyber;
 
@@ -1280,28 +713,11 @@ mod tests {
         bob.set_local_user_id("bob".to_string());
         mallory.set_local_user_id("mallory".to_string());
 
-        let bob_identity_pub = ClassicSuiteProvider::from_private_key_to_public_key(
-            bob.key_manager.identity_secret_key().unwrap(),
-        )
-        .unwrap();
-        let otpks = bob.key_manager.generate_one_time_prekeys(1).unwrap();
-        let (otpk_id, otpk_public) = otpks[0].clone();
-        let bob_prekey = bob.key_manager.current_signed_prekey().unwrap();
-
+        let (otpk_id, otpk_public) = bob.keys.generate_one_time_prekeys(1).unwrap().remove(0);
         let bob_bundle = X3DHPublicKeyBundle {
-            identity_public: bob_identity_pub.clone(),
-            signed_prekey_public: bob_prekey.key_pair.1.clone(),
-            signature: bob_prekey.signature.clone(),
-            verifying_key: bob.key_manager.verifying_key().unwrap().to_vec(),
-            suite_id: SuiteID::CLASSIC,
-            one_time_prekey_public: Some(ClassicSuiteProvider::kem_public_key_from_bytes(
-                otpk_public,
-            )),
+            one_time_prekey_public: Some(otpk_public),
             one_time_prekey_id: Some(otpk_id),
-            spk_uploaded_at: 0,
-            spk_rotation_epoch: 0,
-            kyber_spk_uploaded_at: 0,
-            kyber_spk_rotation_epoch: 0,
+            ..bob.keys.registration_bundle()
         };
 
         alice
@@ -1309,27 +725,21 @@ mod tests {
             .unwrap();
         let first = alice.encrypt_message("bob", b"Hello Bob!", NOW).unwrap();
         assert_eq!(
-            bob.key_manager.one_time_prekey_count(),
+            bob.keys.one_time_prekey_count(),
             1,
             "setup: Bob holds the prekey the carrier was built against"
         );
 
-        let alice_identity_pub = ClassicSuiteProvider::from_private_key_to_public_key(
-            alice.key_manager.identity_secret_key().unwrap(),
-        )
-        .unwrap();
+        let alice_identity_pub = alice.keys.identity_public_key().clone();
         // Stands in for the peer's *other* device: a real identity key that is not the one this
         // carrier was built against, which is exactly what the first candidate usually is.
-        let wrong_identity_pub = ClassicSuiteProvider::from_private_key_to_public_key(
-            mallory.key_manager.identity_secret_key().unwrap(),
-        )
-        .unwrap();
+        let wrong_identity_pub = mallory.keys.identity_public_key().clone();
 
         let wrong =
             bob.init_receiving_session("alice", &wrong_identity_pub, &first, otpk_id, None, NOW);
         assert!(wrong.is_err(), "the wrong device must not open the carrier");
         assert_eq!(
-            bob.key_manager.one_time_prekey_count(),
+            bob.keys.one_time_prekey_count(),
             1,
             "a failed attempt is not a use — the OTPK must survive it"
         );
@@ -1338,18 +748,40 @@ mod tests {
             .init_receiving_session("alice", &alice_identity_pub, &first, otpk_id, None, NOW)
             .expect("the right device must still be able to open the carrier");
         assert_eq!(decrypted, b"Hello Bob!");
-        assert_eq!(
-            bob.key_manager.one_time_prekey_count(),
-            0,
-            "success burns it"
-        );
+        assert_eq!(bob.keys.one_time_prekey_count(), 0, "success burns it");
 
+        // The session goes first: a held one would refuse the replay whatever became of the key.
+        assert!(bob.remove_session("alice", NOW));
         let replay =
             bob.init_receiving_session("alice", &alice_identity_pub, &first, otpk_id, None, NOW);
-        assert!(
-            replay.is_err(),
-            "one-time means the same carrier cannot open a second session"
-        );
+        let refused = replay.expect_err("the same carrier cannot open a second session");
+        assert!(refused.starts_with("OTPK id="), "{refused}");
+    }
+
+    /// A held session is not replaced by a responder open: whoever opens a new one sets the held
+    /// one aside first (`SessionLifecycleManager::reopen_with`), and keeps it if this fails.
+    ///
+    /// Mutation: drop the check in `init_receiving_session` — this reddens.
+    #[test]
+    fn a_responder_init_does_not_replace_a_held_session() {
+        let mut alice = TestClient::new(NOW).unwrap();
+        let mut bob = TestClient::new(NOW).unwrap();
+        alice.set_local_user_id("alice".to_string());
+        bob.set_local_user_id("bob".to_string());
+        let held = bob
+            .init_session("alice", &alice.keys.registration_bundle(), 0, NOW)
+            .unwrap();
+        alice
+            .init_session("bob", &bob.keys.registration_bundle(), 0, NOW)
+            .unwrap();
+        let first = alice.encrypt_message("bob", b"hi", NOW).unwrap();
+
+        let alice_identity = alice.keys.identity_public_key().clone();
+        let refused = bob
+            .init_receiving_session("alice", &alice_identity, &first, 0, None, NOW)
+            .unwrap_err();
+        assert!(refused.contains("already exists"), "{refused}");
+        assert_eq!(bob.get_session_id("alice"), Some(held));
     }
 
     /// The PQ-ratchet suite is mandatory: every session is the PQ-ratchet suite end-to-end (initiator
@@ -1362,23 +794,7 @@ mod tests {
         alice.set_local_user_id("aaaaaaaa-0000-4000-8000-0000000000e1".to_string());
         bob.set_local_user_id("bbbbbbbb-0000-4000-8000-0000000000e2".to_string());
 
-        let bob_identity_priv = bob.key_manager.identity_secret_key().unwrap();
-        let bob_identity_pub =
-            ClassicSuiteProvider::from_private_key_to_public_key(bob_identity_priv).unwrap();
-        let bob_prekey = bob.key_manager.current_signed_prekey().unwrap();
-        let bob_bundle = X3DHPublicKeyBundle {
-            identity_public: bob_identity_pub.clone(),
-            signed_prekey_public: bob_prekey.key_pair.1.clone(),
-            signature: bob_prekey.signature.clone(),
-            verifying_key: bob.key_manager.verifying_key().unwrap().to_vec(),
-            suite_id: SuiteID::CLASSIC,
-            one_time_prekey_public: None,
-            one_time_prekey_id: None,
-            spk_uploaded_at: 0,
-            spk_rotation_epoch: 0,
-            kyber_spk_uploaded_at: 0,
-            kyber_spk_rotation_epoch: 0,
-        };
+        let bob_bundle = bob.keys.registration_bundle();
 
         alice
             .init_session("bbbbbbbb-0000-4000-8000-0000000000e2", &bob_bundle, 0, NOW)
@@ -1394,9 +810,7 @@ mod tests {
         );
         assert_eq!(encrypted1.pq_message_epoch, 0, "no PQ epoch at bootstrap");
 
-        let alice_identity_priv = alice.key_manager.identity_secret_key().unwrap();
-        let alice_identity_pub =
-            ClassicSuiteProvider::from_private_key_to_public_key(alice_identity_priv).unwrap();
+        let alice_identity_pub = alice.keys.identity_public_key().clone();
         let (_sid, decrypted1) = bob
             .init_receiving_session(
                 "aaaaaaaa-0000-4000-8000-0000000000e1",
@@ -1428,24 +842,7 @@ mod tests {
         let bob = TestClient::new(NOW).unwrap();
         alice.set_local_user_id("alice".to_string());
 
-        let bob_identity_priv = bob.key_manager.identity_secret_key().unwrap();
-        let bob_identity_pub =
-            ClassicSuiteProvider::from_private_key_to_public_key(bob_identity_priv).unwrap();
-
-        let bob_prekey = bob.key_manager.current_signed_prekey().unwrap();
-        let bob_bundle = X3DHPublicKeyBundle {
-            identity_public: bob_identity_pub.clone(),
-            signed_prekey_public: bob_prekey.key_pair.1.clone(),
-            signature: bob_prekey.signature.clone(),
-            verifying_key: bob.key_manager.verifying_key().unwrap().to_vec(),
-            suite_id: SuiteID::CLASSIC,
-            one_time_prekey_public: None,
-            one_time_prekey_id: None,
-            spk_uploaded_at: 0,
-            spk_rotation_epoch: 0,
-            kyber_spk_uploaded_at: 0,
-            kyber_spk_rotation_epoch: 0,
-        };
+        let bob_bundle = bob.keys.registration_bundle();
 
         alice.init_session("bob", &bob_bundle, 0, NOW).unwrap();
         assert!(alice.has_session("bob"));
@@ -1461,10 +858,10 @@ mod tests {
     #[test]
     fn test_private_keys_cfe_roundtrip_keeps_old_spks() {
         let mut client = TestClient::new(NOW).unwrap();
-        client.key_manager.rotate_signed_prekey(NOW).unwrap();
-        client.key_manager.rotate_signed_prekey(NOW).unwrap();
+        client.keys.rotate_signed_prekey(NOW).unwrap();
+        client.keys.rotate_signed_prekey(NOW).unwrap();
 
-        let record = client.to_private_keys_cfe().unwrap();
+        let record = client.keys().to_record();
         let old_ids: Vec<u32> = record.old_spks.iter().map(|e| e.spk_id).collect();
         assert!(
             !old_ids.is_empty(),
@@ -1476,7 +873,7 @@ mod tests {
         );
 
         let restored = TestClient::from_private_keys_cfe(record.clone(), NOW).unwrap();
-        let again = restored.to_private_keys_cfe().unwrap();
+        let again = restored.keys().to_record();
         assert_eq!(again, record, "restore → export is the identity");
     }
 }
