@@ -91,7 +91,7 @@ Swift bindings are generated with UniFFI. In the `construct-messenger` app repo,
 ### Android — download a pre-built artifact
 
 You don't need Rust, the NDK, or `uniffi-bindgen` locally. CI builds the
-artifact on every push to `main` and republishes a rolling pre-release tagged
+artifact for every new version on `main` and republishes a rolling pre-release tagged
 `latest`. **Stable URL** (never changes):
 
 ```
@@ -106,9 +106,9 @@ curl -L -o construct-core-android.tar.gz \
 tar -xzf construct-core-android.tar.gz
 ```
 
-`latest` moves with every push, a docs commit included, so it is for trying the
-newest core, not for a build that must be reproducible. Each push to `main` is
-also published once, never moved, under the tag `v` + the library's own stamp —
+`latest` moves with every version, so it is for trying the newest core, not for a
+build that must be reproducible. Each version is also published once, never moved —
+a push to `main` that leaves the version alone publishes nothing — under the tag `v` + the library's own stamp —
 the value in construct-android's `construct-core.lock`. Encode the `+` as `%2B`:
 
 ```bash
@@ -135,7 +135,7 @@ Kotlin files into your crypto package, build.)
 For a **versioned** build (e.g. for a production release pin), find it on
 the [Releases page](https://github.com/konstruct-msg/construct-core/releases)
 under the relevant `vX.Y.Z` tag. The `latest` tag is rolling and always
-points at the freshest `main`.
+points at the newest published version.
 
 ### When GitHub has no Mac for the release
 

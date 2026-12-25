@@ -52,6 +52,8 @@ def why_not(on_main, jobs, published):
         return "the commit is not on origin/main"
     if published:
         return "it is published already"
+    if jobs.get(MAC) == ("completed", "skipped"):
+        return "CI built nothing: this version is published already. What the apps must get has a version of its own"
     for name in (TESTS, ANDROID):
         if jobs.get(name) != ("completed", "success"):
             return f"CI's «{name}» has not passed: {jobs.get(name)}"
@@ -253,6 +255,8 @@ def self_test():
     case(False, mac=("completed", "failure"))
     case(False, mac=("completed", "timed_out"))
     case(False, mac=None)
+    skipped = ("completed", "skipped")
+    assert "version" in why_not(True, {**base, ANDROID: skipped, MAC: skipped}, False)
 
     assert home_path_in(b"..\0/Users/someone/.cargo\0/x", "/Users/someone") == "/Users/someone/.cargo"
     assert home_path_in(b"/private/tmp/.cargo", "/Users/someone") is None
