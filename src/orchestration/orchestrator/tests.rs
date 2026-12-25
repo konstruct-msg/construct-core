@@ -538,7 +538,7 @@ fn an_unread_message_with_no_error_to_send_is_not_recorded() {
 fn the_platform_restore_keeps_previous_states_and_the_retire() {
     let mut o = make_orchestrator("alice");
     let peer = ClassicClient::new(now()).unwrap();
-    let bundle = peer.export_x3dh_registration_bundle().unwrap();
+    let bundle = peer.keys().registration_bundle();
     let device = crate::device_id::derive_device_id(&bundle.identity_public);
     o.lifecycle
         .client

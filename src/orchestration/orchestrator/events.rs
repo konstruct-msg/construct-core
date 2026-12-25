@@ -139,20 +139,15 @@ impl Orchestrator {
         contact_id: &str,
         payload: &[u8],
     ) -> Result<DecryptionError, Vec<Action>> {
-        use crate::crypto::decryption_error::BoxOpenError;
-
-        self.lifecycle.open_decryption_error(payload).map_err(|e| {
-            let message = match e {
-                BoxOpenError::IdentityUnavailable(e) => {
-                    format!("no identity key to open it with: {e:?}")
-                }
-                BoxOpenError::Unreadable(e) => format!("{e} (from {contact_id})"),
-            };
-            vec![Action::NotifyError {
-                code: "DECRYPTION_ERROR_UNREADABLE".to_string(),
-                message,
-            }]
-        })
+        self.lifecycle
+            .keys()
+            .open_decryption_error(payload)
+            .map_err(|e| {
+                vec![Action::NotifyError {
+                    code: "DECRYPTION_ERROR_UNREADABLE".to_string(),
+                    message: format!("{e} (from {contact_id})"),
+                }]
+            })
     }
 
     fn answer_decryption_error(

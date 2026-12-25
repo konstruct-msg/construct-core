@@ -402,7 +402,7 @@ fn the_prekey_counts_follow_the_keys() {
     assert_eq!(o.generate_otpks(1).unwrap()[0].0, before.next_id);
 
     assert_eq!(
-        o.lifecycle.signed_prekey_count(),
+        o.lifecycle.keys().signed_prekeys().count(),
         1,
         "the current SPK alone"
     );
@@ -410,7 +410,7 @@ fn the_prekey_counts_follow_the_keys() {
         let r = o.begin_spk_rotation().unwrap();
         assert!(o.commit_spk_rotation(r.classic.key_id, r.kyber.key_id));
         assert_eq!(
-            o.lifecycle.signed_prekey_count(),
+            o.lifecycle.keys().signed_prekeys().count(),
             kept,
             "every old SPK is kept"
         );
@@ -508,15 +508,6 @@ fn the_hybrid_key_signs_prekeys_and_an_imported_one_replaces_it() {
 #[test]
 fn the_gc_sweep_runs_every_ten_minutes() {
     assert_eq!(GC_SWEEP_INTERVAL_MS, 600_000);
-}
-
-/// Both public paths produce the same canonical message. Mutation: return a constant.
-#[test]
-fn the_x3dh_sign_message_preserves_the_key_manager_api() {
-    assert_eq!(
-        Orchestrator::build_x3dh_sign_message(0x01, &[7; 32]),
-        KeyManager::<ClassicSuiteProvider>::build_x3dh_sign_message(0x01, &[7; 32])
-    );
 }
 
 /// The keys a device shows for linking, as the platform would pass them.

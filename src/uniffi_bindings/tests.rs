@@ -651,7 +651,7 @@ fn an_mls_store_from_the_core_survives_export_and_import() {
 
     let (core, _) = named_core();
     let keys = private_keys(&core);
-    let (private, public) = core.with_test_orchestrator(|orch| orch.mls_signer().unwrap());
+    let (private, public) = core.with_test_orchestrator(|orch| orch.mls_signer());
     assert!(
         Zeroizing::new(private).as_slice() == keys.sk_priv.expose(),
         "MLS must receive the device's signing secret"
@@ -900,6 +900,7 @@ fn kyber_prekeys_survive_export_and_restore() {
     use crate::crypto::kyber_prekey_auth::{
         KyberPrekeySignature, check_kyber_prekey_hybrid_signature, check_kyber_prekey_signature_v2,
     };
+    use crate::history::session::DeviceKeys;
 
     let core = make_orchestrator("kyber_owner");
     let before = core.export_kyber_prekeys().unwrap();
@@ -968,9 +969,9 @@ fn kyber_prekeys_survive_export_and_restore() {
     ] {
         let enc = crate::crypto::pq_x3dh::mlkem1024_encapsulate(public).unwrap();
         let ss = restored
-            .with_test_orchestrator(|o| o.kyber_prekey_decapsulate(id, &enc.ciphertext))
+            .with_test_orchestrator(|o| o.kyber_decapsulate(id, &enc.ciphertext))
             .unwrap();
-        assert_eq!(ss.expose(), enc.shared_secret.expose(), "key {id}");
+        assert_eq!(ss.as_slice(), enc.shared_secret.expose(), "key {id}");
     }
 
     let again = restored.current_kyber_spk_upload().unwrap().unwrap();
@@ -994,7 +995,7 @@ fn kyber_prekeys_survive_export_and_restore() {
     assert_eq!(restored.kyber_one_time_prekey_count(), 1);
     assert!(
         restored
-            .with_test_orchestrator(|o| o.kyber_prekey_decapsulate(otpks[0].key_id, &[0; 1568]))
+            .with_test_orchestrator(|o| o.kyber_decapsulate(otpks[0].key_id, &[0; 1568]))
             .is_err(),
         "a pruned key is gone"
     );
@@ -1437,8 +1438,8 @@ fn test_direct_client_api_e2e() {
     eprintln!("\n[DIRECT TEST] Creating clients...");
 
     // Get bundles
-    let alice_bundle = alice.key_manager().export_registration_bundle().unwrap();
-    let bob_bundle = bob.key_manager().export_registration_bundle().unwrap();
+    let alice_bundle = alice.keys().registration_bundle();
+    let bob_bundle = bob.keys().registration_bundle();
 
     eprintln!(
         "[DIRECT TEST] Alice identity: {}",
@@ -1534,20 +1535,14 @@ fn generate_private_keys_makes_new_keys_and_bad_records_are_rejected() {
 /// `create_orchestrator_core_from_keys` passed an empty history, so a responder restarted after a
 /// rotation could not open a session an initiator had started from a cached bundle.
 ///
-/// Mutation: pass `vec![]` for `old_spks` in `from_private_keys_cfe` — this reddens.
+/// Mutation: pass `vec![]` for `old_spks` in `KeyManager::to_record` — this reddens.
 #[test]
 fn restoring_from_the_key_record_keeps_old_spks() {
     let mut client = ClassicClient::new(now()).unwrap();
-    client.ensure_hybrid_signature_key().unwrap();
-    client
-        .key_manager_mut()
-        .rotate_signed_prekey(now())
-        .unwrap();
-    client
-        .key_manager_mut()
-        .rotate_signed_prekey(now())
-        .unwrap();
-    let record = client.to_private_keys_cfe().unwrap();
+    client.keys_mut().ensure_hybrid_signature_key().unwrap();
+    client.keys_mut().rotate_signed_prekey(now()).unwrap();
+    client.keys_mut().rotate_signed_prekey(now()).unwrap();
+    let record = client.keys().to_record();
     assert_eq!(record.old_spks.len(), 2, "both rotations leave history");
     assert!(record.hybrid_sig_priv.is_some());
     let blob = crate::cfe::encode(crate::cfe::CfeMessageType::PrivateKeys, &record).unwrap();
@@ -1658,16 +1653,15 @@ fn a_fetched_bundle_carries_its_stale_age_to_the_orchestrator() {
 #[test]
 fn x25519_otpk_export_preserves_the_snapshot_in_both_apis() {
     use crate::cfe::{self, CfeMessageType, CfeOtpkBundleV1, CfeOtpkRecordV1};
-    use crate::crypto::{SecretBytes, keys::X25519KeyPair};
 
-    let pair = X25519KeyPair::generate();
+    let (private, public) = ClassicSuiteProvider::generate_kem_keys().unwrap();
     let saved = cfe::encode(
         CfeMessageType::OtpkBundle,
         &CfeOtpkBundleV1 {
             records: vec![CfeOtpkRecordV1 {
                 id: 1_000_000,
-                priv_key: SecretBytes::from(pair.private_key.to_vec()),
-                pub_key: serde_bytes::ByteBuf::from(pair.public_key.to_vec()),
+                priv_key: private,
+                pub_key: serde_bytes::ByteBuf::from(public),
             }],
             next_id: 1_000_010,
         },

@@ -109,16 +109,11 @@ mod tests {
             ClassicClient::new(NOW).unwrap(),
             ClassicClient::new(NOW).unwrap(),
         );
-        let alice_secret = alice.key_manager().identity_secret_key().unwrap();
+        let alice_secret = alice.keys().identity_secret_key();
         let alice_public = P::from_private_key_to_public_key(alice_secret).unwrap();
-        let bob_secret = bob.key_manager().identity_secret_key().unwrap();
-        let bob_prekey = &bob
-            .key_manager()
-            .current_signed_prekey()
-            .unwrap()
-            .key_pair
-            .0;
-        let bundle = bob.export_x3dh_registration_bundle().unwrap();
+        let bob_secret = bob.keys().identity_secret_key();
+        let bob_prekey = &bob.keys().signed_prekey().key_pair.0;
+        let bundle = bob.keys().registration_bundle();
 
         let mut a = open_as_initiator::<P>(
             alice_secret,

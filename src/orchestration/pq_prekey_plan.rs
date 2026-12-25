@@ -155,7 +155,7 @@ pub fn plan_pqxdh(
 }
 
 fn check_hybrid_identity<'a>(offer: &PqxdhOffer<'a>) -> Result<&'a [u8], PqxdhRefusal> {
-    use crate::crypto::keys::KeyManager;
+    use crate::crypto::handshake::signing;
     use crate::crypto::provider::CryptoProvider;
     use crate::crypto::suites::classic::ClassicSuiteProvider;
 
@@ -167,7 +167,7 @@ fn check_hybrid_identity<'a>(offer: &PqxdhOffer<'a>) -> Result<&'a [u8], PqxdhRe
         .hybrid_identity_signature
         .filter(|s| !s.is_empty())
         .ok_or(PqxdhRefusal::HybridIdentityMissing)?;
-    let message = KeyManager::<ClassicSuiteProvider>::build_hybrid_identity_bind_message(key);
+    let message = signing::build_hybrid_identity_bind_message(key);
     let vk = ClassicSuiteProvider::signature_public_key_from_bytes(offer.verifying_key.to_vec());
     ClassicSuiteProvider::verify(&vk, &message, binding)
         .map_err(|_| PqxdhRefusal::HybridIdentityBindingInvalid)?;
@@ -227,8 +227,8 @@ fn check_prekey(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::handshake::signing;
     use crate::crypto::hybrid_signature;
-    use crate::crypto::keys::KeyManager;
     use crate::crypto::kyber_prekey_auth::kyber_prekey_sign_message_v2;
     use crate::crypto::provider::CryptoProvider;
     use crate::crypto::suites::classic::ClassicSuiteProvider;
@@ -256,7 +256,7 @@ mod tests {
         fn new() -> Self {
             let (sk, vk) = ClassicSuiteProvider::generate_signature_keys().unwrap();
             let (hsk, hpk) = hybrid_signature::generate_keypair();
-            let bind = KeyManager::<ClassicSuiteProvider>::build_hybrid_identity_bind_message(&hpk);
+            let bind = signing::build_hybrid_identity_bind_message(&hpk);
             let binding = ClassicSuiteProvider::sign(&sk, &bind).unwrap();
             Self {
                 sk: sk.as_ref().to_vec(),
