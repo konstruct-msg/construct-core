@@ -23,8 +23,8 @@
 /// It has to be *inside* the library. The install step copies `jniLibs/` and
 /// the Kotlin file into the app and leaves the archive behind, so a README, a
 /// release note or a sibling `VERSION` file does not travel with the `.so` that
-/// ends up in a build. And the rolling `latest` release republishes one URL on
-/// every push to main, so two downloads are otherwise indistinguishable.
+/// ends up in a build. And the rolling `latest` release republishes one URL for
+/// every new version, so two downloads are otherwise indistinguishable.
 ///
 /// `#[used]` because nothing in this crate reads it: the reader is `strings`,
 /// and without it the linker is free to drop a static no code references.

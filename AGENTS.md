@@ -203,6 +203,9 @@ nothing checks these rules until our own does, so a reviewer does
 - `0.x.y`: a breaking change (`!`) or a new export is **minor**; a fix that changes no signature is
   **patch**. Refactors, tests and docs do not bump. `construct-store` (`store/Cargo.toml`) follows
   the same rule on its own version.
+- **CI publishes a version once.** A push to `main` with a version already published builds nothing
+  for the apps (`.github/scripts/build-needed.sh`), so a change they must get, a dependency update
+  included, bumps it.
 - Why: apps stamp `0.22.0+<hash>`, Android's pairing lock and release notes name it; fifteen
   commits (four breaking) once shipped as one number.
 

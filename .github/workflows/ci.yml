@@ -7,9 +7,9 @@ on:
     branches: [main, develop]
   release:
     types: [created]
-  # Manual trigger from the Actions tab — produces the same artifacts as a
-  # push to main and republishes the rolling `latest` release. Useful when
-  # the Android team needs a fresh build without waiting for a new commit.
+  # Manual trigger from the Actions tab — builds and publishes the commit whatever its version, and
+  # republishes the rolling `latest` release. A push to main does so only for a version not
+  # published yet (job `plan`).
   workflow_dispatch:
 
 env:
@@ -17,6 +17,25 @@ env:
   UNIFFI_VERSION: "0.30.0"
 
 jobs:
+  # ── 0. Is there anything to build for the apps? ───────────────────────────
+  plan:
+    name: What to build
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The rule itself
+        run: .github/scripts/build-needed.sh self-test
+      - name: Is this version published already
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          build=$(.github/scripts/build-needed.sh)
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   # ── 1. Lint + Unit tests (Linux, быстро) ──────────────────────────────────
   test:
     name: Lint + Tests (Linux)
@@ -186,6 +205,8 @@ jobs:
   # Two jobs need two machines, one needs one.
   build-ios:
     name: iOS Cross-compile + Swift bindings
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: macos-15 # Apple Silicon runner — faster Rust compilation
     steps:
       - name: Checkout construct-core
@@ -294,6 +315,8 @@ jobs:
   # NDK + Rust + uniffi-bindgen locally.
   build-android:
     name: Android Cross-compile + Kotlin bindings
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout construct-core
@@ -462,10 +485,10 @@ jobs:
           - ML-KEM-1024 / ML-KEM-768 / ML-DSA-65, unconditional
 
           ## Which build is this
-          The rolling `latest` release republishes one fixed filename on every
-          push to main, so the name tells you nothing. Every push to main is
-          also published once, for good, under the tag `v<stamp>` — that is
-          the one to pin. The library says:
+          The rolling `latest` release republishes one fixed filename for every
+          new version, so the name tells you nothing. Each build is also
+          published once, for good, under the tag `v<stamp>` — that is the one
+          to pin. The library says:
 
           ```
           strings -a libconstruct_core.so | grep -o 'CONSTRUCT_CORE_VERSION=.*'
@@ -489,6 +512,7 @@ jobs:
           retention-days: 7
 
   # ── 4. Release ────────────────────────────────────────────────────────────
+  # Skipped with the two builds when the version is published already (job `plan`).
   # Publishes three kinds of releases:
   #   * Tagged release (`release` event)   — versioned (e.g. `v0.9.1`), full release.
   #   * Pinned pre-release (`push` to main or `workflow_dispatch`) — tag `v<stamp>`
@@ -610,8 +634,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # ── Pinned release: one per build, never moved ──────────────────────────
-      # `latest` is republished on every push to main — a docs commit included —
-      # so it names no particular build, and Android's `construct-core.lock`
+      # `latest` is republished with every new version, so it names no particular
+      # build, and Android's `construct-core.lock`
       # names exactly one (`<version>+<commit>`, the library's own stamp). A
       # build that cannot fetch the core its lock names cannot run in CI. This
       # release is that core, under a tag that *is* the stamp: `v` + the stamp,
