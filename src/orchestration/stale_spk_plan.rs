@@ -3,7 +3,7 @@
 //! A signed prekey past `SPK_MAX_AGE_SECS` is refused for a clean open. Just past it, the peer
 //! may have rotated already and the key server not yet be serving the new key: a refetch after a
 //! short wait opens clean. Well past it, the peer has been away and no wait helps, so the open
-//! goes degraded at once (`init_session_allowing_stale`, `stale-peer-reachability`).
+//! goes degraded at once (`reopen_session_allowing_stale`, `stale-peer-reachability`).
 //!
 //! Until 0.65 the boundary lived in the iOS app as `30.25` days, a copy of this crate's 30 days
 //! plus six hours, and Android had no stale path at all (todo/253). The wait itself — how long and

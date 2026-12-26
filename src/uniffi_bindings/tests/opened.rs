@@ -38,7 +38,7 @@ impl App {
     fn with_session() -> Self {
         let (peer, peer_id) = named_core();
         let (core, me) = named_core();
-        peer.init_session(me.clone(), pq_bundle(&core)).unwrap();
+        peer.reopen_session(me.clone(), pq_bundle(&core)).unwrap();
         let first = peer.encrypt_to_wire(me.clone(), b"first".to_vec()).unwrap();
         let certificate = certified(&TestServer::new(), &peer, &core);
         core.init_receiving_session_from_wire_payload(certificate, first)
@@ -291,7 +291,7 @@ fn without_a_store_to_ask_nothing_is_opened() {
 fn a_core_with_no_store_opens_nothing() {
     let (peer, peer_id) = named_core();
     let (core, me) = named_core();
-    peer.init_session(me.clone(), pq_bundle(&core)).unwrap();
+    peer.reopen_session(me.clone(), pq_bundle(&core)).unwrap();
     let first = peer.encrypt_to_wire(me.clone(), b"first".to_vec()).unwrap();
     let certificate = certified(&TestServer::new(), &peer, &core);
     core.init_receiving_session_from_wire_payload(certificate, first)
@@ -426,7 +426,7 @@ fn the_first_message_is_written_before_its_prekeys_go() {
     bundle.kyber_one_time_prekey_created_at = Some(one_time.created_at);
     bundle.kyber_one_time_prekey_signature = Some(one_time.signature);
     bundle.kyber_one_time_prekey_hybrid_signature = Some(one_time.hybrid_signature);
-    peer.init_session(me.clone(), bundle).unwrap();
+    peer.reopen_session(me.clone(), bundle).unwrap();
     core.keep_opened_in(store());
 
     let send = |id: &str| {

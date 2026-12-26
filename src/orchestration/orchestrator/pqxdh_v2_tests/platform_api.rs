@@ -8,7 +8,7 @@ use super::*;
 /// same peer device is a replay and opens nothing; equal or higher opens, 0 claims nothing,
 /// and another device of the peer is counted on its own.
 ///
-/// Mutation: drop the `spk_epoch_regression` check at the top of `init_session_with_bundle`
+/// Mutation: drop the `spk_epoch_regression` check at the top of `reopen_session_with_bundle`
 /// — the epoch-4 reopen succeeds.
 #[test]
 fn a_bundle_whose_spk_epoch_went_backwards_is_refused_per_device() {
@@ -23,7 +23,7 @@ fn a_bundle_whose_spk_epoch_went_backwards_is_refused_per_device() {
 
     let (x3dh, kyber) = bundle(&mut bob, 5);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     assert_eq!(alice.lifecycle.known_spk_epoch(&bob_id), Some(5));
 
@@ -59,7 +59,7 @@ fn a_bundle_whose_spk_epoch_went_backwards_is_refused_per_device() {
 
     let (x3dh, kyber) = bundle(&mut carol, 1);
     alice
-        .init_session_with_bundle(&carol_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&carol_id, x3dh, kyber, false)
         .expect("another device of the peer has its own counter");
 }
 
@@ -75,7 +75,7 @@ fn the_known_spk_epoch_survives_a_restart_and_a_reset_and_leaves_with_the_contac
     let (mut x3dh, kyber) = bundle_of(&mut bob, true);
     x3dh.spk_rotation_epoch = 5;
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
 
     let state = alice.export_orchestrator_state_cfe().unwrap();
@@ -247,7 +247,7 @@ fn a_message_not_read_here_does_not_save_the_coordination_state() {
 
     let (x3dh, kyber) = bundle_of(&mut bob, true);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let opener = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
     let before = bob.export_orchestrator_state_cfe().unwrap();

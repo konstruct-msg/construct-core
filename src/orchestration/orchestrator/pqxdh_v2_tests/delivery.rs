@@ -18,7 +18,7 @@ fn a_first_contact_opens_from_the_certificate_alone() {
     let server = trusting_server(&mut bob);
     let (x3dh, kyber) = bundle_of(&mut bob, true);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let msg0 = alice.encrypt_text_for(&bob_id, b"first").unwrap();
     let msg1 = alice.encrypt_text_for(&bob_id, b"second").unwrap();
@@ -66,7 +66,7 @@ fn a_message_without_a_certificate_does_not_open() {
     trusting_server(&mut bob);
     let (x3dh, kyber) = bundle_of(&mut bob, false);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     deliver(
         &mut bob,
@@ -102,7 +102,7 @@ fn a_failed_open_names_every_message_it_gives_up() {
     let server = trusting_server(&mut bob);
     let (x3dh, kyber) = bundle_of(&mut bob, false);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let mut flight = || alice.encrypt_text_for(&bob_id, b"hi").unwrap();
     let (no_certificate, forged, misfiled, mut damaged) = (flight(), flight(), flight(), flight());
@@ -149,7 +149,7 @@ fn a_certificate_the_server_did_not_sign_does_not_open() {
     let forger = TestServer::new();
     let (x3dh, kyber) = bundle_of(&mut bob, false);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let forged = certificate(&forger, &alice);
     deliver_sealed(
@@ -179,7 +179,7 @@ fn a_message_filed_under_another_device_does_not_open() {
     let server = trusting_server(&mut bob);
     let (x3dh, kyber) = bundle_of(&mut bob, false);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let cert = certificate(&server, &alice);
     deliver_sealed(
@@ -214,7 +214,7 @@ fn a_certificate_waits_for_the_server_key() {
     let server = TestServer::new();
     let (x3dh, kyber) = bundle_of(&mut bob, false);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let cert = certificate(&server, &alice);
     deliver_sealed(
@@ -247,7 +247,7 @@ fn a_new_handshake_over_a_held_session_opens_beside_it() {
     let server = trusting_server(&mut bob);
     let (x3dh, kyber) = bundle_of(&mut bob, false);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let msg0 = alice.encrypt_text_for(&bob_id, b"first").unwrap();
     respond(&mut bob, &alice, &alice_id, &msg0).unwrap();
@@ -257,7 +257,7 @@ fn a_new_handshake_over_a_held_session_opens_beside_it() {
     alice.remove_session_by_contact(&bob_id);
     let (x3dh, kyber) = bundle_of(&mut bob, false);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let reinit = alice.encrypt_text_for(&bob_id, b"again").unwrap();
     let routed = deliver_sealed(
@@ -305,10 +305,10 @@ fn two_sides_opening_at_once_converge_on_one_state() {
 
     let (x3dh, kyber) = bundle_of(&mut bob, true);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let (x3dh, kyber) = bundle_of(&mut alice, true);
-    bob.init_session_with_bundle(&alice_id, x3dh, kyber, false)
+    bob.reopen_session_with_bundle(&alice_id, x3dh, kyber, false)
         .unwrap();
     let a0 = alice.encrypt_text_for(&bob_id, b"a0").unwrap();
     let b0 = bob.encrypt_text_for(&alice_id, b"b0").unwrap();
@@ -354,7 +354,7 @@ fn a_lost_first_message_costs_nothing() {
     let server = trusting_server(&mut bob);
     let (x3dh, kyber) = bundle_of(&mut bob, true);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let _lost = alice.encrypt_text_for(&bob_id, b"m0").unwrap();
     let m1 = alice.encrypt_text_for(&bob_id, b"m1").unwrap();
@@ -387,7 +387,7 @@ fn first_flights_are_sealed_whole_and_the_later_ones_open_after_the_prekey_burns
     let (x3dh, kyber) = bundle_of(&mut bob, true);
     let bob_identity = x3dh.identity_public.clone();
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let m0 = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
     let m1 = alice.encrypt_text_for(&bob_id, b"again").unwrap();
@@ -501,7 +501,7 @@ fn sealing_a_first_flight_requires_the_current_handshake() {
     let (x3dh, kyber) = bundle_of(&mut bob, false);
     let identity = x3dh.identity_public.clone();
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let old = alice.encrypt_text_for(&bob_id, b"old state").unwrap();
     assert!(
@@ -545,7 +545,7 @@ fn an_unanswered_handshake_past_its_age_is_not_written_on() {
     let (mut bob, bob_id) = named_device();
     let (x3dh, kyber) = bundle_of(&mut bob, true);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
 
     clock.advance_ms((MAX_UNANSWERED_HANDSHAKE_AGE_SECS - 1) * 1000);
@@ -567,7 +567,7 @@ fn an_unanswered_handshake_past_its_age_is_not_written_on() {
     // The sweep does the same without being asked.
     let (x3dh, kyber) = bundle_of(&mut bob, true);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     clock.advance_ms(MAX_UNANSWERED_HANDSHAKE_AGE_SECS * 1000);
     let actions = alice.handle_event(IncomingEvent::TimerFired {
@@ -599,7 +599,7 @@ fn a_receipt_goes_to_every_device_with_a_session() {
         let (mut bob, bob_id) = named_device();
         let (x3dh, kyber) = bundle_of(&mut bob, true);
         alice
-            .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+            .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
             .unwrap();
         bob_id
     };
@@ -634,7 +634,7 @@ fn a_first_flight_to_a_prekey_not_held_does_not_open() {
     let bob_identity = x3dh.identity_public.clone();
     let otpk = kyber.one_time_prekey_id.unwrap();
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let m0 = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
     let s0 = alice
@@ -734,7 +734,7 @@ fn open_sealed_names_the_writer_on_every_route() {
     let server2 = trusting_server(&mut b2);
     let (x3dh, kyber) = bundle_of(&mut b2, true);
     let b2_identity = x3dh.identity_public.clone();
-    a2.init_session_with_bundle(&b2_id, x3dh, kyber, false)
+    a2.reopen_session_with_bundle(&b2_id, x3dh, kyber, false)
         .unwrap();
     let m0 = a2.encrypt_text_for(&b2_id, b"first").unwrap();
     let cert = certificate(&server2, &a2);
@@ -1053,7 +1053,7 @@ fn the_first_flight_is_not_an_envelope() {
     let ((mut alice, _), (mut bob, bob_id)) = named_pair();
     let (x3dh, kyber) = bundle_of(&mut bob, true);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let m0 = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
     assert!(alice.seal_envelope(&bob_id, &m0).is_none());

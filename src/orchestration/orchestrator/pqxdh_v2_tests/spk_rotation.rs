@@ -54,7 +54,7 @@ fn first_message(
 ) -> Vec<(String, Vec<u8>)> {
     let (mut peer, peer_id) = named_device();
     let server = trusting_server(bob);
-    peer.init_session_with_bundle(bob_id, bundle.0, bundle.1, false)
+    peer.reopen_session_with_bundle(bob_id, bundle.0, bundle.1, false)
         .unwrap();
     let wire = peer.encrypt_text_for(bob_id, b"hi").unwrap();
     decrypted(&receive(bob, &peer, &peer_id, &server, "m0", wire))

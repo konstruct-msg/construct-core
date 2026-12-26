@@ -77,7 +77,7 @@ fn respond(
 fn open(alice: &mut Orchestrator, bob: &mut Orchestrator, with_otpk: bool) {
     let (x3dh, kyber) = bundle_of(bob, with_otpk);
     alice
-        .init_session_with_bundle("bob", x3dh, kyber, false)
+        .reopen_session_with_bundle("bob", x3dh, kyber, false)
         .unwrap();
 }
 
@@ -257,7 +257,7 @@ fn converged(
 ) {
     let (x3dh, kyber) = bundle_of(bob, true);
     alice
-        .init_session_with_bundle(bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(bob_id, x3dh, kyber, false)
         .unwrap();
     let m0 = alice.encrypt_text_for(bob_id, b"hello").unwrap();
     receive(bob, alice, alice_id, server, "m0", m0);

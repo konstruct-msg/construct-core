@@ -16,7 +16,7 @@ fn clock() -> Arc<MockClock> {
 fn open_and_answer(alice: &mut Orchestrator, alice_id: &str, bob: &mut Orchestrator, bob_id: &str) {
     let (x3dh, kyber) = bundle_of(bob, false);
     alice
-        .init_session_with_bundle(bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(bob_id, x3dh, kyber, false)
         .unwrap();
     let first = alice.encrypt_text_for(bob_id, b"hello").unwrap();
     respond(bob, alice, alice_id, &first).unwrap();
@@ -109,7 +109,7 @@ fn a_replaced_prekey_opens_for_exactly_its_window() {
         let (x3dh, kyber) = bundle_of(&mut bob, false);
         let bob_identity = x3dh.identity_public.clone();
         alice
-            .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+            .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
             .unwrap();
         let first = alice.encrypt_text_for(&bob_id, b"slow").unwrap();
         let sealed = alice

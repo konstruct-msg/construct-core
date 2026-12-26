@@ -517,8 +517,6 @@ impl Orchestrator {
                 actions
             }
             Err(reason) => {
-                // `reopen_session_with_bundle` does this for its own refusals; a bundle the FFI
-                // refused never reached it.
                 self.reopen_refused(&contact_id);
                 vec![Action::NotifyError {
                     code: "OPEN_SESSION_REFUSED".to_string(),

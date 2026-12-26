@@ -371,7 +371,7 @@ fn a_session_is_refused_before_anything_is_created() {
     let (x3dh, mut kyber) = bundle_of(&mut bob, false);
     kyber.pre_key_hybrid_signature = None;
     let err = alice
-        .init_session_with_bundle("bob", x3dh.clone(), kyber, false)
+        .reopen_session_with_bundle("bob", x3dh.clone(), kyber, false)
         .unwrap_err();
     assert!(
         err.to_string()
@@ -381,7 +381,7 @@ fn a_session_is_refused_before_anything_is_created() {
     assert!(alice.get_session_health("bob").is_none());
 
     let err = alice
-        .init_session_with_bundle("bob", x3dh, KyberBundleKeys::default(), false)
+        .reopen_session_with_bundle("bob", x3dh, KyberBundleKeys::default(), false)
         .unwrap_err();
     assert!(
         err.to_string()
@@ -411,7 +411,7 @@ fn a_changed_hybrid_identity_is_refused_across_a_restart() {
     kyber.hybrid_identity_signature = Some(km.sign(&bind).unwrap());
     kyber.hybrid_identity_key = Some(foreign);
     let err = restarted
-        .init_session_with_bundle("bob", x3dh, kyber, false)
+        .reopen_session_with_bundle("bob", x3dh, kyber, false)
         .unwrap_err();
     assert!(
         err.to_string()
@@ -458,7 +458,7 @@ fn a_failed_open_changes_nothing_and_a_successful_one_burns_the_prekeys() {
     x3dh.one_time_prekey_id = Some(id);
     x3dh.one_time_prekey_public = Some(public);
     alice
-        .init_session_with_bundle("bob", x3dh, kyber, false)
+        .reopen_session_with_bundle("bob", x3dh, kyber, false)
         .unwrap();
     let first = alice.encrypt_text_for("bob", b"hello").unwrap();
     classical(&mut bob, &mut alice, "alice");
@@ -510,35 +510,17 @@ fn a_stale_bundle_opens_only_when_the_caller_allows_it() {
 
         let mut alice = device("alice");
         let refused = alice
-            .init_session_with_bundle("bob", x3dh.clone(), kyber.clone(), false)
+            .reopen_session_with_bundle("bob", x3dh.clone(), kyber.clone(), false)
             .unwrap_err()
             .to_string();
         assert!(refused.contains("stale"), "{refused}");
         assert!(!alice.has_active_session("bob"));
 
         alice
-            .init_session_with_bundle("bob", x3dh, kyber, true)
+            .reopen_session_with_bundle("bob", x3dh, kyber, true)
             .unwrap();
         assert!(alice.has_active_session("bob"));
     }
-}
-
-/// `init_session_with_bundle` does not replace a held session; `reopen_session_with_bundle` does.
-///
-/// Mutation: drop the check in `init_session_with_bundle` — this reddens.
-#[test]
-fn a_first_open_does_not_replace_a_held_session() {
-    let (mut alice, mut bob) = (device("alice"), device("bob"));
-    open(&mut alice, &mut bob, false);
-    let held = alice.lifecycle.active_session_id("bob");
-    let (x3dh, kyber) = bundle_of(&mut bob, false);
-
-    let refused = alice
-        .init_session_with_bundle("bob", x3dh, kyber, false)
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("already exists"), "{refused}");
-    assert_eq!(alice.lifecycle.active_session_id("bob"), held);
 }
 
 /// Nothing opens before the platform has named this device: the id goes into every message's
@@ -552,7 +534,7 @@ fn a_device_without_an_id_opens_and_writes_nothing() {
     let (x3dh, kyber) = bundle_of(&mut bob, false);
     let mut unnamed = device("");
     let refused = unnamed
-        .init_session_with_bundle("bob", x3dh, kyber, false)
+        .reopen_session_with_bundle("bob", x3dh, kyber, false)
         .unwrap_err()
         .to_string();
     assert!(refused.contains("id is not set"), "{refused}");
@@ -782,7 +764,7 @@ fn the_upgrade_sweep_reopens_only_classical_sessions() {
     classical(&mut zed, &mut bob, "bob");
     deferred_v1(&mut zed, &mut bob, "cat");
     let (x3dh, kyber) = bundle_of(&mut bob, false);
-    zed.init_session_with_bundle("dan", x3dh, kyber, false)
+    zed.reopen_session_with_bundle("dan", x3dh, kyber, false)
         .unwrap();
     // "zed" < "zzz": until 2026-09-27 only the higher id reopened. Both do now — the two new
     // states cross like any two openings and the record keeps both.
@@ -1131,7 +1113,7 @@ fn refused(actions: &[Action]) -> bool {
 /// Two first sends to one device (Android, 2026-11-12): the first is told to open, the second
 /// to wait for it. Once the open is answered the session is held, the next send is told so,
 /// and nothing asks for a second bundle — a second would spend another of the peer's one-time
-/// prekeys and, before this, failed in `init_session` with "Session already exists".
+/// prekeys and, before this, failed to open with "Session already exists".
 ///
 /// Mutations that redden it: answer `OpenSession` to every `SessionNeeded`; drop the held
 /// check from `handle_session_needed`.
@@ -1205,7 +1187,7 @@ fn nothing_waits_behind_an_open_the_last_run_left() {
 
 /// No session held, and the peer has been away for longer than a rotation takes to reach the
 /// key server: the first open goes at risk rather than not at all, and says so. Before 0.77.0
-/// the app made this call itself, around `init_session_allowing_stale`.
+/// the app made this call itself, around the open.
 ///
 /// Mutations that redden it: open strictly whatever the age; drop `SessionOpenedAtRisk`.
 #[test]

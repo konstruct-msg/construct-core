@@ -400,8 +400,8 @@ pub enum IncomingEvent {
     /// The core's machine answers once per open: `OpenSession` to the first send, `OpenInFlight`
     /// to every send while that open is in flight, `SessionHeld` if one was opened meanwhile.
     ///
-    /// Until 0.77.0 a first send called `init_session` itself, past the machine: two sends at
-    /// once both fetched a bundle, and the second `init_session` was refused (Android,
+    /// Until 0.77.0 a first send opened the session itself, past the machine: two sends at
+    /// once both fetched a bundle, and the second open was refused (Android,
     /// 2026-11-12; `decisions/a-first-send-asks-the-machine-to-open.md`).
     SessionNeeded {
         contact_id: String,

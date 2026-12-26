@@ -1,11 +1,11 @@
 use rand::RngCore;
 
-use crate::crypto::SuiteID;
+use crate::orchestration::{OpenRefusal, Orchestrator};
 
 use super::super::error::{CryptoError, serialization_failed};
 use super::super::protocol::{
     BinaryKeyBundle, DecryptedMessageResult, ReorderStats, SessionHealthReport, SessionInitResult,
-    binary_bundle_to_x3dh, check_bundle_freshness, kyber_keys_of,
+    binary_bundle_to_x3dh, check_bundle_freshness, check_kyber_epoch, kyber_keys_of,
 };
 use super::super::sealed::SenderCertificate;
 
@@ -87,7 +87,7 @@ impl OrchestratorCore {
 
     /// Whether the next open with `contact_id` goes without a one-time prekey: asked before the
     /// bundle is fetched, so the platform does not spend one of the peer's on the server for
-    /// nothing. The open drops it either way (`Orchestrator::init_session_with_bundle`).
+    /// nothing. The open drops it either way (`Orchestrator::reopen_session_with_bundle`).
     pub fn opens_without_one_time_prekey(&self, contact_id: String) -> bool {
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         orch.opens_without_one_time_prekey(&contact_id)
@@ -106,126 +106,71 @@ impl OrchestratorCore {
         orch.plan_control(&device_ids)
     }
 
-    pub fn init_session(
-        &self,
-        contact_id: String,
-        recipient_bundle: BinaryKeyBundle,
-    ) -> Result<String, CryptoError> {
-        check_bundle_freshness(&recipient_bundle)?;
-        self.init_session_inner(contact_id, recipient_bundle, false)
-    }
-
-    /// Degraded INITIATOR init: skips ONLY the SPK age-staleness reject. All other
-    /// validation (`check_bundle_freshness`'s kyber-epoch requirement, the bundle
-    /// signature verified inside the X3DH agreement) still applies. See the
-    /// `stale-peer-reachability` decision record. The caller flags the session at-risk.
-    pub fn init_session_allowing_stale(
-        &self,
-        contact_id: String,
-        recipient_bundle: BinaryKeyBundle,
-    ) -> Result<String, CryptoError> {
-        // Still refuse a PQ bundle with no Kyber SPK — that is a correctness failure
-        // (silent downgrade to classical-only), not a freshness concern.
-        if recipient_bundle.suite_id == SuiteID::PQ_HYBRID.as_u16()
-            && recipient_bundle.kyber_spk_rotation_epoch == 0
-        {
-            return Err(CryptoError::InvalidKeyData);
-        }
-        self.init_session_inner(contact_id, recipient_bundle, true)
-    }
-
-    /// The answer to `CfeAction::OpenSession`: open a session, replacing the one held only once
-    /// the new one exists. See `Orchestrator::reopen_session_with_bundle`.
+    /// Open a session to `contact_id` from its bundle, replacing the one held, if any, only once the
+    /// new one exists. See `Orchestrator::reopen_session_with_bundle`.
     pub fn reopen_session(
         &self,
         contact_id: String,
         recipient_bundle: BinaryKeyBundle,
     ) -> Result<String, CryptoError> {
-        if let Err(e) = check_bundle_freshness(&recipient_bundle) {
-            // Refused before the orchestrator saw it, so its own refusal path never ran.
-            self.inner
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .reopen_refused(&contact_id);
-            return Err(e);
-        }
-        self.open_session_inner(contact_id, recipient_bundle, false, true)
+        self.open_session(&contact_id, &recipient_bundle, false)
     }
 
-    /// `reopen_session` for a bundle past the SPK age limit: what `init_session_allowing_stale` is
-    /// to `init_session`, with the same check kept. The caller flags the session at-risk.
+    /// `reopen_session` that skips ONLY the refusal of a signed prekey past its age. The Kyber
+    /// epoch, and the bundle signature verified inside the X3DH agreement, are checked as ever. See
+    /// the `stale-peer-reachability` decision record. The caller flags the session at-risk.
     pub fn reopen_session_allowing_stale(
         &self,
         contact_id: String,
         recipient_bundle: BinaryKeyBundle,
     ) -> Result<String, CryptoError> {
-        if recipient_bundle.suite_id == SuiteID::PQ_HYBRID.as_u16()
-            && recipient_bundle.kyber_spk_rotation_epoch == 0
-        {
-            self.inner
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .reopen_refused(&contact_id);
-            return Err(CryptoError::InvalidKeyData);
-        }
-        self.open_session_inner(contact_id, recipient_bundle, true, true)
+        self.open_session(&contact_id, &recipient_bundle, true)
     }
 
-    fn init_session_inner(
+    fn open_session(
         &self,
-        contact_id: String,
-        recipient_bundle: BinaryKeyBundle,
+        contact_id: &str,
+        bundle: &BinaryKeyBundle,
         allow_stale: bool,
     ) -> Result<String, CryptoError> {
-        self.open_session_inner(contact_id, recipient_bundle, allow_stale, false)
-    }
-
-    fn open_session_inner(
-        &self,
-        contact_id: String,
-        recipient_bundle: BinaryKeyBundle,
-        allow_stale: bool,
-        replace: bool,
-    ) -> Result<String, CryptoError> {
-        let parsed = binary_bundle_to_x3dh(&recipient_bundle);
         let mut orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let public_bundle = match parsed {
-            Ok(bundle) => bundle,
-            Err(e) => {
-                if replace {
-                    orch.reopen_refused(&contact_id);
-                }
-                return Err(e);
-            }
-        };
+        let opened = Self::open_from_bundle(&mut orch, contact_id, bundle, allow_stale);
+        if opened.is_err() {
+            // Also when the bundle was refused before the orchestrator saw it.
+            orch.reopen_refused(contact_id);
+        }
+        opened
+    }
+
+    fn open_from_bundle(
+        orch: &mut Orchestrator,
+        contact_id: &str,
+        bundle: &BinaryKeyBundle,
+        allow_stale: bool,
+    ) -> Result<String, CryptoError> {
+        if allow_stale {
+            check_kyber_epoch(bundle)?;
+        } else {
+            check_bundle_freshness(bundle)?;
+        }
+        let public_bundle = binary_bundle_to_x3dh(bundle)?;
         if let Some(regressed) =
-            orch.spk_epoch_regression(&contact_id, public_bundle.spk_rotation_epoch)
+            orch.spk_epoch_regression(contact_id, public_bundle.spk_rotation_epoch)
         {
-            if replace {
-                orch.reopen_refused(&contact_id);
-            }
             return Err(CryptoError::PeerSpkEpochRegressed {
                 received: regressed.received,
                 known: regressed.known,
             });
         }
-        let open = if replace {
-            crate::orchestration::orchestrator::Orchestrator::reopen_session_with_bundle
-        } else {
-            crate::orchestration::orchestrator::Orchestrator::init_session_with_bundle
-        };
-        open(
-            &mut orch,
-            &contact_id,
+        orch.reopen_session_with_bundle(
+            contact_id,
             public_bundle,
-            kyber_keys_of(&recipient_bundle),
+            kyber_keys_of(bundle),
             allow_stale,
         )
         .map_err(|refusal| match refusal {
-            crate::orchestration::OpenRefusal::PqRequired { reason, .. } => {
-                CryptoError::PqRequired { reason }
-            }
-            crate::orchestration::OpenRefusal::Other(message) => {
+            OpenRefusal::PqRequired { reason, .. } => CryptoError::PqRequired { reason },
+            OpenRefusal::Other(message) => {
                 CryptoError::SessionInitializationFailed { detail: message }
             }
         })
