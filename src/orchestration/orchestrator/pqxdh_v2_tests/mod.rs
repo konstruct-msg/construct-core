@@ -12,7 +12,7 @@ use crate::utils::time::now;
 
 /// A device with core-owned Kyber keys: hybrid identity, a committed SPK, one-time keys.
 fn device(name: &str) -> Orchestrator {
-    let mut o = Orchestrator::new(ClassicClient::new(now()).unwrap(), name.to_string());
+    let mut o = Orchestrator::new(ClassicKeys::generate(now()).unwrap(), name.to_string());
     o.lifecycle
         .keys_mut()
         .ensure_hybrid_signature_key()
@@ -109,7 +109,7 @@ fn named_device() -> (Orchestrator, String) {
 /// A device on a clock the test moves, named by its key.
 fn clocked_device(clock: Arc<MockClock>) -> (Orchestrator, String) {
     let mut o = Orchestrator::new_with_clock(
-        ClassicClient::new(clock.now_secs()).unwrap(),
+        ClassicKeys::generate(clock.now_secs()).unwrap(),
         "pending".to_string(),
         clock,
     );

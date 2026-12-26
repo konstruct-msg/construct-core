@@ -1,9 +1,7 @@
 //! Initiator and responder entry points for opening and replacing a session.
 
-use std::collections::HashSet;
-
 use super::{KyberBundleKeys, OpenRefusal, Orchestrator};
-use crate::orchestration::session_lifecycle::SessionLifecycleManager;
+use crate::crypto::handshake::x3dh::X3DHPublicKeyBundle;
 use crate::wire_payload::WireMessage;
 
 impl Orchestrator {
@@ -13,36 +11,31 @@ impl Orchestrator {
     /// does not yield one is refused **before anything is created** (`PQ_REQUIRED: <reason>`).
     /// The ML-KEM-1024 secret goes into the session's initial key; the ciphertext and the prekey
     /// ids ride on every message of the first flight (`PrekeyHeader`) until the peer answers.
+    ///
+    /// Refused while a session is held: `reopen_session_with_bundle` replaces one.
     pub fn init_session_with_bundle(
         &mut self,
         contact_id: &str,
-        public_bundle: crate::crypto::handshake::x3dh::X3DHPublicKeyBundle,
+        public_bundle: X3DHPublicKeyBundle,
         kyber: KyberBundleKeys,
         allow_stale: bool,
     ) -> Result<String, OpenRefusal> {
-        Self::init_initiator_session(
-            &mut self.lifecycle,
-            &mut self.open_without_one_time_prekey,
-            contact_id,
-            public_bundle,
-            kyber,
-            allow_stale,
-        )
+        if self.has_active_session(contact_id) {
+            return Err(format!("Session already exists with contact: {contact_id}").into());
+        }
+        self.open_from_bundle(contact_id, public_bundle, kyber, allow_stale)
     }
 
-    fn init_initiator_session(
-        lifecycle: &mut SessionLifecycleManager,
-        open_without_one_time_prekey: &mut HashSet<String>,
+    fn open_from_bundle(
+        &mut self,
         contact_id: &str,
-        mut public_bundle: crate::crypto::handshake::x3dh::X3DHPublicKeyBundle,
+        mut public_bundle: X3DHPublicKeyBundle,
         mut kyber: KyberBundleKeys,
         allow_stale: bool,
     ) -> Result<String, OpenRefusal> {
-        use crate::crypto::messaging::double_ratchet::PrekeyHeader;
-
         // The peer said it does not hold the one-time prekey it would be given: open on its signed
         // prekeys alone, which it can always reproduce. Whatever the bundle carries is not used.
-        if open_without_one_time_prekey.contains(contact_id) {
+        if self.open_without_one_time_prekey.contains(contact_id) {
             public_bundle.one_time_prekey_public = None;
             public_bundle.one_time_prekey_id = None;
             kyber.one_time_prekey_id = None;
@@ -51,115 +44,9 @@ impl Orchestrator {
             kyber.one_time_prekey_signature = None;
             kyber.one_time_prekey_hybrid_signature = None;
         }
-
-        // Before anything is spent on it: a bundle that goes back behind what this device has
-        // admitted from the peer is a replay, whoever asked for the open (TODO 176).
-        let spk_epoch = public_bundle.spk_rotation_epoch;
-        if let Some(regressed) = lifecycle.spk_epoch_regression(contact_id, spk_epoch) {
-            return Err(regressed.to_string().into());
-        }
-
-        let one_time_prekey_id = public_bundle.one_time_prekey_id.unwrap_or(0);
-
-        let (header, hybrid_pin, first_flight) = {
-            use crate::crypto::handshake::PqxdhInput;
-            use crate::orchestration::pq_prekey_plan::{
-                KyberPrekeyOffer, PqxdhContext, PqxdhOffer, PqxdhRefusal, plan_pqxdh,
-            };
-
-            fn prekey<'a>(
-                id: Option<u32>,
-                public: &'a Option<Vec<u8>>,
-                created_at: Option<u64>,
-                signature: &'a Option<Vec<u8>>,
-                hybrid_signature: &'a Option<Vec<u8>>,
-            ) -> Option<KyberPrekeyOffer<'a>> {
-                Some(KyberPrekeyOffer {
-                    key_id: id.unwrap_or(0),
-                    public: public.as_deref().filter(|p| !p.is_empty())?,
-                    created_at,
-                    signature: signature.as_deref(),
-                    hybrid_signature: hybrid_signature.as_deref(),
-                })
-            }
-            let offer = PqxdhOffer {
-                verifying_key: &public_bundle.verifying_key,
-                hybrid_identity_key: kyber.hybrid_identity_key.as_deref(),
-                hybrid_identity_signature: kyber.hybrid_identity_signature.as_deref(),
-                signed_prekey: prekey(
-                    kyber.pre_key_id,
-                    &kyber.pre_key_public,
-                    kyber.pre_key_created_at,
-                    &kyber.pre_key_signature,
-                    &kyber.pre_key_hybrid_signature,
-                ),
-                one_time_prekey: prekey(
-                    kyber.one_time_prekey_id,
-                    &kyber.one_time_prekey_public,
-                    kyber.one_time_prekey_created_at,
-                    &kyber.one_time_prekey_signature,
-                    &kyber.one_time_prekey_hybrid_signature,
-                ),
-            };
-            let ctx = PqxdhContext {
-                now: lifecycle.now_secs(),
-                pinned_hybrid_identity: lifecycle.pinned_hybrid_identity(contact_id),
-            };
-            let choice = plan_pqxdh(&offer, &ctx).map_err(|reason| OpenRefusal::PqRequired {
-                reason,
-                contact_id: contact_id.to_string(),
-            })?;
-            // Any other reason — none offered, too old — is an ordinary bundle.
-            if let Some(
-                PqxdhRefusal::KyberSignatureInvalid | PqxdhRefusal::HybridSignatureInvalid,
-            ) = choice.one_time_prekey_rejected
-            {
-                tracing::error!(
-                    target: "crypto::security",
-                    contact_id = %contact_id,
-                    "Kyber one-time prekey signature does not verify — using the signed prekey"
-                );
-            }
-
-            let enc = crate::crypto::pq_x3dh::mlkem1024_encapsulate(&choice.kyber_public)
-                .map_err(|e| format!("PQXDH_ENCAPSULATION_FAILED: {e}"))?;
-            let kem_identity = lifecycle
-                .keys()
-                .kem_identity_public()
-                .map_err(|e| format!("KEM_IDENTITY_UNAVAILABLE: {e}"))?;
-            let pq = PqxdhInput {
-                shared_secret: enc.shared_secret.expose(),
-                kyber_public: &choice.kyber_public,
-                kem_ciphertext: &enc.ciphertext,
-                initiator_kem_identity: &kem_identity,
-            };
-            lifecycle.init_pqxdh_initiator(
-                contact_id,
-                &public_bundle,
-                one_time_prekey_id,
-                allow_stale,
-                &pq,
-            )?;
-            let first_flight = crate::crypto::sealed_sender::first_flight::FiledFirstFlightKey {
-                ciphertext_hash: crate::crypto::sealed_sender::first_flight::ciphertext_hash(
-                    &enc.ciphertext,
-                ),
-                key: crate::crypto::sealed_sender::first_flight::FirstFlightKey::from_kem_secret(
-                    enc.shared_secret.expose(),
-                ),
-                handshake_at: lifecycle.now_secs(),
-            };
-            let header = PrekeyHeader {
-                one_time_prekey_id,
-                kyber_prekey_id: choice.kyber_prekey_id,
-                kem_ciphertext: enc.ciphertext.clone(),
-                kem_identity,
-            };
-            (header, choice.hybrid_identity_fingerprint, first_flight)
-        };
-
-        lifecycle.finish_initiator_open(contact_id, header, hybrid_pin, first_flight, spk_epoch);
-        open_without_one_time_prekey.remove(contact_id);
+        self.lifecycle
+            .open_from_bundle(contact_id, &public_bundle, &kyber, allow_stale)?;
+        self.open_without_one_time_prekey.remove(contact_id);
         Ok(contact_id.to_string())
     }
 
@@ -188,28 +75,18 @@ impl Orchestrator {
     /// refuses while one is, so a reopen used to be "remove, then init" on the platform — and a
     /// refused init after the remove left the pair with no session at all. That is the ordinary
     /// outcome of the PQXDH v2 upgrade sweep while the peer is still on a build without
-    /// Kyber-1024 keys (`PQ_REQUIRED`), so the order is the core's: the held session is set
-    /// aside, the new one is built, and on any error the held one is put back exactly as it was.
-    /// On success the old one becomes a previous state: what the peer sends on it before our first
-    /// message on the new one reaches them still decrypts.
+    /// Kyber-1024 keys (`PQ_REQUIRED`), so the order is the core's: the new session is built
+    /// first, and an error leaves the held one untouched. On success the old one becomes a
+    /// previous state: what the peer sends on it before our first message on the new one reaches
+    /// them still decrypts.
     pub fn reopen_session_with_bundle(
         &mut self,
         contact_id: &str,
-        public_bundle: crate::crypto::handshake::x3dh::X3DHPublicKeyBundle,
+        public_bundle: X3DHPublicKeyBundle,
         kyber: KyberBundleKeys,
         allow_stale: bool,
     ) -> Result<String, OpenRefusal> {
-        let open_without_one_time_prekey = &mut self.open_without_one_time_prekey;
-        let opened = self.lifecycle.reopen_with(contact_id, |lifecycle| {
-            Self::init_initiator_session(
-                lifecycle,
-                open_without_one_time_prekey,
-                contact_id,
-                public_bundle,
-                kyber,
-                allow_stale,
-            )
-        });
+        let opened = self.open_from_bundle(contact_id, public_bundle, kyber, allow_stale);
         if opened.is_err() {
             self.reopen_refused(contact_id);
         }
@@ -230,39 +107,6 @@ impl Orchestrator {
             devices,
             crate::orchestration::message_router::PEER_INIT_FRESH_MS,
         )
-    }
-
-    /// PQXDH v2 responder: the ML-KEM part of a first message, decapsulated with our own Kyber
-    /// prekey. Returns the Kyber public key and the shared secret for `PqxdhInput`.
-    ///
-    /// A first message without a ciphertext comes from a build this one does not talk to
-    /// (`PQXDH_REQUIRED`). A prekey this device no longer
-    /// holds — a one-time key already burned, a signed prekey past its 14 days — means the
-    /// session cannot be derived at all (`PQXDH_KEY_UNAVAILABLE`).
-    fn responder_kem(
-        lifecycle: &SessionLifecycleManager,
-        ratchet_suite_id: u16,
-        kyber_prekey_id: u32,
-        kem_ciphertext: &[u8],
-    ) -> Result<(Vec<u8>, crate::crypto::SecretBytes), String> {
-        if kem_ciphertext.is_empty() {
-            return Err(
-                "PQXDH_REQUIRED: first message without a PQXDH v2 handshake — the sender's \
-                 build predates the cutover"
-                    .to_string(),
-            );
-        }
-        if ratchet_suite_id != crate::crypto::SuiteID::PQ_RATCHET.as_u16() {
-            return Err(format!(
-                "PQXDH_REQUIRED: first message on suite {ratchet_suite_id}; the PQ-ratchet suite is mandatory"
-            ));
-        }
-        lifecycle
-            .keys()
-            .decapsulate_responder_kyber_prekey(kyber_prekey_id, kem_ciphertext)?
-            .ok_or_else(|| {
-                format!("PQXDH_KEY_UNAVAILABLE: Kyber prekey {kyber_prekey_id} is not held")
-            })
     }
 
     /// The Kyber prekeys to persist (`export_kyber_prekeys_cfe`) if a responder init burned a
@@ -297,99 +141,26 @@ impl Orchestrator {
     /// verified the signature on the initiator's signed prekey, which authenticated nothing: that
     /// prekey takes no part in the responder's derivation.
     ///
-    /// A state already held is kept as a previous one if the open succeeds, put back if it fails.
+    /// A state already held is kept as a previous one if the open succeeds, left alone if it fails.
     pub(super) fn reopen_responder_session(
         &mut self,
         contact_id: &str,
         remote_identity: &[u8],
         first_message: &WireMessage,
     ) -> Result<Vec<u8>, String> {
-        let kyber_prekeys_dirty = &mut self.kyber_prekeys_dirty;
-        self.lifecycle.reopen_with(contact_id, |lifecycle| {
-            Self::init_responder_session(
-                lifecycle,
-                kyber_prekeys_dirty,
-                contact_id,
-                remote_identity,
-                first_message,
-            )
-        })
-    }
-
-    fn init_responder_session(
-        lifecycle: &mut SessionLifecycleManager,
-        kyber_prekeys_dirty: &mut bool,
-        contact_id: &str,
-        remote_identity: &[u8],
-        first_message: &WireMessage,
-    ) -> Result<Vec<u8>, String> {
-        use crate::crypto::messaging::double_ratchet::EncryptedRatchetMessage;
-
-        let message = EncryptedRatchetMessage::from_wire(first_message)?;
-        let kyber_prekey_id = first_message.kyber_otpk_id;
-        let kem_ciphertext = first_message.kem_ciphertext.as_deref().unwrap_or_default();
-        let (kyber_public, shared) =
-            Self::responder_kem(lifecycle, message.suite_id, kyber_prekey_id, kem_ciphertext)?;
-        let (kem_identity, answer) =
-            Self::admit_kem_identity(lifecycle, contact_id, first_message.kem_identity.as_deref())?;
-        let pq = crate::crypto::handshake::PqxdhInput {
-            shared_secret: shared.expose(),
-            kyber_public: &kyber_public,
-            kem_ciphertext,
-            initiator_kem_identity: kem_identity,
-        };
-
-        let plaintext = lifecycle.init_pqxdh_responder(
-            contact_id,
-            remote_identity,
-            &message,
-            first_message.one_time_prekey_id,
-            &pq,
-        )?;
-        lifecycle.finish_responder_open(
-            contact_id,
-            &pq,
-            &answer,
-            kyber_prekey_id,
-            kyber_prekeys_dirty,
-        )?;
-        Ok(plaintext)
-    }
-
-    /// RESPONDER: the initiator's KEM identity key, checked against the one pinned for its device,
-    /// and the answer to it (`IdentityProof`). Mandatory — a first flight that names no key is
-    /// refused, as one without an ML-KEM ciphertext is (decisions/responder-authenticates-initiator-by-kem.md).
-    fn admit_kem_identity<'a>(
-        lifecycle: &SessionLifecycleManager,
-        contact_id: &str,
-        kem_identity: Option<&'a [u8]>,
-    ) -> Result<(&'a [u8], crate::crypto::pq_x3dh::MLKEMEncapsulation), String> {
-        let key = kem_identity.ok_or_else(|| {
-            format!(
-                "KEM_IDENTITY_REQUIRED: the first message from device {contact_id} names no KEM \
-                 identity key — sent by a core older than the responder's proof of the initiator"
-            )
-        })?;
-        let fingerprint = crate::orchestration::pq_prekey_plan::kem_identity_fingerprint(key);
-        if let Some(pinned) = lifecycle.pinned_kem_identity(contact_id)
-            && *pinned != fingerprint
-        {
-            return Err(format!(
-                "KEM_IDENTITY_CHANGED: device {contact_id} presented a KEM identity key other than \
-                 the pinned one"
-            ));
-        }
-        let answer = crate::crypto::pq_x3dh::mlkem1024_encapsulate(key)
-            .map_err(|e| format!("KEM_IDENTITY_INVALID: {e}"))?;
-        Ok((key, answer))
+        let opened =
+            self.lifecycle
+                .open_from_first_message(contact_id, remote_identity, first_message)?;
+        self.kyber_prekeys_dirty |= opened.kyber_prekey_burned;
+        Ok(opened.plaintext)
     }
 
     /// RESPONDER init of one message that does not wait in the queue — a sibling's SENDER_SYNC.
     /// Opens with the key `certificate` names once it passes `identity_for_opening`, under the
     /// device it names. Returns that device and the first message's plaintext.
     ///
-    /// A state already held with that device is set aside while the new one is built: put back
-    /// if the open fails, kept as a previous state if it succeeds — the same as `open_receiving`.
+    /// A state already held with that device is left alone if the open fails, kept as a previous
+    /// one if it succeeds — the same as `open_receiving`.
     pub fn receiving_from_certificate(
         &mut self,
         certificate: &crate::crypto::sealed_sender::SenderCertificate,

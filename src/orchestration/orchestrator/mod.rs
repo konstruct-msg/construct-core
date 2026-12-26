@@ -14,7 +14,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::crypto::client_api::ClassicClient;
+use crate::crypto::keys::ClassicKeys;
 use crate::orchestration::actions::{Action, SecureStoreSlot};
 #[cfg(test)]
 use crate::orchestration::actions::{IncomingEvent, MessagePart};
@@ -43,6 +43,7 @@ pub(crate) use events::decrypted_actions;
 
 // Keep the existing public Rust import paths for the event payload types.
 pub use super::session_bundle::{KyberBundleKeys, SessionBundle};
+pub use super::session_lifecycle::OpenRefusal;
 
 // ── Orchestrator ──────────────────────────────────────────────────────────────
 
@@ -130,25 +131,6 @@ pub struct ReceivingOpen {
     pub awaiting_server_key: bool,
 }
 
-/// Why a bundle opened no session. `Display` is the text `OPEN_SESSION_REFUSED` carries.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum OpenRefusal {
-    /// PQXDH v2 is mandatory and this bundle yields no Kyber prekey this device can trust.
-    #[error("PQ_REQUIRED: {reason:?} — no session opened to device {contact_id}")]
-    PqRequired {
-        reason: crate::orchestration::pq_prekey_plan::PqxdhRefusal,
-        contact_id: String,
-    },
-    #[error("{0}")]
-    Other(String),
-}
-
-impl From<String> for OpenRefusal {
-    fn from(message: String) -> Self {
-        OpenRefusal::Other(message)
-    }
-}
-
 /// A sealed delivery opened by `Orchestrator::open_sealed`: the route it names and its
 /// answer. This is what the platform's sender resolution used to compute across three separate
 /// calls and a hand-parsed `SealedInner`; the route is decided here, so no client reads
@@ -203,20 +185,14 @@ pub const PQ_UPGRADE_BATCH: usize = 8;
 pub const PQ_UPGRADE_BATCH_INTERVAL_MS: u64 = 30_000;
 
 impl Orchestrator {
-    /// Create a new orchestrator for the given local user.
-    ///
-    /// `client` is a freshly constructed (or key-restored) `ClassicClient`.
-    pub fn new(client: ClassicClient, my_user_id: String) -> Self {
-        Self::new_with_clock(client, my_user_id, system_clock())
+    /// An orchestrator for the device that holds `keys`, new or restored from their record.
+    pub fn new(keys: ClassicKeys, my_user_id: String) -> Self {
+        Self::new_with_clock(keys, my_user_id, system_clock())
     }
 
-    pub fn new_with_clock(
-        client: ClassicClient,
-        my_user_id: String,
-        clock: Arc<dyn Clock>,
-    ) -> Self {
+    pub fn new_with_clock(keys: ClassicKeys, my_user_id: String, clock: Arc<dyn Clock>) -> Self {
         Self {
-            lifecycle: SessionLifecycleManager::new_with_clock(client, my_user_id, clock.clone()),
+            lifecycle: SessionLifecycleManager::new_with_clock(keys, my_user_id, clock.clone()),
             router: MessageRouter::with_clock(clock.clone()),
             opens: OpensInFlight::new(clock.clone()),
             kyber_prekeys_dirty: false,
@@ -409,9 +385,8 @@ impl Orchestrator {
     /// bundles, because nothing the recipient held said which device had written the message —
     /// while the certificate beside it said so, signed.
     ///
-    /// A failed attempt leaves nothing behind: a session already held with `device` is taken aside
-    /// first and put back unless the attempt opens. One that opens replaces it, and the old one is
-    /// kept as a previous state.
+    /// A failed attempt leaves nothing behind. One that opens replaces a session already held with
+    /// `device`, and the old one is kept as a previous state.
     ///
     /// A certificate that could not be checked because no server key is set yet is not a failure:
     /// nothing is dropped and the answer says so (`awaiting_server_key`), so the platform retries
@@ -691,14 +666,14 @@ impl Orchestrator {
         my_user_id: String,
         orchestrator_state: Option<&[u8]>,
     ) -> Result<Self, String> {
-        let keys = crate::cfe::decode_as::<crate::cfe::CfePrivateKeysV1>(
+        let record = crate::cfe::decode_as::<crate::cfe::CfePrivateKeysV1>(
             key_record,
             crate::cfe::CfeMessageType::PrivateKeys,
         )
         .map_err(|e| e.to_string())?;
-        let client = ClassicClient::from_private_keys_cfe(keys, system_clock().now_secs())
-            .map_err(|e| e.to_string())?;
-        let mut peek = Self::new(client, my_user_id);
+        let keys = ClassicKeys::from_record(record, system_clock().now_secs())
+            .map_err(|e| format!("Failed to restore device keys: {e}"))?;
+        let mut peek = Self::new(keys, my_user_id);
         if let Some(state) = orchestrator_state {
             peek.import_orchestrator_state_cfe(state)?;
         }

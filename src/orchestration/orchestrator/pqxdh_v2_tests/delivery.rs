@@ -86,7 +86,7 @@ fn a_message_without_a_certificate_does_not_open() {
         "{:?}",
         opened.last_error
     );
-    assert!(!bob.lifecycle.client.has_session(&alice_id));
+    assert!(!bob.lifecycle.has_active_session(&alice_id));
     assert!(bob.router.pending_messages(&alice_id).is_empty());
 }
 
@@ -166,7 +166,7 @@ fn a_certificate_the_server_did_not_sign_does_not_open() {
         opened.last_error.as_deref(),
         Some("SENDER_CERTIFICATE_REFUSED: BadSignature")
     );
-    assert!(!bob.lifecycle.client.has_session(&alice_id));
+    assert!(!bob.lifecycle.has_active_session(&alice_id));
 }
 
 /// The certificate is sound, but the platform filed the message under another device. The
@@ -200,7 +200,7 @@ fn a_message_filed_under_another_device_does_not_open() {
         "{:?}",
         opened.last_error
     );
-    assert!(!bob.lifecycle.client.has_session(&sibling_id));
+    assert!(!bob.lifecycle.has_active_session(&sibling_id));
 }
 
 /// Before the platform has handed over a server key nothing can be checked, and that is not a
@@ -374,7 +374,7 @@ fn a_lost_first_message_costs_nothing() {
 /// after the first has burned the one-time Kyber prekey it names, and the key is dropped on
 /// both sides once the first flights are over.
 ///
-/// Mutation: skip filing the key in `finish_responder_open` — this reddens.
+/// Mutation: skip filing the key in `install_opened` — this reddens.
 #[test]
 fn first_flights_are_sealed_whole_and_the_later_ones_open_after_the_prekey_burns() {
     use crate::crypto::sealed_sender::first_flight::{ciphertext_hash, handshake_of_wire};
@@ -426,7 +426,6 @@ fn first_flights_are_sealed_whole_and_the_later_ones_open_after_the_prekey_burns
     let responder_session = bob.lifecycle.active_session_id(&alice_id).unwrap();
     let filed = bob
         .lifecycle
-        .client
         .envelopes()
         .first_flight_of_session(&responder_session)
         .unwrap();
@@ -475,14 +474,12 @@ fn first_flights_are_sealed_whole_and_the_later_ones_open_after_the_prekey_burns
     assert!(
         alice
             .lifecycle
-            .client
             .envelopes()
             .first_flight_by_handshake(&hash)
             .is_none()
     );
     assert!(
         bob.lifecycle
-            .client
             .envelopes()
             .first_flight_by_handshake(&hash)
             .is_some()
@@ -492,7 +489,6 @@ fn first_flights_are_sealed_whole_and_the_later_ones_open_after_the_prekey_burns
     bob.decrypt_text_for(&alice_id, &m2).unwrap();
     assert!(
         bob.lifecycle
-            .client
             .envelopes()
             .first_flight_by_handshake(&hash)
             .is_none()
@@ -1051,7 +1047,7 @@ fn a_peek_reads_a_run_of_messages_in_order() {
 /// Until the peer answers, the handshake header rides on every message and the peer has no
 /// session to find a tag in: the first flight goes with a certificate.
 ///
-/// Mutation: drop the first-flight check in `Client::seal_session_envelope` — this reddens.
+/// Mutation: drop the first-flight check in `SessionLifecycleManager::seal_envelope` — this reddens.
 #[test]
 fn the_first_flight_is_not_an_envelope() {
     let ((mut alice, _), (mut bob, bob_id)) = named_pair();

@@ -9,7 +9,7 @@
 //! plus six hours, and Android had no stale path at all (todo/253). The wait itself — how long and
 //! how often to refetch — is the platform's: it is about its network, not about the session.
 
-use crate::crypto::client_api::SPK_MAX_AGE_SECS;
+use crate::limits::SPK_MAX_AGE_SECS;
 
 /// How long past the age limit a peer's rotation may still be on its way to the key server.
 pub const SPK_ROTATION_GRACE_SECS: u64 = 6 * 3600;
