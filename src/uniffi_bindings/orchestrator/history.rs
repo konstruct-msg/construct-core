@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::history::HistoryFailure;
-use crate::history::file_import::{FileImportError, FileTranscriptState};
+use crate::history::file_import::{FileImportError, FileTranscriptImport};
 use crate::history::frames::{KnownKeys, Pin};
 use crate::history::session::Receiver;
 use crate::local_store_bindings::LocalStore;
@@ -109,7 +109,7 @@ impl HistoryKeySource for OrchestratorCore {
 
     fn accept_file(
         &self,
-        state: &mut FileTranscriptState,
+        state: &mut FileTranscriptImport,
         known: &KnownKeys,
     ) -> Result<(), FileImportError> {
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());

@@ -1,14 +1,18 @@
 use std::sync::{Arc, Mutex};
 
-use crate::history::HistoryFailure;
-use crate::history::file_import::{FileImportError, FileTranscriptState};
-use crate::history::frames::{KnownKeys, Pin};
+use crate::history::file_import::{FileImportError, FileTranscriptImport};
+use crate::history::frames::Pin;
+use crate::history::media_gate::Gated;
 use crate::history::session::Receiver;
 
 mod file_import;
 mod projection;
 
-pub use file_import::{HistoryFileImport, HistoryFileImportError, HistoryFileImportSummary};
+pub use crate::history::HistoryFailure as HistoryError;
+pub use crate::history::file_import::FileImportSummary as HistoryFileImportSummary;
+pub use crate::history::frames::KnownKeys as HistoryKnownKeys;
+pub use crate::history::media_gate::MediaRefusal as HistoryMediaRefusal;
+pub use file_import::{HistoryFileImport, HistoryFileImportError};
 pub use projection::*;
 
 /// Source acceptance borrows the device's keys under the orchestrator's lock. The receive
@@ -17,72 +21,15 @@ pub(super) trait HistoryKeySource: Send + Sync {
     fn accept_transfer(
         &self,
         receiver: &mut Receiver,
-        known: &KnownKeys,
+        known: &HistoryKnownKeys,
         pin: &Pin,
-    ) -> Result<Option<Vec<u8>>, HistoryFailure>;
+    ) -> Result<Option<Vec<u8>>, HistoryError>;
 
     fn accept_file(
         &self,
-        state: &mut FileTranscriptState,
-        known: &KnownKeys,
+        state: &mut FileTranscriptImport,
+        known: &HistoryKnownKeys,
     ) -> Result<(), FileImportError>;
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum HistoryError {
-    #[error("malformed")]
-    Malformed,
-    #[error("truncated")]
-    Truncated,
-    #[error("unknown_version")]
-    UnknownVersion,
-    #[error("user_mismatch")]
-    UserMismatch,
-    #[error("record_order")]
-    RecordOrder,
-    #[error("envelope_manifest_mismatch")]
-    EnvelopeManifestMismatch,
-    #[error("v1_refused_for_history")]
-    V1RefusedForHistory,
-    #[error("identity_mismatch")]
-    IdentityMismatch,
-    #[error("kem_key_id_mismatch")]
-    KemKeyIdMismatch,
-    #[error("qr_pin_mismatch")]
-    QrPinMismatch,
-    #[error("qr_pin_absent")]
-    QrPinAbsent,
-    #[error("no_hybrid_key")]
-    NoHybridKey,
-    #[error("signature_invalid")]
-    SignatureInvalid,
-    #[error("chunk_open_failed")]
-    ChunkOpenFailed,
-    #[error("local_keys_unavailable")]
-    LocalKeysUnavailable,
-}
-
-impl From<crate::history::HistoryFailure> for HistoryError {
-    fn from(f: crate::history::HistoryFailure) -> Self {
-        use crate::history::HistoryFailure as F;
-        match f {
-            F::Malformed => Self::Malformed,
-            F::Truncated => Self::Truncated,
-            F::UnknownVersion => Self::UnknownVersion,
-            F::UserMismatch => Self::UserMismatch,
-            F::RecordOrder => Self::RecordOrder,
-            F::EnvelopeManifestMismatch => Self::EnvelopeManifestMismatch,
-            F::V1RefusedForHistory => Self::V1RefusedForHistory,
-            F::IdentityMismatch => Self::IdentityMismatch,
-            F::KemKeyIdMismatch => Self::KemKeyIdMismatch,
-            F::QrPinMismatch => Self::QrPinMismatch,
-            F::QrPinAbsent => Self::QrPinAbsent,
-            F::NoHybridKey => Self::NoHybridKey,
-            F::SignatureInvalid => Self::SignatureInvalid,
-            F::ChunkOpenFailed => Self::ChunkOpenFailed,
-            F::LocalKeysUnavailable => Self::LocalKeysUnavailable,
-        }
-    }
 }
 
 pub(super) fn history_user_id(user_id: Vec<u8>) -> Result<[u8; 16], HistoryError> {
@@ -110,20 +57,6 @@ impl HistoryPeerKeys {
             kyber_prekey_public: self.kyber_prekey_public,
             kyber_prekey_id: self.kyber_prekey_id,
         })
-    }
-}
-
-pub struct HistoryKnownKeys {
-    pub identity_public: Vec<u8>,
-    pub hybrid_public: Vec<u8>,
-}
-
-impl From<HistoryKnownKeys> for crate::history::frames::KnownKeys {
-    fn from(keys: HistoryKnownKeys) -> Self {
-        Self {
-            identity_public: keys.identity_public,
-            hybrid_public: keys.hybrid_public,
-        }
     }
 }
 
@@ -163,25 +96,11 @@ pub enum HistoryEvent {
     End,
 }
 
-/// Why a media blob of a transfer was dropped.
-pub enum HistoryMediaRefusal {
-    /// Its id is not a server media id (a dashed UUID).
-    BadId,
-    /// No message of the transcript — this transfer's or this device's — names it.
-    NotReferenced,
-}
-
-impl From<crate::history::media_gate::Gated> for HistoryEvent {
-    fn from(g: crate::history::media_gate::Gated) -> Self {
-        use crate::history::media_gate::{Gated, MediaRefusal};
+impl From<Gated> for HistoryEvent {
+    fn from(g: Gated) -> Self {
         match g {
             Gated::Event(e) => e.into(),
-            Gated::Refused(MediaRefusal::BadId) => Self::MediaRefused {
-                reason: HistoryMediaRefusal::BadId,
-            },
-            Gated::Refused(MediaRefusal::NotReferenced) => Self::MediaRefused {
-                reason: HistoryMediaRefusal::NotReferenced,
-            },
+            Gated::Refused(reason) => Self::MediaRefused { reason },
         }
     }
 }
@@ -262,7 +181,7 @@ impl HistorySender {
     }
 
     pub fn accept_reply(&self, reply: Vec<u8>) -> Result<(), HistoryError> {
-        Ok(self.lock().accept_reply(&reply)?)
+        self.lock().accept_reply(&reply)
     }
 
     pub fn push_records(&self, records: Vec<HistoryRecordOut>) -> Result<Vec<u8>, HistoryError> {
@@ -354,7 +273,6 @@ impl HistoryReceiver {
         known: HistoryKnownKeys,
         pin: HistoryPin,
     ) -> Result<Option<Vec<u8>>, HistoryError> {
-        use crate::history::frames::Pin;
         let pin = match pin {
             HistoryPin::Fingerprint { fingerprint } => Pin::Fingerprint(
                 fingerprint
@@ -365,13 +283,11 @@ impl HistoryReceiver {
             HistoryPin::Absent => Pin::Absent,
         };
         let mut receiver = self.lock();
-        Ok(self
-            .keys
-            .accept_transfer(&mut receiver, &known.into(), &pin)?)
+        self.keys.accept_transfer(&mut receiver, &known, &pin)
     }
 
     pub fn end_of_input(&self) -> Result<(), HistoryError> {
-        Ok(self.lock().end_of_input()?)
+        self.lock().end_of_input()
     }
 }
 

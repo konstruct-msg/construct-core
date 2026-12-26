@@ -133,173 +133,149 @@ impl Reader {
         }
     }
 
+    /// Advance by as much of `data` as the current unit takes.
     fn step(&mut self, data: &mut &[u8], out: &mut Vec<Event>) -> Result<(), HistoryFailure> {
-        match self.state {
+        match &mut self.state {
             State::Preamble => {
-                if !self.fill(data, PREAMBLE_LEN) {
-                    return Ok(());
+                if self.fill(data, PREAMBLE_LEN) {
+                    self.preamble()?;
                 }
-                if self.buf[..4] != MAGIC {
-                    return Err(HistoryFailure::Malformed);
-                }
-                if self.buf[4] != VERSION {
-                    return Err(HistoryFailure::UnknownVersion);
-                }
-                self.buf.clear();
-                self.state = State::RecordHeader;
             }
             State::RecordHeader => {
-                if self.buf.is_empty() && data[0] == record_type::END {
+                // End is the one record without a length.
+                if self.buf.is_empty() && data.first() == Some(&record_type::END) {
                     *data = &data[1..];
                     self.order.check(record_type::END)?;
                     out.push(Event::End);
                     self.state = State::Done;
-                    return Ok(());
-                }
-                if !self.fill(data, RECORD_HEADER_LEN) {
-                    return Ok(());
-                }
-                let ty = self.buf[0];
-                let len = u64::from_le_bytes(self.buf[1..9].try_into().expect("8 bytes"));
-                self.buf.clear();
-                if len > MAX_RECORD_BYTES {
-                    return Err(HistoryFailure::Malformed);
-                }
-                self.state = match ty {
-                    record_type::MANIFEST..=record_type::CALL => {
-                        self.order.check(ty)?;
-                        State::Record {
-                            record_type: ty,
-                            remaining: len,
-                        }
+                } else if self.fill(data, RECORD_HEADER_LEN) {
+                    let len = self.record_header()?;
+                    if len == 0 {
+                        // Nothing more will arrive for an empty record: it completes now.
+                        self.step(&mut &[][..], out)?;
                     }
-                    record_type::MEDIA_BLOB => {
-                        self.order.check(ty)?;
-                        State::MediaHead { payload_len: len }
-                    }
-                    _ => State::Discard {
-                        record_type: ty,
-                        remaining: len,
-                    },
-                };
-                // A zero-length payload completes now; nothing more will arrive for it.
-                if len == 0 {
-                    self.complete_empty(out)?;
                 }
             }
             State::Record {
                 record_type,
                 remaining,
             } => {
-                let take = take_len(remaining, data.len());
-                self.buf.extend_from_slice(&data[..take]);
-                *data = &data[take..];
-                let remaining = remaining - take as u64;
-                if remaining > 0 {
-                    self.state = State::Record {
-                        record_type,
-                        remaining,
-                    };
-                    return Ok(());
+                self.buf.extend_from_slice(take(data, remaining));
+                if *remaining == 0 {
+                    let ty = *record_type;
+                    let proto = std::mem::take(&mut self.buf);
+                    self.state = State::RecordHeader;
+                    self.record(ty, proto, out)?;
                 }
-                let proto = std::mem::take(&mut self.buf);
-                self.state = State::RecordHeader;
-                self.record(record_type, proto, out)?;
             }
             State::Discard {
                 record_type,
                 remaining,
             } => {
-                let take = take_len(remaining, data.len());
-                *data = &data[take..];
-                let remaining = remaining - take as u64;
-                if remaining > 0 {
-                    self.state = State::Discard {
-                        record_type,
-                        remaining,
-                    };
-                } else {
+                take(data, remaining);
+                if *remaining == 0 {
                     // Reported once, at its end, so a skipped record is one event however it
                     // arrived.
+                    out.push(Event::Skipped {
+                        record_type: *record_type,
+                    });
                     self.state = State::RecordHeader;
-                    out.push(Event::Skipped { record_type });
                 }
             }
             State::MediaHead { payload_len } => {
-                let want = usize::try_from(payload_len)
-                    .unwrap_or(usize::MAX)
-                    .min(MEDIA_HEAD_CAP);
-                let before = self.buf.len();
-                let take = (want - before).min(data.len());
-                self.buf.extend_from_slice(&data[..take]);
-                match media_head(&self.buf, payload_len)? {
-                    None if self.buf.len() >= want => return Err(HistoryFailure::Malformed),
-                    None => *data = &data[take..],
-                    Some(head) => {
-                        // Bytes of this push past the head are blob bytes; give them back.
-                        let used_now = head.consumed - before;
-                        *data = &data[used_now..];
-                        self.buf.clear();
-                        out.push(Event::MediaStart {
-                            media_id: head.media_id,
-                            mime_type: head.mime_type,
-                            byte_len: head.blob_len,
-                        });
-                        if head.blob_len == 0 {
-                            out.push(Event::MediaEnd);
-                            self.state = State::RecordHeader;
-                        } else {
-                            self.state = State::MediaBlob {
-                                remaining: head.blob_len,
-                            };
-                        }
-                    }
-                }
+                let payload_len = *payload_len;
+                self.media_head(payload_len, data, out)?;
             }
             State::MediaBlob { remaining } => {
-                let take = take_len(remaining, data.len());
-                out.push(Event::MediaBytes(data[..take].to_vec()));
-                *data = &data[take..];
-                let remaining = remaining - take as u64;
-                if remaining == 0 {
+                out.push(Event::MediaBytes(take(data, remaining).to_vec()));
+                if *remaining == 0 {
                     out.push(Event::MediaEnd);
                     self.state = State::RecordHeader;
-                } else {
-                    self.state = State::MediaBlob { remaining };
                 }
             }
             // Anything after End breaks the rule that End is last.
             State::Done => return Err(HistoryFailure::Malformed),
-            State::Failed(f) => return Err(f),
+            State::Failed(f) => return Err(*f),
         }
         Ok(())
     }
 
     /// Append from `data` until `buf` holds `len` bytes; true once it does.
     fn fill(&mut self, data: &mut &[u8], len: usize) -> bool {
-        let take = (len - self.buf.len()).min(data.len());
-        self.buf.extend_from_slice(&data[..take]);
-        *data = &data[take..];
-        self.buf.len() == len
+        let mut missing = (len - self.buf.len()) as u64;
+        self.buf.extend_from_slice(take(data, &mut missing));
+        missing == 0
     }
 
-    fn complete_empty(&mut self, out: &mut Vec<Event>) -> Result<(), HistoryFailure> {
-        match self.state {
-            State::Record { record_type, .. } => {
-                self.state = State::RecordHeader;
-                self.record(record_type, Vec::new(), out)
-            }
-            State::Discard { record_type, .. } => {
-                self.state = State::RecordHeader;
-                out.push(Event::Skipped { record_type });
-                Ok(())
-            }
-            State::MediaHead { .. } => {
-                // An empty blob record names no media.
-                Err(HistoryFailure::Malformed)
-            }
-            _ => Ok(()),
+    fn preamble(&mut self) -> Result<(), HistoryFailure> {
+        if self.buf[..4] != MAGIC {
+            return Err(HistoryFailure::Malformed);
         }
+        if self.buf[4] != VERSION {
+            return Err(HistoryFailure::UnknownVersion);
+        }
+        self.buf.clear();
+        self.state = State::RecordHeader;
+        Ok(())
+    }
+
+    /// Choose what reads the payload the header announces. Returns the payload's length.
+    fn record_header(&mut self) -> Result<u64, HistoryFailure> {
+        let ty = self.buf[0];
+        let len = u64::from_le_bytes(self.buf[1..9].try_into().expect("8 bytes"));
+        self.buf.clear();
+        if len > MAX_RECORD_BYTES {
+            return Err(HistoryFailure::Malformed);
+        }
+        self.order.check(ty)?;
+        self.state = match ty {
+            record_type::MANIFEST..=record_type::CALL => State::Record {
+                record_type: ty,
+                remaining: len,
+            },
+            record_type::MEDIA_BLOB => State::MediaHead { payload_len: len },
+            _ => State::Discard {
+                record_type: ty,
+                remaining: len,
+            },
+        };
+        Ok(len)
+    }
+
+    fn media_head(
+        &mut self,
+        payload_len: u64,
+        data: &mut &[u8],
+        out: &mut Vec<Event>,
+    ) -> Result<(), HistoryFailure> {
+        let before = self.buf.len();
+        let mut room = payload_len.min(MEDIA_HEAD_CAP as u64) - before as u64;
+        let rest = *data;
+        self.buf.extend_from_slice(take(data, &mut room));
+        let Some(head) = media_head(&self.buf, payload_len)? else {
+            return if room == 0 {
+                Err(HistoryFailure::Malformed)
+            } else {
+                Ok(())
+            };
+        };
+        // Bytes of this push past the head are blob bytes; give them back.
+        *data = &rest[head.consumed - before..];
+        self.buf.clear();
+        out.push(Event::MediaStart {
+            media_id: head.media_id,
+            mime_type: head.mime_type,
+            byte_len: head.blob_len,
+        });
+        self.state = if head.blob_len == 0 {
+            out.push(Event::MediaEnd);
+            State::RecordHeader
+        } else {
+            State::MediaBlob {
+                remaining: head.blob_len,
+            }
+        };
+        Ok(())
     }
 
     /// Judge a complete transcript record and emit it.
@@ -343,8 +319,13 @@ impl Reader {
     }
 }
 
-fn take_len(remaining: u64, available: usize) -> usize {
-    usize::try_from(remaining).map_or(available, |r| r.min(available))
+/// Cut the next piece of a unit `remaining` bytes short of its end off the front of `data`.
+fn take<'a>(data: &mut &'a [u8], remaining: &mut u64) -> &'a [u8] {
+    let len = usize::try_from(*remaining).map_or(data.len(), |r| r.min(data.len()));
+    let (piece, rest) = data.split_at(len);
+    *data = rest;
+    *remaining -= len as u64;
+    piece
 }
 
 struct MediaHead {

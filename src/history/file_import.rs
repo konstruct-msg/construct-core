@@ -4,7 +4,7 @@
 //! refused: CTS1 can be written beside the database, but not into the cache an old build deletes.
 
 use construct_store::{
-    CallRecord, HistoryReaction, Message, PeerDevice, Reaction, Store, StoreError,
+    CallRecord, HistoryBatch, HistoryReaction, Message, PeerDevice, Reaction, Store, StoreError,
 };
 
 use super::cth1::Event;
@@ -27,44 +27,26 @@ pub enum FileImportError {
     Stopped,
 }
 
-/// The cumulative effect of this run, including if it ended with an error.
+/// What this run did, including a run that ended with an error: only committed batches count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct FileImportSummary {
-    pub inserted: usize,
-    pub kept: usize,
-    pub skipped: usize,
-    pub reactions: ReactionImportSummary,
-    pub calls: CallImportSummary,
-    pub device_hints: DeviceHintSummary,
+    pub messages_added: u64,
+    pub messages_kept: u64,
+    pub records_skipped: u64,
+    pub reactions_added: u64,
+    pub reactions_kept: u64,
+    pub reactions_missing_message: u64,
+    /// Rows of the application's call log, not call bubbles.
+    pub calls_added: u64,
+    pub calls_kept: u64,
+    /// Device hints are compared and dropped; none of these records an identity or a route.
+    pub device_hints_matched: u64,
+    pub device_hints_unmatched: u64,
+    pub device_hints_invalid: u64,
 }
 
-/// Effects of importing reaction records, separate from the message counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub struct ReactionImportSummary {
-    pub inserted: usize,
-    pub kept: usize,
-    pub missing_message: usize,
-}
-
-/// Counts of application call-log rows, not call bubbles or calls made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub struct CallImportSummary {
-    pub inserted: usize,
-    pub kept: usize,
-}
-
-/// Device hints are observations only. None of these outcomes records an identity or a route.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub struct DeviceHintSummary {
-    pub matched_local: usize,
-    pub unmatched: usize,
-    pub invalid: usize,
-}
-
+/// A record decoded outside the store's transaction, ready to be written inside it.
 enum Row {
     Contact(ContactImport),
     Chat(ChatImport),
@@ -77,18 +59,60 @@ enum Row {
     PeerHint(PeerDevice),
 }
 
+impl Row {
+    /// Write the row, or for a device hint only compare it, and count the outcome.
+    fn apply(
+        self,
+        batch: &mut HistoryBatch<'_>,
+        now_ms: i64,
+        summary: &mut FileImportSummary,
+    ) -> Result<(), StoreError> {
+        let count = match self {
+            Row::Contact(incoming) => {
+                let id = incoming.id.clone();
+                return batch.merge_contact(&id, |held| incoming.merge(held, now_ms));
+            }
+            Row::Chat(chat) => return batch.ensure_chat(&chat.peer_id, chat.pin).map(drop),
+            // Search projection and previews stay in the full importer scope.
+            Row::Message { peer_id, message } => {
+                if batch.insert_message(&peer_id, *message, None)? {
+                    &mut summary.messages_added
+                } else {
+                    &mut summary.messages_kept
+                }
+            }
+            Row::Reaction(reaction) => match batch.insert_reaction(&reaction)? {
+                HistoryReaction::Inserted => &mut summary.reactions_added,
+                HistoryReaction::Kept => &mut summary.reactions_kept,
+                HistoryReaction::MissingMessage => &mut summary.reactions_missing_message,
+            },
+            Row::Call(call) => {
+                if batch.insert_call(call)? {
+                    &mut summary.calls_added
+                } else {
+                    &mut summary.calls_kept
+                }
+            }
+            Row::PeerHint(hint) => {
+                if batch.matches_device_hint(&hint)? {
+                    &mut summary.device_hints_matched
+                } else {
+                    &mut summary.device_hints_unmatched
+                }
+            }
+        };
+        *count += 1;
+        Ok(())
+    }
+}
+
 /// One CTHF file after Flow A (the new device scanned the offering device's QR).
 ///
 /// Only this receiver's verified events can reach the store. File and key-directory I/O belong
 /// to the caller. No imported message changes a held message, unread count or stream cursor.
 #[must_use]
-pub struct FileTranscriptImport<'store> {
-    store: &'store Store,
-    state: FileTranscriptState,
-}
-
-/// Parser and accounting state, separate from the store's lifetime for the FFI handle.
-pub(crate) struct FileTranscriptState {
+pub struct FileTranscriptImport {
+    /// `None` once the import finished or failed.
     receiver: Option<Receiver>,
     own_account_id: String,
     pin: Pin,
@@ -96,66 +120,11 @@ pub(crate) struct FileTranscriptState {
     summary: FileImportSummary,
 }
 
-impl<'store> FileTranscriptImport<'store> {
+impl FileTranscriptImport {
     /// `account_id` is the current account, `fingerprint` the one named by the offer QR, and
     /// `now_ms` the local time at the start of import (for contacts with no added-at in the file).
     /// No directory-only fallback: without a fingerprint this Flow A import cannot start.
-    pub fn new(
-        store: &'store Store,
-        account_id: [u8; 16],
-        fingerprint: [u8; 32],
-        now_ms: i64,
-    ) -> Self {
-        Self {
-            store,
-            state: FileTranscriptState::new(account_id, fingerprint, now_ms),
-        }
-    }
-
-    /// The largest input block the next feed accepts. Zero means a stop for keys or completion.
-    ///
-    /// # Errors
-    /// The import already finished or failed.
-    pub fn need(&self) -> Result<usize, FileImportError> {
-        self.state.need()
-    }
-
-    /// Verify the named source using its public keys from this account's directory.
-    ///
-    /// # Errors
-    /// The receiver was not awaiting keys, or the header, directory keys or QR pin did not agree.
-    pub fn accept_source(
-        &mut self,
-        keys: &dyn DeviceKeys,
-        known: &KnownKeys,
-    ) -> Result<(), FileImportError> {
-        self.state.accept_source(keys, known)
-    }
-
-    /// Read at most one requested block and apply its complete records in one transaction.
-    ///
-    /// # Errors
-    /// The receiver rejected the bytes, the batch contains an unsupported record, or the store did
-    /// not commit. The reader stops. Previously committed batches remain, as does their summary.
-    pub fn feed(&mut self, data: &[u8]) -> Result<Status, FileImportError> {
-        self.state.feed(self.store, data)
-    }
-
-    /// Close at actual file EOF. Feed any trailing bytes before calling this method.
-    ///
-    /// # Errors
-    /// The stream was cut short or the reader already stopped.
-    pub fn end_of_input(&mut self) -> Result<(), FileImportError> {
-        self.state.end_of_input()
-    }
-
-    pub fn summary(&self) -> FileImportSummary {
-        self.state.summary()
-    }
-}
-
-impl FileTranscriptState {
-    pub(crate) fn new(account_id: [u8; 16], fingerprint: [u8; 32], now_ms: i64) -> Self {
+    pub fn new(account_id: [u8; 16], fingerprint: [u8; 32], now_ms: i64) -> Self {
         Self {
             receiver: Some(Receiver::new(Source::File, account_id)),
             own_account_id: records::dashed(&account_id)
@@ -199,7 +168,7 @@ impl FileTranscriptState {
     /// # Errors
     /// The receiver rejected the bytes, the batch contains an unsupported record, or the store did
     /// not commit. The reader stops. Previously committed batches remain, as does their summary.
-    pub(crate) fn feed(&mut self, store: &Store, data: &[u8]) -> Result<Status, FileImportError> {
+    pub fn feed(&mut self, store: &Store, data: &[u8]) -> Result<Status, FileImportError> {
         let mut receiver = self.receiver.take().ok_or(FileImportError::Stopped)?;
         if data.len() > receiver.need() {
             return Err(HistoryFailure::Malformed.into());
@@ -228,121 +197,60 @@ impl FileTranscriptState {
     }
 
     fn apply_batch(&mut self, store: &Store, events: Vec<Event>) -> Result<(), FileImportError> {
+        // Counted on a copy: a batch that is refused or not committed counts nothing.
+        let mut summary = self.summary;
         let mut rows = Vec::new();
-        let mut skipped = 0;
-        let mut invalid_hints = 0;
         for event in events {
-            match event {
-                Event::Record {
-                    record_type: record_type::CONTACT,
-                    proto,
-                } => rows.push(Row::Contact(ContactImport::decode(&proto)?)),
-                Event::Record {
-                    record_type: record_type::CHAT,
-                    proto,
-                } => rows.push(Row::Chat(project::import_chat(&proto)?)),
-                Event::Record {
-                    record_type: record_type::MESSAGE,
-                    proto,
-                } => match project::import_message(&proto, &self.own_account_id)? {
-                    MessageImport::Row { peer_id, message } => {
-                        rows.push(Row::Message { peer_id, message })
-                    }
-                    MessageImport::UnknownBody => skipped += 1,
-                },
-                Event::Record {
-                    record_type: record_type::REACTION,
-                    proto,
-                } => rows.push(Row::Reaction(project::import_reaction(
-                    &proto,
-                    self.now_ms,
-                )?)),
-                Event::Record {
-                    record_type: record_type::CALL,
-                    proto,
-                } => rows.push(Row::Call(project::import_call(&proto, "", self.now_ms)?)),
-                Event::Record {
-                    record_type: record_type::PEER_DEVICE,
-                    proto,
-                } => match project::import_peer_device(&proto, self.now_ms)? {
-                    Some(hint) => rows.push(Row::PeerHint(hint)),
-                    None => invalid_hints += 1,
-                },
-                Event::Record {
-                    record_type: record_type::MANIFEST,
-                    ..
-                }
-                | Event::End => {}
-                Event::Skipped { .. } => skipped += 1,
-                Event::Record { record_type, .. } => {
-                    return Err(FileImportError::UnsupportedRecord(record_type));
-                }
-                Event::MediaStart { .. } | Event::MediaBytes(_) | Event::MediaEnd => {
-                    return Err(FileImportError::UnsupportedRecord(record_type::MEDIA_BLOB));
-                }
-            }
+            rows.extend(self.decode(event, &mut summary)?);
         }
-        let effect = if rows.is_empty() {
-            FileImportSummary::default()
-        } else {
+        if !rows.is_empty() {
             store.write_history_batch(|batch| {
-                let mut effect = FileImportSummary::default();
-                for row in rows {
-                    match row {
-                        Row::Contact(incoming) => {
-                            let id = incoming.id.clone();
-                            batch.merge_contact(&id, |current| {
-                                incoming.merge(current, self.now_ms)
-                            })?;
-                        }
-                        Row::Chat(chat) => {
-                            batch.ensure_chat(&chat.peer_id, chat.pin)?;
-                        }
-                        Row::Message { peer_id, message } => {
-                            // Search projection and previews stay in the full importer scope.
-                            if batch.insert_message(&peer_id, *message, None)? {
-                                effect.inserted += 1;
-                            } else {
-                                effect.kept += 1;
-                            }
-                        }
-                        Row::Reaction(reaction) => match batch.insert_reaction(&reaction)? {
-                            HistoryReaction::Inserted => effect.reactions.inserted += 1,
-                            HistoryReaction::Kept => effect.reactions.kept += 1,
-                            HistoryReaction::MissingMessage => {
-                                effect.reactions.missing_message += 1
-                            }
-                        },
-                        Row::Call(call) => {
-                            if batch.insert_call(call)? {
-                                effect.calls.inserted += 1;
-                            } else {
-                                effect.calls.kept += 1;
-                            }
-                        }
-                        Row::PeerHint(hint) => {
-                            if batch.matches_device_hint(&hint)? {
-                                effect.device_hints.matched_local += 1;
-                            } else {
-                                effect.device_hints.unmatched += 1;
-                            }
-                        }
-                    }
-                }
-                Ok(effect)
-            })?
-        };
-        self.summary.inserted += effect.inserted;
-        self.summary.kept += effect.kept;
-        self.summary.skipped += skipped;
-        self.summary.reactions.inserted += effect.reactions.inserted;
-        self.summary.reactions.kept += effect.reactions.kept;
-        self.summary.reactions.missing_message += effect.reactions.missing_message;
-        self.summary.calls.inserted += effect.calls.inserted;
-        self.summary.calls.kept += effect.calls.kept;
-        self.summary.device_hints.matched_local += effect.device_hints.matched_local;
-        self.summary.device_hints.unmatched += effect.device_hints.unmatched;
-        self.summary.device_hints.invalid += invalid_hints;
+                rows.into_iter()
+                    .try_for_each(|row| row.apply(batch, self.now_ms, &mut summary))
+            })?;
+        }
+        self.summary = summary;
         Ok(())
+    }
+
+    /// The row an event asks for, if any. A record this version cannot use is counted here.
+    fn decode(
+        &self,
+        event: Event,
+        summary: &mut FileImportSummary,
+    ) -> Result<Option<Row>, FileImportError> {
+        let (record_type, proto) = match event {
+            Event::Record { record_type, proto } => (record_type, proto),
+            Event::Skipped { .. } => {
+                summary.records_skipped += 1;
+                return Ok(None);
+            }
+            Event::MediaStart { .. } | Event::MediaBytes(_) | Event::MediaEnd => {
+                return Err(FileImportError::UnsupportedRecord(record_type::MEDIA_BLOB));
+            }
+            Event::End => return Ok(None),
+        };
+        Ok(Some(match record_type {
+            record_type::MANIFEST => return Ok(None),
+            record_type::CONTACT => Row::Contact(ContactImport::decode(&proto)?),
+            record_type::CHAT => Row::Chat(project::import_chat(&proto)?),
+            record_type::MESSAGE => match project::import_message(&proto, &self.own_account_id)? {
+                MessageImport::Row { peer_id, message } => Row::Message { peer_id, message },
+                MessageImport::UnknownBody => {
+                    summary.records_skipped += 1;
+                    return Ok(None);
+                }
+            },
+            record_type::REACTION => Row::Reaction(project::import_reaction(&proto, self.now_ms)?),
+            record_type::CALL => Row::Call(project::import_call(&proto, "", self.now_ms)?),
+            record_type::PEER_DEVICE => match project::import_peer_device(&proto, self.now_ms)? {
+                Some(hint) => Row::PeerHint(hint),
+                None => {
+                    summary.device_hints_invalid += 1;
+                    return Ok(None);
+                }
+            },
+            other => return Err(FileImportError::UnsupportedRecord(other)),
+        }))
     }
 }
