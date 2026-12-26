@@ -26,6 +26,8 @@ pub mod decryption_error {
 }
 pub mod initiation_plan;
 pub mod message_router;
+#[cfg(feature = "store")]
+pub mod opened;
 mod opens_in_flight;
 pub mod orchestrator;
 pub mod pq_prekey_plan;

@@ -196,11 +196,12 @@ impl OrchestratorCore {
     /// up — the answer comes with the next event that can write it.
     pub fn open_receiving(&self, device: String) -> Result<ReceivingOpenResult, CryptoError> {
         let mut orch = self.settled()?;
-        let open = orch.open_receiving(&device);
+        let mut open = orch.open_receiving(&device);
         // Before the burned prekeys are taken: they may go only once the message they opened is kept.
-        let actions = self
-            .answer(&mut orch, open.actions, Late::Bring)
-            .map(for_platform)?;
+        self.opened()
+            .keep_receiving(&mut orch, &mut open)
+            .map_err(|detail| CryptoError::StoreUnavailable { detail })?;
+        let actions = for_platform(open.actions);
         Ok(ReceivingOpenResult {
             opened_device: open.opened_device,
             opener_message_id: open.opener_message_id,

@@ -38,7 +38,7 @@ mod events;
 #[cfg(test)]
 use events::GC_SWEEP_INTERVAL_MS;
 /// Read a kept message as the live path reads it (`Action::KeepOpened`).
-#[cfg(any(test, feature = "ios", feature = "mac", feature = "android"))]
+#[cfg(any(test, feature = "store"))]
 pub(crate) use events::decrypted_actions;
 
 // Keep the existing public Rust import paths for the event payload types.
