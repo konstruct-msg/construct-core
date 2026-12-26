@@ -1001,11 +1001,11 @@ fn kyber_prekeys_survive_export_and_restore() {
     );
 }
 
-/// Strict `init_session` must REJECT a bundle whose SPK is past the 10-day staleness limit.
+/// Strict `reopen_session` must REJECT a bundle whose SPK is past the 10-day staleness limit.
 /// This is the gate that makes a long-offline peer unreachable — guarded so the degraded
 /// path (below) remains the only way through. See the stale-peer-reachability decision.
 #[test]
-fn test_init_session_rejects_stale_spk() {
+fn test_reopen_session_rejects_stale_spk() {
     let alice = make_orchestrator("alice_user");
     let bob = make_orchestrator("bob_user");
 
@@ -1013,8 +1013,8 @@ fn test_init_session_rejects_stale_spk() {
     bob_bundle.spk_uploaded_at = unix_secs_days_ago(31); // > 30d limit
 
     let err = alice
-        .init_session("bob_user".to_string(), bob_bundle)
-        .expect_err("init_session must reject a stale SPK bundle");
+        .reopen_session("bob_user".to_string(), bob_bundle)
+        .expect_err("reopen_session must reject a stale SPK bundle");
     assert!(
         // The field the platform reads: 31 days, give or take the seconds of this test.
         matches!(err, CryptoError::PeerSpkStale { age_secs } if age_secs / 86_400 == 31),
@@ -1022,10 +1022,10 @@ fn test_init_session_rejects_stale_spk() {
     );
 }
 
-/// Degraded `init_session_allowing_stale` must ACCEPT the same stale bundle the strict path
+/// Degraded `reopen_session_allowing_stale` must ACCEPT the same stale bundle the strict path
 /// rejects — this is the reachability fix for long-offline peers.
 #[test]
-fn test_init_session_allowing_stale_accepts_stale_spk() {
+fn test_reopen_session_allowing_stale_accepts_stale_spk() {
     let alice = make_orchestrator("alice_user");
     // The initiator's KEM identity key derives from its hybrid key.
     alice.ensure_hybrid_signature_key().unwrap();
@@ -1035,7 +1035,7 @@ fn test_init_session_allowing_stale_accepts_stale_spk() {
     bob_bundle.spk_uploaded_at = unix_secs_days_ago(60); // well past the 30d limit
 
     let session_id = alice
-        .init_session_allowing_stale("bob_user".to_string(), bob_bundle)
+        .reopen_session_allowing_stale("bob_user".to_string(), bob_bundle)
         .expect("degraded init must accept a stale SPK bundle");
     assert_eq!(session_id, "bob_user");
 }
@@ -1044,7 +1044,7 @@ fn test_init_session_allowing_stale_accepts_stale_spk() {
 /// Kyber SPK (kyber_spk_rotation_epoch == 0) is a correctness failure, not a freshness one, and
 /// must still be refused so we never silently downgrade to classical-only key agreement.
 #[test]
-fn test_init_session_allowing_stale_still_rejects_pq_without_kyber_epoch() {
+fn test_reopen_session_allowing_stale_still_rejects_pq_without_kyber_epoch() {
     let alice = make_orchestrator("alice_user");
     let bob = make_orchestrator("bob_user");
 
@@ -1054,7 +1054,7 @@ fn test_init_session_allowing_stale_still_rejects_pq_without_kyber_epoch() {
     bob_bundle.kyber_spk_rotation_epoch = 0; // never uploaded a Kyber SPK
 
     let err = alice
-        .init_session_allowing_stale("bob_user".to_string(), bob_bundle)
+        .reopen_session_allowing_stale("bob_user".to_string(), bob_bundle)
         .expect_err("degraded init must still reject a PQ bundle with no Kyber SPK");
     assert!(
         matches!(err, CryptoError::InvalidKeyData),
@@ -1076,7 +1076,7 @@ fn test_degraded_session_encrypts_and_decrypts() {
     bob_bundle.spk_uploaded_at = unix_secs_days_ago(35); // stale → only degraded init works
 
     let session = alice
-        .init_session_allowing_stale(bob_id, bob_bundle)
+        .reopen_session_allowing_stale(bob_id, bob_bundle)
         .expect("degraded init should succeed");
 
     let plaintext = b"reachable while offline".to_vec();
@@ -1096,7 +1096,6 @@ fn test_degraded_session_encrypts_and_decrypts() {
 /// it still decrypts. Until 0.63 the platform had to drop the session first, and that message was
 /// unreadable.
 ///
-/// Mutation: pass `replace: false` — the held state is overwritten and `late` no longer decrypts.
 /// Mutation: pass `allow_stale: false` — the stale bundle is refused.
 #[test]
 fn a_degraded_reopen_keeps_what_the_peer_sent_on_the_held_state() {
@@ -1105,7 +1104,7 @@ fn a_degraded_reopen_keeps_what_the_peer_sent_on_the_held_state() {
     let server = crate::crypto::sealed_sender::test_support::TestServer::new();
 
     let session = alice
-        .init_session(bob_id.clone(), pq_bundle(&bob))
+        .reopen_session(bob_id.clone(), pq_bundle(&bob))
         .expect("the first open");
     let first = alice.encrypt_to_wire(session, b"hello".to_vec()).unwrap();
     bob.init_receiving_session_from_wire_payload(certified(&server, &alice, &bob), first)
@@ -1127,13 +1126,15 @@ fn a_degraded_reopen_keeps_what_the_peer_sent_on_the_held_state() {
     assert_eq!(read.plaintext, b"late".to_vec());
 }
 
-/// A refusal leaves the held session as it was, and the check `init_session_allowing_stale` keeps
+/// A refusal leaves the held session as it was, and the check `reopen_session_allowing_stale` keeps
 /// is kept here. Mutation: drop the epoch check — a PQ bundle with no Kyber SPK is opened.
 #[test]
 fn a_refused_degraded_reopen_keeps_the_held_session() {
     let (alice, _) = named_core();
     let (bob, bob_id) = named_core();
-    alice.init_session(bob_id.clone(), pq_bundle(&bob)).unwrap();
+    alice
+        .reopen_session(bob_id.clone(), pq_bundle(&bob))
+        .unwrap();
 
     let mut no_kyber = pq_bundle(&bob);
     no_kyber.spk_uploaded_at = unix_secs_days_ago(35);
@@ -1179,7 +1180,7 @@ fn a_replayed_bundle_is_a_typed_refusal_with_both_epochs() {
     bundle.kyber_spk_rotation_epoch = 5;
     bundle.spk_rotation_epoch = 9;
     alice
-        .init_session("bob_user_id".to_string(), bundle.clone())
+        .reopen_session("bob_user_id".to_string(), bundle.clone())
         .unwrap();
 
     bundle.spk_rotation_epoch = 8;
@@ -1292,8 +1293,8 @@ fn test_pqxdh_v2_through_the_exported_api() {
     bob_bundle.kyber_spk_rotation_epoch = 5;
 
     alice
-        .init_session(bob_id.clone(), bob_bundle)
-        .expect("device-shaped init_session should succeed");
+        .reopen_session(bob_id.clone(), bob_bundle)
+        .expect("device-shaped reopen_session should succeed");
     assert_eq!(
         alice.get_session_suite_id(bob_id.clone()),
         SuiteID::PQ_RATCHET.as_u16(),
@@ -1352,7 +1353,9 @@ fn test_responder_refuses_before_the_server_keys_are_set() {
     let (alice, _) = named_core();
     let (bob, bob_id) = named_core();
     let server = crate::crypto::sealed_sender::test_support::TestServer::new();
-    alice.init_session(bob_id.clone(), pq_bundle(&bob)).unwrap();
+    alice
+        .reopen_session(bob_id.clone(), pq_bundle(&bob))
+        .unwrap();
     let wire = alice.encrypt_to_wire(bob_id, b"hi".to_vec()).unwrap();
     let now = now() as i64;
     let cert = server.certify(
@@ -1388,8 +1391,8 @@ fn test_pq_ratchet_first_message_survives_uniffi_wire() {
     let server = crate::crypto::sealed_sender::test_support::TestServer::new();
 
     let session = alice
-        .init_session(bob_id.clone(), pq_bundle(&bob))
-        .expect("init_session should succeed");
+        .reopen_session(bob_id.clone(), pq_bundle(&bob))
+        .expect("reopen_session should succeed");
 
     // Precondition: the sending session must really be the PQ-ratchet suite, else this test proves nothing.
     assert_eq!(
@@ -1738,4 +1741,33 @@ fn a_first_send_is_answered_once_per_open_through_the_ffi() {
     assert!(
         matches!(need().as_slice(), [CfeAction::SessionHeld { contact_id }] if *contact_id == bob_id)
     );
+}
+
+/// A direct open that is refused ends the open the machine had granted, wherever it was refused:
+/// here by the bindings, before the orchestrator, and by the core. The next send is told to open,
+/// not to wait for an open nobody runs.
+///
+/// Mutation: drop `reopen_refused` in `OrchestratorCore::open_session` — this reddens.
+#[test]
+fn a_refused_open_lets_the_next_send_open() {
+    let (alice, _) = named_core();
+    let (bob, bob_id) = named_core();
+    let mut stale = pq_bundle(&bob);
+    stale.spk_uploaded_at = unix_secs_days_ago(35);
+    let mut old_build = pq_bundle(&bob);
+    old_build.hybrid_identity_key = None;
+
+    for refused in [stale, old_build] {
+        let asked = alice
+            .handle_event(CfeIncomingEvent::SessionNeeded {
+                contact_id: bob_id.clone(),
+            })
+            .unwrap();
+        assert!(matches!(asked.as_slice(), [CfeAction::OpenSession { .. }]));
+        alice.reopen_session(bob_id.clone(), refused).unwrap_err();
+    }
+    let asked = alice
+        .handle_event(CfeIncomingEvent::SessionNeeded { contact_id: bob_id })
+        .unwrap();
+    assert!(matches!(asked.as_slice(), [CfeAction::OpenSession { .. }]));
 }

@@ -5,28 +5,38 @@ use crate::crypto::handshake::x3dh::X3DHPublicKeyBundle;
 use crate::wire_payload::WireMessage;
 
 impl Orchestrator {
-    /// Open a session to `contact_id` from its fetched bundle — PQXDH v2.
+    /// Whether the next open with `contact_id` goes without a one-time prekey. What a platform asks
+    /// before fetching the bundle, so it does not spend one of the peer's on the server for
+    /// nothing; the open drops it either way.
+    pub fn opens_without_one_time_prekey(&self, contact_id: &str) -> bool {
+        self.open_without_one_time_prekey.contains(contact_id)
+    }
+
+    /// Whether a bundle of `contact_id` with SPK rotation epoch `epoch` would be refused as a
+    /// replay. What the FFI asks before an open, to answer with the typed error; the open itself
+    /// refuses the same bundle (`reopen_session_with_bundle`).
+    pub fn spk_epoch_regression(
+        &self,
+        contact_id: &str,
+        epoch: u32,
+    ) -> Option<crate::orchestration::SpkEpochRegressed> {
+        self.lifecycle.spk_epoch_regression(contact_id, epoch)
+    }
+
+    /// Open a session to `contact_id` from its fetched bundle — PQXDH v2 — whether or not one is
+    /// held.
     ///
     /// PQ is mandatory: the Kyber prekey is chosen and checked by `plan_pqxdh`, and a bundle that
     /// does not yield one is refused **before anything is created** (`PQ_REQUIRED: <reason>`).
     /// The ML-KEM-1024 secret goes into the session's initial key; the ciphertext and the prekey
     /// ids ride on every message of the first flight (`PrekeyHeader`) until the peer answers.
     ///
-    /// Refused while a session is held: `reopen_session_with_bundle` replaces one.
-    pub fn init_session_with_bundle(
-        &mut self,
-        contact_id: &str,
-        public_bundle: X3DHPublicKeyBundle,
-        kyber: KyberBundleKeys,
-        allow_stale: bool,
-    ) -> Result<String, OpenRefusal> {
-        if self.has_active_session(contact_id) {
-            return Err(format!("Session already exists with contact: {contact_id}").into());
-        }
-        self.open_from_bundle(contact_id, public_bundle, kyber, allow_stale)
-    }
-
-    fn open_from_bundle(
+    /// A held session is replaced only once the new one exists, and becomes a previous state: what
+    /// the peer sends on it before our first message on the new one reaches them still decrypts. A
+    /// refusal, the ordinary outcome of the PQXDH v2 upgrade sweep while the peer is still on a
+    /// build without Kyber-1024 keys, leaves it untouched; the caller ends the open
+    /// (`reopen_refused`).
+    pub fn reopen_session_with_bundle(
         &mut self,
         contact_id: &str,
         mut public_bundle: X3DHPublicKeyBundle,
@@ -50,51 +60,8 @@ impl Orchestrator {
         Ok(contact_id.to_string())
     }
 
-    /// Whether the next open with `contact_id` goes without a one-time prekey. What a platform asks
-    /// before fetching the bundle, so it does not spend one of the peer's on the server for
-    /// nothing; the open drops it either way.
-    pub fn opens_without_one_time_prekey(&self, contact_id: &str) -> bool {
-        self.open_without_one_time_prekey.contains(contact_id)
-    }
-
-    /// Whether a bundle of `contact_id` with SPK rotation epoch `epoch` would be refused as a
-    /// replay. What the FFI asks before an open, to answer with the typed error; the open itself
-    /// refuses the same bundle (`init_session_with_bundle`).
-    pub fn spk_epoch_regression(
-        &self,
-        contact_id: &str,
-        epoch: u32,
-    ) -> Option<crate::orchestration::SpkEpochRegressed> {
-        self.lifecycle.spk_epoch_regression(contact_id, epoch)
-    }
-
-    /// Open a session to `contact_id` from its fetched bundle, **replacing** the one held, but
-    /// only once the new one exists.
-    ///
-    /// The answer to `OpenSession`, whether or not a session is held. `init_session_with_bundle`
-    /// refuses while one is, so a reopen used to be "remove, then init" on the platform — and a
-    /// refused init after the remove left the pair with no session at all. That is the ordinary
-    /// outcome of the PQXDH v2 upgrade sweep while the peer is still on a build without
-    /// Kyber-1024 keys (`PQ_REQUIRED`), so the order is the core's: the new session is built
-    /// first, and an error leaves the held one untouched. On success the old one becomes a
-    /// previous state: what the peer sends on it before our first message on the new one reaches
-    /// them still decrypts.
-    pub fn reopen_session_with_bundle(
-        &mut self,
-        contact_id: &str,
-        public_bundle: X3DHPublicKeyBundle,
-        kyber: KyberBundleKeys,
-        allow_stale: bool,
-    ) -> Result<String, OpenRefusal> {
-        let opened = self.open_from_bundle(contact_id, public_bundle, kyber, allow_stale);
-        if opened.is_err() {
-            self.reopen_refused(contact_id);
-        }
-        opened
-    }
-
-    /// A refused reopen is over: the next open need not wait for it. Called from here and, for a
-    /// bundle refused before it reaches the orchestrator, from the FFI `reopen_session`.
+    /// A refused open is over: the next one need not wait for it. Called by whoever took the
+    /// bundle, since it may be refused before it reaches `reopen_session_with_bundle`.
     pub fn reopen_refused(&mut self, contact_id: &str) {
         self.opens.end(contact_id);
     }

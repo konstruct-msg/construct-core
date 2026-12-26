@@ -75,8 +75,6 @@ pub struct SessionInitResult {
 }
 
 /// Binary key bundle — mirrors the UDL `BinaryKeyBundle` dictionary.
-/// Replaces the JSON-encoded `sequence<u8>` that was previously passed to init_session /
-/// init_receiving_session. All fields are already `Vec<u8>` / scalar — no encoding step needed.
 #[derive(Debug, Clone)]
 pub struct BinaryKeyBundle {
     pub identity_public: Vec<u8>,
@@ -214,12 +212,16 @@ pub(in crate::uniffi_bindings) fn check_bundle_freshness_at(
         return Err(CryptoError::PeerSpkStale { age_secs });
     }
 
-    // PQ_HYBRID bundles (suite_id == 2) require a non-zero Kyber SPK rotation epoch.
-    // epoch == 0 means the Kyber SPK was never uploaded — refuse to use such a bundle
-    // rather than silently falling back to classical-only key agreement.
+    check_kyber_epoch(bundle)
+}
+
+/// A PQ_HYBRID bundle (suite_id == 2) must name a Kyber SPK rotation epoch. Epoch 0 means the Kyber
+/// SPK was never uploaded: refused rather than falling back to classical-only key agreement.
+pub(in crate::uniffi_bindings) fn check_kyber_epoch(
+    bundle: &BinaryKeyBundle,
+) -> Result<(), CryptoError> {
     if bundle.suite_id == SuiteID::PQ_HYBRID.as_u16() && bundle.kyber_spk_rotation_epoch == 0 {
         return Err(CryptoError::InvalidKeyData);
     }
-
     Ok(())
 }

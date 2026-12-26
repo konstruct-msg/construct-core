@@ -710,7 +710,7 @@ fn execute(device: &mut Device, server: &mut Server, actions: Vec<Action>) {
 ///
 /// Два шага, и первый — не ядра. Ядро шифрует только в существующую сессию; открыть её на
 /// стороне отправителя — работа приложения: спросить у ядра, есть ли сессия, если нет —
-/// сходить на сервер за бандлом получателя и отдать его в `init_session_with_bundle`. Так
+/// сходить на сервер за бандлом получателя и отдать его в `reopen_session_with_bundle`. Так
 /// устроен iOS `SessionInitializationService.initializeSession`. (Действие `OpenSession` ядро
 /// выдаёт само только когда *оно* хочет переоткрыть сессию — при апгрейде до PQXDH v2.)
 fn send(device: &mut Device, server: &mut Server, to: &str, message_id: &str, text: &str) {
@@ -732,7 +732,7 @@ fn send(device: &mut Device, server: &mut Server, to: &str, message_id: &str, te
         // только у Алисы; Боб узнает о ней из заголовка первого сообщения.
         let session_id = device
             .core
-            .init_session_with_bundle(to, bundle.x3dh, bundle.kyber, false)
+            .reopen_session_with_bundle(to, bundle.x3dh, bundle.kyber, false)
             .expect("session init");
         println!(
             "    {}: сессия {} открыта как INITIATOR",

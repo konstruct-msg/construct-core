@@ -16,7 +16,7 @@ fn a_reader_that_reset_still_answers_an_envelope_along_its_pair() {
     bob.forget_contact_state(&alice_id);
     let writer_session = alice.lifecycle.active_session_id(&bob_id).unwrap();
     let (x3dh, kyber) = bundle_of(&mut alice, false);
-    bob.init_session_with_bundle(&alice_id, x3dh, kyber, false)
+    bob.reopen_session_with_bundle(&alice_id, x3dh, kyber, false)
         .unwrap();
     let new_reader_session = bob.lifecycle.active_session_id(&alice_id).unwrap();
 
@@ -157,7 +157,7 @@ fn an_unread_message_retires_the_writers_state_and_the_resend_opens_a_new_one() 
     if !alice.has_active_session(&bob_id) {
         let (x3dh, kyber) = bundle_of(&mut bob, true);
         alice
-            .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+            .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
             .unwrap();
     }
     let again = alice.encrypt_text_for(&bob_id, b"lost").unwrap();
@@ -191,7 +191,7 @@ fn a_stale_error_retires_nothing_and_resends_nothing_twice() {
     });
     let (x3dh, kyber) = bundle_of(&mut bob, true);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let fresh = alice.lifecycle.active_session_id(&bob_id);
 
@@ -426,7 +426,7 @@ fn a_replayed_error_retires_nothing_more_and_resends_nothing_more() {
 
     let (x3dh, kyber) = bundle_of(&mut bob, true);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let again = alice.encrypt_text_for(&bob_id, b"lost").unwrap();
     receive(&mut bob, &alice, &alice_id, &server, "lost-again", again);
@@ -553,7 +553,7 @@ fn a_handshake_whose_prekey_is_gone_asks_for_an_open_without_one() {
         .one_time_prekey_id
         .expect("the bundle carries a one-time key");
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     assert!(
         bob.lifecycle
@@ -590,7 +590,7 @@ fn a_handshake_whose_prekey_is_gone_asks_for_an_open_without_one() {
 /// open goes on Bob's signed prekeys, so Bob reads it. The open after that uses one-time keys
 /// again.
 ///
-/// Mutation: keep the bundle's one-time keys in `init_session_with_bundle` — Bob cannot open
+/// Mutation: keep the bundle's one-time keys in `reopen_session_with_bundle` — Bob cannot open
 /// and this reddens. Mutation: never clear the mark — the last assertion reddens.
 #[test]
 fn the_open_after_the_hint_goes_without_the_missing_prekey() {
@@ -601,7 +601,7 @@ fn the_open_after_the_hint_goes_without_the_missing_prekey() {
         .one_time_prekey_id
         .expect("the bundle carries a one-time key");
     alice
-        .init_session_with_bundle(&bob_id, x3dh.clone(), kyber.clone(), false)
+        .reopen_session_with_bundle(&bob_id, x3dh.clone(), kyber.clone(), false)
         .unwrap();
     assert!(
         bob.lifecycle
@@ -649,7 +649,7 @@ fn the_open_after_the_hint_goes_without_the_missing_classical_prekey() {
     x3dh.one_time_prekey_id = Some(id);
     x3dh.one_time_prekey_public = Some(ClassicSuiteProvider::kem_public_key_from_bytes(public));
     alice
-        .init_session_with_bundle(&bob_id, x3dh.clone(), kyber.clone(), false)
+        .reopen_session_with_bundle(&bob_id, x3dh.clone(), kyber.clone(), false)
         .unwrap();
     assert_ne!(id, 0, "the bundle contains a one-time prekey");
     assert!(
@@ -697,7 +697,7 @@ fn a_new_state_opens_from_any_of_its_messages_and_the_old_one_still_reads() {
     let server = trusting_server(&mut bob);
     let (x3dh, kyber) = bundle_of(&mut bob, true);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let m0 = alice.encrypt_text_for(&bob_id, b"hello").unwrap();
     receive(&mut bob, &alice, &alice_id, &server, "m0", m0);
@@ -740,7 +740,7 @@ fn a_siblings_new_state_opened_outside_the_queue_keeps_the_old_one() {
     let server = trusting_server(&mut bob);
     let (x3dh, kyber) = bundle_of(&mut bob, true);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let m0 = alice.encrypt_text_for(&bob_id, b"m0").unwrap();
     bob.receiving_from_certificate(&certificate(&server, &alice), &m0)
@@ -767,7 +767,7 @@ fn a_refused_sibling_reopen_keeps_the_session_current() {
     let cert = certificate(&server, &alice);
     let (x3dh, kyber) = bundle_of(&mut bob, false);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let first = alice.encrypt_text_for(&bob_id, b"first").unwrap();
     bob.receiving_from_certificate(&cert, &first).unwrap();
@@ -822,7 +822,7 @@ fn an_attempt_that_opens_nothing_keeps_the_session_it_found() {
     let server = trusting_server(&mut bob);
     let (x3dh, kyber) = bundle_of(&mut bob, false);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let msg0 = alice.encrypt_text_for(&bob_id, b"first").unwrap();
     respond(&mut bob, &alice, &alice_id, &msg0).unwrap();
@@ -868,7 +868,7 @@ fn the_first_message_coming_round_again_is_a_duplicate() {
     let server = trusting_server(&mut bob);
     let (x3dh, kyber) = bundle_of(&mut bob, true);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let m0 = alice.encrypt_text_for(&bob_id, b"first").unwrap();
     let m1 = alice.encrypt_text_for(&bob_id, b"second").unwrap();
@@ -911,7 +911,7 @@ fn a_queued_handshake_is_in_flight_only_while_fresh() {
     let (mut bob, bob_id) = clocked_device(clock.clone());
     let (x3dh, kyber) = bundle_of(&mut bob, false);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     deliver(
         &mut bob,
@@ -936,7 +936,7 @@ fn a_redelivered_first_message_queues_once() {
     let (mut bob, bob_id) = named_device();
     let (x3dh, kyber) = bundle_of(&mut bob, false);
     alice
-        .init_session_with_bundle(&bob_id, x3dh, kyber, false)
+        .reopen_session_with_bundle(&bob_id, x3dh, kyber, false)
         .unwrap();
     let msg0 = alice.encrypt_text_for(&bob_id, b"first").unwrap();
     deliver(&mut bob, &alice_id, "m0", msg0.clone());

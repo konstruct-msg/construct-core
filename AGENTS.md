@@ -158,7 +158,7 @@ nothing checks these rules until our own does, so a reviewer does
 
 - **A session renews by sending.** A message carrying the handshake header (ML-KEM ciphertext)
   opens a new state beside the held one; previous states are kept and the one that decrypts is
-  promoted. INITIATOR and RESPONDER paths are distinct (`init_session` vs `open_receiving`).
+  promoted. INITIATOR and RESPONDER paths are distinct (`reopen_session` vs `open_receiving`).
 - **An unreadable message is answered with DECRYPTION_ERROR (type 28) naming the state** it was
   written on; the writer's core retires that state only if it is current, and resends the named
   message once. Reset, chat/contact deletion and logout are **local** — nothing is sent.
