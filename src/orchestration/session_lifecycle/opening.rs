@@ -137,12 +137,12 @@ impl SessionLifecycleManager {
             bundle,
             contact_id.to_string(),
             self.my_user_id.clone(),
-            Some(&PqxdhInput {
+            &PqxdhInput {
                 shared_secret: enc.shared_secret.expose(),
                 kyber_public: &choice.kyber_public,
                 kem_ciphertext: &enc.ciphertext,
                 initiator_kem_identity: &kem_identity,
-            }),
+            },
             now,
         )?;
         opened.ratchet.start_initiator_first_flight(PrekeyHeader {
@@ -188,21 +188,19 @@ impl SessionLifecycleManager {
             remote_identity,
             &message,
             first.one_time_prekey_id,
-            Some(&PqxdhInput {
+            &PqxdhInput {
                 shared_secret: shared.expose(),
                 kyber_public: &kyber_public,
                 kem_ciphertext,
                 initiator_kem_identity: kem_identity,
-            }),
+            },
             now,
         )?;
         opened
             .ratchet
             .answer_initiator_identity(answer.shared_secret.expose(), answer.ciphertext)
             .map_err(|e| format!("KEM_IDENTITY_ANSWER_FAILED: {e}"))?;
-        if kyber_prekey_id != 0 {
-            opened.ratchet.mark_pqxdh_v2(PqAuthentication::Received);
-        }
+        opened.ratchet.mark_pqxdh_v2(PqAuthentication::Received);
 
         // Nothing below fails. The one-time prekeys are burned only here: a damaged or mis-filed
         // carrier must leave them to the right one (`KeyManager::peek_one_time_prekey`).
@@ -228,7 +226,7 @@ impl SessionLifecycleManager {
         remote_identity: &[u8],
         message: &EncryptedRatchetMessage,
         one_time_prekey_id: u32,
-        pq: Option<&PqxdhInput<'_>>,
+        pq: &PqxdhInput<'_>,
         now: u64,
     ) -> Result<(OpenedSession<ClassicSuiteProvider>, Vec<u8>), String> {
         // A one-time prekey we no longer hold (a reset, a reinstall, a key already used) cannot be
@@ -431,8 +429,9 @@ fn pqxdh_offer<'a>(verifying_key: &'a [u8], kyber: &'a KyberBundleKeys) -> Pqxdh
     }
 }
 
-/// Sessions as cores before PQXDH v2 made them: classical X3DH, no header, no first-flight key.
-/// Records of such sessions are still on devices, so tests make them; nothing else does.
+/// Sessions as cores before PQXDH v2 left them: no handshake header, no first-flight key, no mark
+/// of a KEM (`PqHandshake::None`). Records of such sessions are still on devices, so tests make
+/// them. The root key is PQXDH's like any other: how it was derived is not in a record.
 #[cfg(test)]
 impl SessionLifecycleManager {
     pub(in crate::orchestration) fn open_classical(
@@ -445,7 +444,7 @@ impl SessionLifecycleManager {
             bundle,
             contact_id.to_string(),
             self.my_user_id.clone(),
-            None,
+            &PqxdhInput::FIXED,
             self.now_secs(),
         )
         .unwrap();
@@ -460,7 +459,14 @@ impl SessionLifecycleManager {
     ) -> Vec<u8> {
         let now = self.now_secs();
         let (opened, plaintext) = self
-            .ratchet_from_first_message(contact_id, remote_identity, first, 0, None, now)
+            .ratchet_from_first_message(
+                contact_id,
+                remote_identity,
+                first,
+                0,
+                &PqxdhInput::FIXED,
+                now,
+            )
             .unwrap();
         self.install_classical(contact_id, opened);
         plaintext

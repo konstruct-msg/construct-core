@@ -20,9 +20,9 @@
 //! ```text
 //! Alice                                    Bob
 //! -----                                    ---
-//! new_initiator_session(root_key, initiator_state, bob_pub)
+//! new_initiator_session(root_key, ephemeral, bob_pub)
 //!   ↓
-//! ephemeral_priv (from X3DH) → first DH ratchet key
+//! ephemeral_priv (from the handshake) → first DH ratchet key
 //!   ↓
 //! DH(ephemeral_priv, bob_identity) → sending_chain
 //!   ↓
@@ -323,12 +323,12 @@ pub struct PrekeyHeader {
     /// X25519 one-time prekey of the responder (0 = none).
     pub one_time_prekey_id: u32,
     /// The responder's Kyber prekey the ciphertext is for (SPK ids from 1, one-time from
-    /// 1 000 000); 0 = no ML-KEM (a pre-v2 first message).
+    /// 1 000 000).
     pub kyber_prekey_id: u32,
-    /// ML-KEM-1024 ciphertext (1568 bytes); empty when `kyber_prekey_id == 0`.
+    /// ML-KEM-1024 ciphertext (1568 bytes).
     pub kem_ciphertext: Vec<u8>,
     /// The initiator's ML-KEM-1024 identity key (1568 bytes), which the responder pins and answers
-    /// to (`IdentityProof`); empty when `kyber_prekey_id == 0`.
+    /// to (`IdentityProof`); empty in a session recorded before 0.22.0.
     pub kem_identity: Vec<u8>,
 }
 
