@@ -32,7 +32,7 @@ pub(crate) fn open_as_initiator<P: CryptoProvider>(
     now: u64,
 ) -> Result<OpenedSession<P>, String> {
     let (root_key, ephemeral) = x3dh::initiate::<P>(local_identity, remote_bundle, pq)?;
-    let envelope_keys = EnvelopePair::derive(&root_key, &local_user_id, &contact_id);
+    let envelope_keys = EnvelopePair::derive(root_key.expose(), &local_user_id, &contact_id);
     let ratchet = DoubleRatchetSession::new_initiator_session(
         &root_key,
         ephemeral,
@@ -70,7 +70,7 @@ pub(crate) fn open_as_responder<P: CryptoProvider>(
         &P::kem_public_key_from_bytes(first_message.dh_public_key.to_vec()),
         pq,
     )?;
-    let envelope_keys = EnvelopePair::derive(&root_key, &local_user_id, &contact_id);
+    let envelope_keys = EnvelopePair::derive(root_key.expose(), &local_user_id, &contact_id);
     let (ratchet, plaintext) = DoubleRatchetSession::new_responder_session(
         &root_key,
         local_identity,
@@ -146,8 +146,8 @@ mod tests {
             &PqxdhInput::FIXED,
         )
         .unwrap();
-        let to_bob = DirectionKeys::derive(&root, "alice", "bob");
-        let to_alice = DirectionKeys::derive(&root, "bob", "alice");
+        let to_bob = DirectionKeys::derive(root.expose(), "alice", "bob");
+        let to_alice = DirectionKeys::derive(root.expose(), "bob", "alice");
         assert!(a.envelope_keys.send == to_bob && a.envelope_keys.recv == to_alice);
         assert!(b.envelope_keys.send == to_alice && b.envelope_keys.recv == to_bob);
     }

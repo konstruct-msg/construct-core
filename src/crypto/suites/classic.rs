@@ -57,8 +57,8 @@ impl CryptoProvider for ClassicSuiteProvider {
         bytes.into()
     }
 
-    fn aead_key_from_bytes(bytes: Vec<u8>) -> Self::AeadKey {
-        bytes.into()
+    fn aead_key_from_bytes(bytes: SecretBytes) -> Self::AeadKey {
+        bytes
     }
 
     fn signature_public_key_from_bytes(bytes: Vec<u8>) -> Self::SignaturePublicKey {
@@ -127,7 +127,7 @@ impl CryptoProvider for ClassicSuiteProvider {
     fn kem_decapsulate(
         private_key: &Self::KemPrivateKey,
         ciphertext: &[u8],
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<SecretBytes, Error> {
         let pk_slice: &[u8] = private_key.as_ref();
         let bytes: &[u8; 32] = pk_slice
             .try_into()
@@ -146,7 +146,7 @@ impl CryptoProvider for ClassicSuiteProvider {
                 "X25519 peer key is of low order".to_string(),
             ));
         }
-        Ok(shared_secret.to_bytes().to_vec())
+        Ok(SecretBytes::from_slice(shared_secret.as_bytes()))
     }
 
     fn aead_encrypt(
@@ -169,12 +169,17 @@ impl CryptoProvider for ClassicSuiteProvider {
             .map_err(|e| Error::Decryption(e.to_string()))
     }
 
-    fn hkdf_derive_key(salt: &[u8], ikm: &[u8], info: &[u8], len: usize) -> Result<Vec<u8>, Error> {
+    fn hkdf_derive_key(
+        salt: &[u8],
+        ikm: &[u8],
+        info: &[u8],
+        len: usize,
+    ) -> Result<SecretBytes, Error> {
         let hkdf = Hkdf::<Sha256>::new(Some(salt), ikm);
         let mut okm = vec![0u8; len];
         hkdf.expand(info, &mut okm)
             .map_err(|e| Error::KeyDerivation(e.to_string()))?;
-        Ok(okm)
+        Ok(SecretBytes::new(okm))
     }
 
     fn kdf_rk(

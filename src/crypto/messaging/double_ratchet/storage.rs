@@ -119,7 +119,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                 .map(|ex| CfePqPendingExchangeV1 {
                     epoch: ex.epoch,
                     public: ByteBuf::from(ex.keypair.public.as_slice()),
-                    secret: SecretBytes::from_slice(&ex.keypair.secret),
+                    secret: ex.keypair.secret.clone(),
                 }),
             pending_ciphertext: self.pending_pq_ciphertext.as_ref().map(|p| {
                 CfePqPendingCiphertextV2 {
@@ -156,17 +156,17 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                     number: entry.msg_number,
                     chain: entry.dh_pub.as_slice().try_into().ok()?,
                 };
-                let key = P::aead_key_from_bytes(entry.key_bytes.into_vec());
+                let key = P::aead_key_from_bytes(entry.key_bytes);
                 Some((at, key, entry.timestamp))
             })
             .collect();
 
         let mut session = Self {
             suite_id,
-            root_key: P::aead_key_from_bytes(record.rk.into_vec()),
-            sending_chain_key: P::aead_key_from_bytes(record.sck.into_vec()),
+            root_key: P::aead_key_from_bytes(record.rk),
+            sending_chain_key: P::aead_key_from_bytes(record.sck),
             sending_chain_length: record.scl,
-            receiving_chain_key: P::aead_key_from_bytes(record.rck.into_vec()),
+            receiving_chain_key: P::aead_key_from_bytes(record.rck),
             receiving_chain_length: record.rcl,
             dh_ratchet_private: record
                 .dh_priv
@@ -292,7 +292,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             epoch: ex.epoch,
             keypair: PqRatchetKeyPair {
                 public: ex.public.into_vec(),
-                secret: ex.secret.into_vec(),
+                secret: ex.secret,
             },
         });
         self.pending_pq_ciphertext = pq.pending_ciphertext.map(|p| {
@@ -315,7 +315,7 @@ impl PqEpochChains {
     fn to_record(&self) -> CfePqEpochChainsV2 {
         let chain = |c: &PqChain| CfePqChainV2 {
             index: c.index,
-            key: SecretBytes::from_slice(&c.key),
+            key: c.key.clone(),
         };
         CfePqEpochChainsV2 {
             epoch: self.epoch,
@@ -327,7 +327,7 @@ impl PqEpochChains {
     fn from_record(record: CfePqEpochChainsV2) -> Self {
         let chain = |c: CfePqChainV2| PqChain {
             index: c.index,
-            key: c.key.into_vec(),
+            key: c.key,
         };
         PqEpochChains {
             epoch: record.epoch,

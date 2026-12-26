@@ -1,9 +1,9 @@
 //! `CryptoProvider`: the primitives the X25519 handshake and ratchet are written over.
 
-use crate::crypto::Error;
 use crate::crypto::aead_box::NONCE_LEN;
+use crate::crypto::{Error, SecretBytes};
 use core::fmt::Debug;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::ZeroizeOnDrop;
 
 /// The primitives of one cipher suite, fixed at compile time. A session's suite is known only at
 /// run time, so agility does not come from here: `SuiteID` on the wire and in the session record
@@ -11,10 +11,10 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 pub trait CryptoProvider: Clone + Send + Sync + 'static {
     // Associated types for key representation (using Vec<u8> for flexibility)
     type KemPublicKey: AsRef<[u8]> + Debug + Clone + 'static;
-    type KemPrivateKey: AsRef<[u8]> + Debug + Clone + Zeroize + 'static;
+    type KemPrivateKey: AsRef<[u8]> + Debug + Clone + ZeroizeOnDrop + 'static;
     type SignaturePublicKey: AsRef<[u8]> + Debug + Clone + 'static;
-    type SignaturePrivateKey: AsRef<[u8]> + Debug + Clone + 'static;
-    type AeadKey: AsRef<[u8]> + Debug + Clone + Default + Zeroize + ZeroizeOnDrop + 'static;
+    type SignaturePrivateKey: AsRef<[u8]> + Debug + Clone + ZeroizeOnDrop + 'static;
+    type AeadKey: AsRef<[u8]> + Debug + Clone + Default + ZeroizeOnDrop + 'static;
 
     /// Generates a new KEM key pair.
     fn generate_kem_keys() -> Result<(Self::KemPrivateKey, Self::KemPublicKey), Error>;
@@ -30,8 +30,8 @@ pub trait CryptoProvider: Clone + Send + Sync + 'static {
     /// Creates a KEM private key from raw bytes
     fn kem_private_key_from_bytes(bytes: Vec<u8>) -> Self::KemPrivateKey;
 
-    /// Creates an AEAD key from raw bytes
-    fn aead_key_from_bytes(bytes: Vec<u8>) -> Self::AeadKey;
+    /// Creates an AEAD key from derived or stored bytes.
+    fn aead_key_from_bytes(bytes: SecretBytes) -> Self::AeadKey;
 
     /// Creates a Signature public key from raw bytes
     fn signature_public_key_from_bytes(bytes: Vec<u8>) -> Self::SignaturePublicKey;
@@ -62,7 +62,7 @@ pub trait CryptoProvider: Clone + Send + Sync + 'static {
     fn kem_decapsulate(
         private_key: &Self::KemPrivateKey,
         ciphertext: &[u8],
-    ) -> Result<Vec<u8>, Error>;
+    ) -> Result<SecretBytes, Error>;
 
     /// Performs AEAD encryption.
     /// `key`: The symmetric encryption key.
@@ -89,7 +89,12 @@ pub trait CryptoProvider: Clone + Send + Sync + 'static {
     ) -> Result<Vec<u8>, Error>;
 
     /// Derives a key from input key material using HKDF.
-    fn hkdf_derive_key(salt: &[u8], ikm: &[u8], info: &[u8], len: usize) -> Result<Vec<u8>, Error>;
+    fn hkdf_derive_key(
+        salt: &[u8],
+        ikm: &[u8],
+        info: &[u8],
+        len: usize,
+    ) -> Result<SecretBytes, Error>;
 
     /// Derives a root key and a chain key from the current root key and DH output.
     fn kdf_rk(
