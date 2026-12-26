@@ -1,4 +1,8 @@
 use super::PqRatchetWireField;
+use super::pq_ratchet::{
+    PQ_CHAIN_RETENTION, PqAnswer, PqChain, PqEpochChains, PqProposal, PqRatchet, PqSide,
+};
+use super::pq_record::{MLKEM768_PUBLIC_LEN, MLKEM768_SECRET_LEN};
 use super::{
     AD_VERSION_HEADER, AD_VERSION_LEGACY, DoubleRatchetSession, EncryptedRatchetMessage, SuiteID,
 };
@@ -12,6 +16,43 @@ use crate::limits;
 use crate::utils::time::NOW;
 
 type Dr = DoubleRatchetSession<ClassicSuiteProvider>;
+
+impl Dr {
+    fn pq(&self) -> &PqRatchet {
+        self.pq.as_ref().expect("a PQ_RATCHET session")
+    }
+
+    fn pq_mut(&mut self) -> &mut PqRatchet {
+        self.pq.as_mut().expect("a PQ_RATCHET session")
+    }
+}
+
+impl PqRatchet {
+    fn is_proposing(&self) -> bool {
+        matches!(self.side, PqSide::Proposing { .. })
+    }
+
+    fn proposal(&self) -> Option<&PqProposal> {
+        match &self.side {
+            PqSide::Proposing { proposal, .. } => proposal.as_ref(),
+            PqSide::Answering { .. } => None,
+        }
+    }
+
+    fn answer(&self) -> Option<&PqAnswer> {
+        match &self.side {
+            PqSide::Proposing { .. } => None,
+            PqSide::Answering { answer } => answer.as_ref(),
+        }
+    }
+
+    fn turns(&mut self) -> &mut u32 {
+        match &mut self.side {
+            PqSide::Proposing { turns, .. } => turns,
+            PqSide::Answering { .. } => panic!("only the proposing side counts turns"),
+        }
+    }
+}
 
 /// The keys of a responder whose bundle was just used, and the initiator's identity key.
 struct Responder {
@@ -1057,7 +1098,7 @@ fn test_message_that_does_not_decrypt_evicts_no_skipped_key() {
 /// The PQ half keeps the same bound and drops its oldest the same way; a store over the bound
 /// would make the persisted PQ state invalid and the whole of it dropped on load.
 ///
-/// Mutation: make no room in the PQ half (`pq_skipped_keys.make_room`) — the PQ store ends at `limit + 1` and this
+/// Mutation: make no room in the PQ half (`skipped.make_room`) — the PQ store ends at `limit + 1` and this
 /// reddens.
 #[test]
 fn test_full_pq_skipped_store_drops_its_oldest_key_and_stays_loadable() {
@@ -1067,7 +1108,7 @@ fn test_full_pq_skipped_store_drops_its_oldest_key_and_stays_loadable() {
     );
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
     let limit = limits::MAX_SKIPPED_MESSAGES as usize;
-    let epoch = alice.current_pq_epoch;
+    let epoch = alice.pq().current_epoch;
     let sent: Vec<_> = (0..=limit + 1)
         .map(|i| alice.encrypt(format!("msg-{i}").as_bytes(), NOW).unwrap())
         .collect();
@@ -1076,18 +1117,18 @@ fn test_full_pq_skipped_store_drops_its_oldest_key_and_stays_loadable() {
         bob.decrypt(&sent[limit + 1], NOW).unwrap(),
         format!("msg-{}", limit + 1).as_bytes()
     );
-    assert_eq!(bob.pq_skipped_keys.len(), limit);
+    assert_eq!(bob.pq().skipped.len(), limit);
 
     let skipped = alice.encrypt(b"skipped", NOW).unwrap();
     let arriving = alice.encrypt(b"arriving", NOW).unwrap();
     assert_eq!(bob.decrypt(&arriving, NOW).unwrap(), b"arriving");
-    assert_eq!(bob.pq_skipped_keys.len(), limit);
+    assert_eq!(bob.pq().skipped.len(), limit);
 
     let reloaded =
         DoubleRatchetSession::<ClassicSuiteProvider>::from_record(bob.to_record().unwrap(), NOW)
             .unwrap();
-    assert_eq!(reloaded.current_pq_epoch, bob.current_pq_epoch);
-    assert_eq!(reloaded.pq_skipped_keys.len(), limit);
+    assert_eq!(reloaded.pq().current_epoch, bob.pq().current_epoch);
+    assert_eq!(reloaded.pq().skipped.len(), limit);
     assert_eq!(bob.decrypt(&skipped, NOW).unwrap(), b"skipped");
 }
 
@@ -1267,8 +1308,8 @@ fn make_pq_session_pair(alice_uuid: &str, bob_uuid: &str) -> (Dr, Dr) {
 
     let (bob, _) = responder.open(&msg0, alice_uuid, bob_uuid).unwrap();
 
-    assert!(alice.is_pq_initiator, "initiator drives the PQ cadence");
-    assert!(!bob.is_pq_initiator, "responder only answers");
+    assert!(alice.pq().is_proposing(), "initiator drives the PQ cadence");
+    assert!(!bob.pq().is_proposing(), "responder only answers");
     (alice, bob)
 }
 
@@ -1304,28 +1345,34 @@ fn pq_drive_to_epoch(
     let budget = (interval + 4) * epoch;
     for round in 1..=budget {
         pq_round(alice, bob, &format!("drive round {round}"));
-        if alice.current_pq_epoch >= epoch && bob.current_pq_epoch >= epoch {
+        if alice.pq().current_epoch >= epoch && bob.pq().current_epoch >= epoch {
             return round;
         }
     }
     panic!(
         "epoch {epoch} not reached within {budget} rounds \
          (alice at {}, bob at {})",
-        alice.current_pq_epoch, bob.current_pq_epoch
+        alice.pq().current_epoch,
+        bob.pq().current_epoch
     );
 }
 
 /// This side's chain of `epoch` in the initiator→responder direction (`i2r`) or back — its send
 /// chain for its own direction, its receive chain for the other. Provisional (responder, not yet
 /// promoted) chains count.
-fn pq_chain(s: &Dr, epoch: u32, i2r: bool) -> Option<super::PqChain> {
-    let chains = s.pq_chains.iter().find(|c| c.epoch == epoch).or_else(|| {
-        s.pending_pq_ciphertext
-            .as_ref()
-            .filter(|p| p.epoch == epoch)
-            .map(|p| &p.chains)
-    })?;
-    if i2r == s.is_pq_initiator {
+fn pq_chain(s: &Dr, epoch: u32, i2r: bool) -> Option<PqChain> {
+    let chains = s
+        .pq()
+        .chains
+        .iter()
+        .find(|c| c.epoch == epoch)
+        .or_else(|| {
+            s.pq()
+                .answer()
+                .filter(|p| p.epoch == epoch)
+                .map(|p| &p.chains)
+        })?;
+    if i2r == s.pq().is_proposing() {
         chains.send.clone()
     } else {
         Some(chains.recv.clone())
@@ -1333,12 +1380,12 @@ fn pq_chain(s: &Dr, epoch: u32, i2r: bool) -> Option<super::PqChain> {
 }
 
 /// The key a chain yields at `index`; `None` if the chain is already past it.
-fn pq_key_at(mut chain: super::PqChain, index: u32) -> Option<SecretBytes> {
+fn pq_key_at(mut chain: PqChain, index: u32) -> Option<SecretBytes> {
     if chain.index > index {
         return None;
     }
     loop {
-        let (i, key) = Dr::pq_chain_step(&mut chain).ok()?;
+        let (i, key) = chain.step().ok()?;
         if i == index {
             return Some(key);
         }
@@ -1380,8 +1427,8 @@ fn test_pq_ratchet_full_conversation_advances_epochs() {
 
     pq_drive_to_epoch(&mut alice, &mut bob, 2);
 
-    assert_eq!(alice.current_pq_epoch, 2);
-    assert_eq!(bob.current_pq_epoch, 2);
+    assert_eq!(alice.pq().current_epoch, 2);
+    assert_eq!(bob.pq().current_epoch, 2);
     // Epoch 2 sends, and both sides agree on it. Epoch 1 only reads late messages now: neither
     // side can derive another key it would send on it.
     assert_pq_epoch_agrees(&alice, &bob, 2);
@@ -1416,7 +1463,8 @@ fn test_pq_ratchet_secret_participates_in_message_key() {
     // Corrupt Bob's receive chain of epoch 1.
     let original = {
         let chains = bob
-            .pq_chains
+            .pq_mut()
+            .chains
             .iter_mut()
             .find(|c| c.epoch == 1)
             .expect("bob holds epoch 1");
@@ -1432,7 +1480,8 @@ fn test_pq_ratchet_secret_participates_in_message_key() {
 
     // Restore the real chain: the same message must now decrypt (proves the
     // failed attempt rolled back chain state instead of corrupting it).
-    bob.pq_chains
+    bob.pq_mut()
+        .chains
         .iter_mut()
         .find(|c| c.epoch == 1)
         .unwrap()
@@ -1487,11 +1536,11 @@ fn test_pq_ratchet_reordered_delivery_across_epoch_boundary() {
     // Drive until Alice has an exchange in flight (EK pending).
     for round in 1..=(interval + 2) {
         pq_round(&mut alice, &mut bob, &format!("warmup {round}"));
-        if alice.pending_pq_exchange.is_some() {
+        if alice.pq().proposal().is_some() {
             break;
         }
     }
-    assert!(alice.pending_pq_exchange.is_some(), "EK must be in flight");
+    assert!(alice.pq().proposal().is_some(), "EK must be in flight");
 
     // Alice sends m_old (still tagged with the pre-completion epoch, carrying
     // the EK). We withhold it.
@@ -1512,7 +1561,7 @@ fn test_pq_ratchet_reordered_delivery_across_epoch_boundary() {
         Some(PqRatchetWireField::Ciphertext { .. })
     ));
     alice.decrypt(&r_ct, NOW).unwrap();
-    let new_epoch = alice.current_pq_epoch;
+    let new_epoch = alice.pq().current_epoch;
     assert_eq!(new_epoch, old_tag + 1, "alice activated the new epoch");
 
     // Alice's next message is tagged with the new epoch; deliver it first.
@@ -1523,7 +1572,8 @@ fn test_pq_ratchet_reordered_delivery_across_epoch_boundary() {
         b"new epoch, delivered early"
     );
     assert_eq!(
-        bob.current_pq_epoch, new_epoch,
+        bob.pq().current_epoch,
+        new_epoch,
         "first new-epoch tag promotes bob's provisional secret"
     );
 
@@ -1545,11 +1595,11 @@ fn test_pq_ratchet_lost_ek_carrier_healed_by_resend() {
     let interval = limits::PQ_RATCHET_INTERVAL;
     for round in 1..=(interval + 2) {
         pq_round(&mut alice, &mut bob, &format!("warmup {round}"));
-        if alice.pending_pq_exchange.is_some() {
+        if alice.pq().proposal().is_some() {
             break;
         }
     }
-    assert!(alice.pending_pq_exchange.is_some());
+    assert!(alice.pq().proposal().is_some());
 
     // First EK carrier is lost in transit.
     let _lost = alice.encrypt(b"lost in transit", NOW).unwrap();
@@ -1563,10 +1613,14 @@ fn test_pq_ratchet_lost_ek_carrier_healed_by_resend() {
     bob.decrypt(&m2, NOW).unwrap();
     let r = bob.encrypt(b"ct reply", NOW).unwrap();
     alice.decrypt(&r, NOW).unwrap();
-    assert_eq!(alice.current_pq_epoch, 1, "exchange completed despite loss");
+    assert_eq!(
+        alice.pq().current_epoch,
+        1,
+        "exchange completed despite loss"
+    );
 
     pq_round(&mut alice, &mut bob, "post-loss convergence");
-    assert_eq!(bob.current_pq_epoch, 1);
+    assert_eq!(bob.pq().current_epoch, 1);
     assert_pq_epoch_agrees(&alice, &bob, 1);
 }
 
@@ -1581,7 +1635,7 @@ fn test_pq_ratchet_lost_ct_carrier_healed_by_resend() {
     let interval = limits::PQ_RATCHET_INTERVAL;
     for round in 1..=(interval + 2) {
         pq_round(&mut alice, &mut bob, &format!("warmup {round}"));
-        if alice.pending_pq_exchange.is_some() {
+        if alice.pq().proposal().is_some() {
             break;
         }
     }
@@ -1598,10 +1652,10 @@ fn test_pq_ratchet_lost_ct_carrier_healed_by_resend() {
         Some(PqRatchetWireField::Ciphertext { .. })
     ));
     alice.decrypt(&r2, NOW).unwrap();
-    assert_eq!(alice.current_pq_epoch, 1);
+    assert_eq!(alice.pq().current_epoch, 1);
 
     pq_round(&mut alice, &mut bob, "post-ct-loss convergence");
-    assert_eq!(bob.current_pq_epoch, 1);
+    assert_eq!(bob.pq().current_epoch, 1);
     assert_pq_epoch_agrees(&alice, &bob, 1);
 }
 
@@ -1616,7 +1670,7 @@ fn test_pq_ratchet_duplicate_ek_is_idempotent() {
     let interval = limits::PQ_RATCHET_INTERVAL;
     for round in 1..=(interval + 2) {
         pq_round(&mut alice, &mut bob, &format!("warmup {round}"));
-        if alice.pending_pq_exchange.is_some() {
+        if alice.pq().proposal().is_some() {
             break;
         }
     }
@@ -1624,7 +1678,7 @@ fn test_pq_ratchet_duplicate_ek_is_idempotent() {
     let m1 = alice.encrypt(b"ek carrier 1", NOW).unwrap();
     bob.decrypt(&m1, NOW).unwrap();
     let (ct_before, secret_before) = {
-        let p = bob.pending_pq_ciphertext.as_ref().unwrap();
+        let p = bob.pq().answer().unwrap();
         (p.ciphertext.clone(), p.chains.recv.key.clone())
     };
 
@@ -1635,7 +1689,7 @@ fn test_pq_ratchet_duplicate_ek_is_idempotent() {
         Some(PqRatchetWireField::PublicKey { .. })
     ));
     bob.decrypt(&m2, NOW).unwrap();
-    let p = bob.pending_pq_ciphertext.as_ref().unwrap();
+    let p = bob.pq().answer().unwrap();
     assert_eq!(
         p.ciphertext, ct_before,
         "duplicate EK must not re-encapsulate"
@@ -1658,7 +1712,7 @@ fn test_pq_ratchet_stale_ct_for_abandoned_keypair_ignored() {
     let interval = limits::PQ_RATCHET_INTERVAL;
     for round in 1..=(interval + 2) {
         pq_round(&mut alice, &mut bob, &format!("warmup {round}"));
-        if alice.pending_pq_exchange.is_some() {
+        if alice.pq().proposal().is_some() {
             break;
         }
     }
@@ -1672,27 +1726,22 @@ fn test_pq_ratchet_stale_ct_for_abandoned_keypair_ignored() {
     // re-proposes the same epoch id with a fresh keypair.
     let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS;
     let later = NOW + max_age + 3600;
-    alice.pq_turns_since_mix = interval - 1;
-    let old_public = alice
-        .pending_pq_exchange
-        .as_ref()
-        .unwrap()
-        .keypair
-        .public
-        .clone();
-    alice.maybe_advance_pq_ratchet(later).unwrap();
-    let new_exchange = alice.pending_pq_exchange.as_ref().expect("re-proposed");
+    *alice.pq_mut().turns() = interval - 1;
+    let old_public = alice.pq().proposal().unwrap().public.clone();
+    alice.pq_mut().dh_turn(later).unwrap();
+    let new_exchange = alice.pq().proposal().expect("re-proposed");
     assert_eq!(new_exchange.epoch, 1, "same epoch id is reused");
-    assert_ne!(new_exchange.keypair.public, old_public, "fresh keypair");
+    assert_ne!(new_exchange.public, old_public, "fresh keypair");
 
     // The stale ciphertext arrives — ek_hash mismatch, must be ignored.
     alice.decrypt(&stale_ct_msg, NOW).unwrap();
     assert_eq!(
-        alice.current_pq_epoch, 0,
+        alice.pq().current_epoch,
+        0,
         "stale CT must not activate an epoch"
     );
     assert!(
-        alice.pending_pq_exchange.is_some(),
+        alice.pq().proposal().is_some(),
         "re-proposed exchange must survive the stale CT"
     );
 
@@ -1702,9 +1751,9 @@ fn test_pq_ratchet_stale_ct_for_abandoned_keypair_ignored() {
     bob.decrypt(&m_new_ek, NOW).unwrap();
     let r_new_ct = bob.encrypt(b"fresh ct", NOW).unwrap();
     alice.decrypt(&r_new_ct, NOW).unwrap();
-    assert_eq!(alice.current_pq_epoch, 1);
+    assert_eq!(alice.pq().current_epoch, 1);
     pq_round(&mut alice, &mut bob, "post-reproposal convergence");
-    assert_eq!(bob.current_pq_epoch, 1);
+    assert_eq!(bob.pq().current_epoch, 1);
     assert_pq_epoch_agrees(&alice, &bob, 1);
 }
 
@@ -1729,7 +1778,7 @@ fn test_pq_ratchet_malformed_field_does_not_block_classical() {
         "classical content must be delivered despite the bad PQ field"
     );
     assert!(
-        bob.pending_pq_ciphertext.is_none(),
+        bob.pq().answer().is_none(),
         "garbage must not create provisional state"
     );
 }
@@ -1738,23 +1787,21 @@ fn test_pq_ratchet_malformed_field_does_not_block_classical() {
 /// sparse ratchet is strictly opt-in via `suite_id == PQ_RATCHET`.
 #[test]
 fn test_pq_ratchet_noop_on_non_pq_ratchet_suite() {
-    let (mut alice, _bob) = make_session_pair(
+    let (alice, _bob) = make_session_pair(
         "aaaaaaaa-0000-4000-8000-0000000000a1",
         "bbbbbbbb-0000-4000-8000-0000000000a2",
     );
     assert_eq!(alice.suite_id, SuiteID::CLASSIC);
 
-    for _ in 0..100 {
-        alice.maybe_advance_pq_ratchet(NOW).unwrap();
-    }
-
-    assert_eq!(
-        alice.pq_turns_since_mix, 0,
-        "counter must never advance off PQ_RATCHET"
+    assert!(alice.pq.is_none());
+    let mut record = alice.to_record().unwrap();
+    assert!(record.pqr.is_none());
+    assert!(reloaded(record.clone()).pq.is_none());
+    record.pqr = Some(PqRatchet::proposing(NOW).to_record());
+    assert!(
+        reloaded(record).pq.is_none(),
+        "a PQ state is not for this suite"
     );
-    assert!(alice.pending_pq_exchange.is_none());
-    assert!(alice.pending_pq_ciphertext.is_none());
-    assert_eq!(alice.current_pq_epoch, 0);
 }
 
 /// Single-initiator discipline: the responder never starts an exchange no
@@ -1769,7 +1816,7 @@ fn test_pq_ratchet_responder_never_initiates() {
     for round in 1..=(interval * 2) {
         pq_round(&mut alice, &mut bob, &format!("round {round}"));
         assert!(
-            bob.pending_pq_exchange.is_none(),
+            bob.pq().proposal().is_none(),
             "responder must never generate an EK proposal"
         );
     }
@@ -1784,20 +1831,21 @@ fn test_pq_ratchet_cadence_fires_after_default_interval() {
     );
     let interval = limits::PQ_RATCHET_INTERVAL;
 
-    alice.pq_turns_since_mix = interval - 2;
-    alice.maybe_advance_pq_ratchet(NOW).unwrap();
+    *alice.pq_mut().turns() = interval - 2;
+    alice.pq_mut().dh_turn(NOW).unwrap();
     assert!(
-        alice.pending_pq_exchange.is_none(),
+        alice.pq().proposal().is_none(),
         "no exchange before the {interval}th turn"
     );
-    alice.maybe_advance_pq_ratchet(NOW).unwrap();
+    alice.pq_mut().dh_turn(NOW).unwrap();
     let ex = alice
-        .pending_pq_exchange
-        .as_ref()
+        .pq()
+        .proposal()
         .expect("must start an exchange exactly on the interval-th turn");
     assert_eq!(ex.epoch, 1, "first proposal targets epoch 1");
     assert_eq!(
-        alice.pq_turns_since_mix, 0,
+        *alice.pq_mut().turns(),
+        0,
         "counter resets once an exchange starts"
     );
 }
@@ -1810,23 +1858,18 @@ fn test_pq_ratchet_chain_retention_bounded() {
         "aaaaaaaa-0000-4000-8000-0000000000d3",
         "bbbbbbbb-0000-4000-8000-0000000000d4",
     );
-    let last = super::PQ_CHAIN_RETENTION as u32 + 2;
+    let last = PQ_CHAIN_RETENTION as u32 + 2;
     for epoch in 1..=last {
-        let chains = DoubleRatchetSession::<ClassicSuiteProvider>::pq_epoch_chains(
-            &[epoch as u8; 32],
-            epoch,
-            true,
-        )
-        .unwrap();
-        alice.insert_pq_epoch_chains(chains);
+        let chains = PqEpochChains::new(&[epoch as u8; 32], epoch, true);
+        alice.pq_mut().start_epoch(chains, NOW);
     }
-    let kept: Vec<u32> = alice.pq_chains.iter().map(|c| c.epoch).collect();
+    let kept: Vec<u32> = alice.pq().chains.iter().map(|c| c.epoch).collect();
     assert_eq!(kept, [last - 1, last], "oldest evicted");
     assert!(
-        alice.pq_chains[0].send.is_none(),
+        alice.pq().chains[0].send.is_none(),
         "an older epoch no longer sends"
     );
-    assert!(alice.pq_chains[1].send.is_some());
+    assert!(alice.pq().chains[1].send.is_some());
 }
 
 // ── PQ ratchet state persistence (step 3 of the activation sequence) ─────────
@@ -1922,13 +1965,12 @@ fn every_record_field_survives_a_load() {
                 key: key(23),
                 at: now - 2,
             }],
-            pending_exchange: None,
-            pending_ciphertext: Some(CfePqPendingCiphertextV2 {
+            pending_exchange: Some(CfePqPendingExchangeV1 {
                 epoch: 3,
-                ek_hash: vec![24; 8].into(),
-                ciphertext: vec![25; 1088].into(),
-                chains: chains(3, 50, true),
+                public: vec![29; MLKEM768_PUBLIC_LEN].into(),
+                secret: vec![31; MLKEM768_SECRET_LEN].into(),
             }),
+            pending_ciphertext: None,
             pending_since: 26,
             turns_since_mix: 27,
             epoch_since: 28,
@@ -1945,19 +1987,23 @@ fn every_record_field_survives_a_load() {
     assert_eq!(session.sending_chain_length, 11);
     assert_eq!(session.receiving_chain_length, 12);
     assert_eq!(session.previous_sending_length, 13);
-    assert_eq!(session.pq_pending_since, 26);
-    assert_eq!(session.pq_epoch_since, 28);
+    assert_eq!(session.pq().proposal().unwrap().since, 26);
+    assert_eq!(session.pq().epoch_since, 28);
 
-    // The two states a responder's record cannot hold.
+    // What only the other side's record, or one before the first answer, holds.
     let mut record = record;
     record.identity_proof_ciphertext = None;
     record.identity_proof_awaiting = true;
     let pq = record.pqr.as_mut().unwrap();
-    pq.pending_ciphertext = None;
-    pq.pending_exchange = Some(CfePqPendingExchangeV1 {
+    pq.is_initiator = false;
+    pq.turns_since_mix = 0;
+    pq.pending_since = 0;
+    pq.pending_exchange = None;
+    pq.pending_ciphertext = Some(CfePqPendingCiphertextV2 {
         epoch: 3,
-        public: vec![29; super::storage::MLKEM768_PUBLIC_LEN].into(),
-        secret: vec![31; super::storage::MLKEM768_SECRET_LEN].into(),
+        ek_hash: vec![24; 8].into(),
+        ciphertext: vec![25; 1088].into(),
+        chains: chains(3, 50, true),
     });
     let session = Dr::from_record(record.clone(), NOW).unwrap();
     assert!(session.to_record().unwrap() == record);
@@ -1975,7 +2021,7 @@ fn a_restored_session_reads_a_delayed_message() {
     let ahead = alice.encrypt(b"ahead", NOW).unwrap();
     assert_eq!(bob.decrypt(&ahead, NOW).unwrap(), b"ahead");
     assert_eq!(bob.skipped_keys.len(), 8);
-    assert_eq!(bob.pq_skipped_keys.len(), 8);
+    assert_eq!(bob.pq().skipped.len(), 8);
     let mut restored = cfe_round_trip(&bob);
     assert_eq!(restored.decrypt(&late, NOW).unwrap(), b"delayed");
     let reply = restored.encrypt(b"continued", NOW).unwrap();
@@ -2016,10 +2062,7 @@ fn no_skipped_key_is_freed_unwiped() {
     let ahead = alice.encrypt(b"ahead", NOW).unwrap();
     assert_eq!(bob.decrypt(&ahead, NOW).unwrap(), b"ahead");
     let classical = bob.skipped_keys.iter().map(|(_, k, _)| k.expose().to_vec());
-    let pq = bob
-        .pq_skipped_keys
-        .iter()
-        .map(|(_, k, _)| k.expose().to_vec());
+    let pq = bob.pq().skipped.iter().map(|(_, k, _)| k.expose().to_vec());
     let secrets: Vec<Vec<u8>> = classical.chain(pq).collect();
     assert_eq!(secrets.len(), 8, "the gap left four keys in each half");
 
@@ -2035,13 +2078,13 @@ fn no_skipped_key_is_freed_unwiped() {
         assert_eq!(bob.decrypt(&next, NOW).unwrap(), b"next");
     });
     assert_eq!(on_success, 0, "a read message freed skipped keys");
-    assert_eq!((bob.skipped_keys.len(), bob.pq_skipped_keys.len()), (4, 4));
+    assert_eq!((bob.skipped_keys.len(), bob.pq().skipped.len()), (4, 4));
 
     let on_expiry = freed_blocks_holding(&secrets, || {
         bob.drop_expired_skipped_keys(NOW + limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS);
     });
     assert_eq!(on_expiry, 0, "expired skipped keys were freed");
-    assert_eq!((bob.skipped_keys.len(), bob.pq_skipped_keys.len()), (0, 0));
+    assert_eq!((bob.skipped_keys.len(), bob.pq().skipped.len()), (0, 0));
 }
 
 fn dh_output(private: &SecretBytes, public: &[u8]) -> Vec<u8> {
@@ -2110,7 +2153,7 @@ fn a_message_frees_none_of_its_keys_unwiped() {
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
 
     let mut ahead = alice.clone();
-    let (epoch, _, pq_key) = ahead.pq_send_key().unwrap();
+    let (epoch, _, pq_key) = ahead.pq_mut().send_key().unwrap();
     assert_ne!(epoch, 0, "the message has a post-quantum key");
     let pq_key = pq_key.unwrap();
     let (ratchet_key, _) = ClassicSuiteProvider::kdf_ck(&ahead.sending_chain_key).unwrap();
@@ -2157,20 +2200,17 @@ fn test_pq_ratchet_state_survives_cfe_round_trip_mid_exchange() {
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
     for round in 1..=(interval + 2) {
         pq_round(&mut alice, &mut bob, &format!("toward epoch 2, {round}"));
-        if alice.pending_pq_exchange.is_some() {
+        if alice.pq().proposal().is_some() {
             break;
         }
     }
-    assert!(alice.pending_pq_exchange.is_some(), "epoch-2 EK in flight");
+    assert!(alice.pq().proposal().is_some(), "epoch-2 EK in flight");
 
     // Deliver the EK so Bob holds the provisional epoch-2 secret (unpromoted).
     let m_ek = alice.encrypt(b"ek carrier before snapshot", NOW).unwrap();
     bob.decrypt(&m_ek, NOW).unwrap();
-    assert!(
-        bob.pending_pq_ciphertext.is_some(),
-        "provisional CT pending"
-    );
-    assert_eq!(bob.current_pq_epoch, 1, "not yet promoted");
+    assert!(bob.pq().answer().is_some(), "provisional CT pending");
+    assert_eq!(bob.pq().current_epoch, 1, "not yet promoted");
 
     // Snapshot + restore BOTH sides through the full CFE path.
     let mut alice2 = cfe_round_trip(&alice);
@@ -2179,19 +2219,19 @@ fn test_pq_ratchet_state_survives_cfe_round_trip_mid_exchange() {
     drop(bob);
 
     assert!(
-        alice2.is_pq_initiator,
+        alice2.pq().is_proposing(),
         "initiator role must survive restore"
     );
-    assert!(!bob2.is_pq_initiator);
-    assert_eq!(alice2.current_pq_epoch, 1);
-    assert_eq!(bob2.current_pq_epoch, 1);
+    assert!(!bob2.pq().is_proposing());
+    assert_eq!(alice2.pq().current_epoch, 1);
+    assert_eq!(bob2.pq().current_epoch, 1);
     assert_pq_epoch_agrees(&alice2, &bob2, 1);
     assert!(
-        alice2.pending_pq_exchange.is_some(),
+        alice2.pq().proposal().is_some(),
         "in-flight exchange survives"
     );
     assert!(
-        bob2.pending_pq_ciphertext.is_some(),
+        bob2.pq().answer().is_some(),
         "provisional secret + ciphertext survive (the critical field)"
     );
 
@@ -2203,7 +2243,8 @@ fn test_pq_ratchet_state_survives_cfe_round_trip_mid_exchange() {
     ));
     alice2.decrypt(&r_ct, NOW).unwrap();
     assert_eq!(
-        alice2.current_pq_epoch, 2,
+        alice2.pq().current_epoch,
+        2,
         "restored initiator completed epoch 2"
     );
 
@@ -2213,7 +2254,7 @@ fn test_pq_ratchet_state_survives_cfe_round_trip_mid_exchange() {
         bob2.decrypt(&m_tag2, NOW).unwrap(),
         b"tagged 2 after restore"
     );
-    assert_eq!(bob2.current_pq_epoch, 2, "restored responder promoted");
+    assert_eq!(bob2.pq().current_epoch, 2, "restored responder promoted");
     assert_pq_epoch_agrees(&alice2, &bob2, 2);
 
     // Cadence survives restore: the restored pair reaches epoch 3 unassisted.
@@ -2236,8 +2277,8 @@ fn test_pq_ratchet_blob_without_pqr_restores_degraded() {
     cfe.pqr = None; // simulate a pre-persistence blob
 
     let mut bob2 = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe, NOW).unwrap();
-    assert_eq!(bob2.current_pq_epoch, 0, "PQ state reset");
-    assert!(bob2.pending_pq_ciphertext.is_none());
+    assert_eq!(bob2.pq().current_epoch, 0, "PQ state reset");
+    assert!(bob2.pq().answer().is_none());
 
     // Epoch-tagged traffic fails loudly (no silent downgrade)…
     let tagged = alice.encrypt(b"tagged 1", NOW).unwrap();
@@ -2308,10 +2349,11 @@ fn test_pq_ratchet_corrupted_state_dropped_on_restore() {
     cfe.pqr.as_mut().unwrap().chains[0].recv.key = crate::crypto::SecretBytes::from(vec![0u8; 5]);
     let restored = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe, NOW).unwrap();
     assert_eq!(
-        restored.current_pq_epoch, 0,
+        restored.pq().current_epoch,
+        0,
         "corrupted state must be dropped"
     );
-    assert!(restored.pq_chains.is_empty());
+    assert!(restored.pq().chains.is_empty());
 
     // Corrupt variant 2: pending-exchange epoch violating the current+1 invariant.
     let mut cfe = alice.to_record().unwrap();
@@ -2321,8 +2363,8 @@ fn test_pq_ratchet_corrupted_state_dropped_on_restore() {
         secret: crate::crypto::SecretBytes::from(vec![0u8; 2400]),
     });
     let restored = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(cfe, NOW).unwrap();
-    assert_eq!(restored.current_pq_epoch, 0);
-    assert!(restored.pending_pq_exchange.is_none());
+    assert_eq!(restored.pq().current_epoch, 0);
+    assert!(restored.pq().proposal().is_none());
 }
 
 // ── PQR-2: one PQ key per message ─────────────────────────────────────────────
@@ -2334,7 +2376,7 @@ fn test_pq_ratchet_corrupted_state_dropped_on_restore() {
 /// anything that yields its PQ key again — no chain at or before its index, no skipped key for
 /// it. Under suite 3 the epoch secret stayed for four epochs and derived every such key.
 ///
-/// Mutation: stop advancing the receive chain in `pq_receive_key` (return a key without
+/// Mutation: stop advancing the receive chain in `receive_key` (return a key without
 /// stepping) — the key is still derivable and this reddens.
 #[test]
 fn test_pqr2_a_read_message_key_is_gone_from_both_sides() {
@@ -2343,7 +2385,7 @@ fn test_pqr2_a_read_message_key_is_gone_from_both_sides() {
         "bbbbbbbb-0000-4000-8000-0000000001a2",
     );
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
-    let epoch = alice.current_pq_epoch;
+    let epoch = alice.pq().current_epoch;
 
     let before = pq_chain(&alice, epoch, true).expect("alice sends on the epoch");
     let msg = alice.encrypt(b"read once", NOW).unwrap();
@@ -2361,7 +2403,7 @@ fn test_pqr2_a_read_message_key_is_gone_from_both_sides() {
             }
         }
         assert!(
-            !s.pq_skipped_keys.iter().any(|(_, k, _)| k == &used),
+            !s.pq().skipped.iter().any(|(_, k, _)| k == &used),
             "{side} kept the used key as a skipped one"
         );
     }
@@ -2369,7 +2411,8 @@ fn test_pqr2_a_read_message_key_is_gone_from_both_sides() {
     // the position names no state (TODO 298); the replay test below gets the verdict from the DH
     // chain instead.
     let again = bob
-        .pq_receive_key(epoch, msg.pq_key_index, NOW)
+        .pq_mut()
+        .receive_key(epoch, msg.pq_key_index, NOW)
         .unwrap_err();
     assert!(
         !again.starts_with(super::MESSAGE_KEY_CONSUMED),
@@ -2398,16 +2441,13 @@ fn test_pqr2_messages_of_one_epoch_read_in_any_order() {
 
     assert_eq!(bob.decrypt(&m3, NOW).unwrap(), b"three");
     assert_eq!(
-        bob.pq_skipped_keys.len(),
+        bob.pq().skipped.len(),
         2,
         "the two passed-over keys are kept"
     );
     assert_eq!(bob.decrypt(&m1, NOW).unwrap(), b"one");
     assert_eq!(bob.decrypt(&m2, NOW).unwrap(), b"two");
-    assert!(
-        bob.pq_skipped_keys.len() == 0,
-        "each kept key is spent once"
-    );
+    assert!(bob.pq().skipped.len() == 0, "each kept key is spent once");
     pq_round(&mut alice, &mut bob, "after reordering");
 }
 
@@ -2429,7 +2469,7 @@ fn test_pqr2_a_tampered_key_index_is_rejected_and_rolled_back() {
         "a moved index must not decrypt"
     );
     assert!(
-        bob.pq_skipped_keys.len() == 0,
+        bob.pq().skipped.len() == 0,
         "the failed attempt kept nothing"
     );
 
@@ -2453,11 +2493,11 @@ fn test_pqr2_a_tampered_key_index_is_rejected_and_rolled_back() {
 /// order or length changes them — and the wire with them.
 #[test]
 fn test_pqr2_derivations_known_answers() {
-    let chains = Dr::pq_epoch_chains(&[0x42; 32], 1, true).unwrap();
+    let chains = PqEpochChains::new(&[0x42; 32], 1, true);
     let mut send = chains.send.clone().unwrap();
     let recv = chains.recv.clone();
-    let (i0, k0) = Dr::pq_chain_step(&mut send).unwrap();
-    let (i1, k1) = Dr::pq_chain_step(&mut send).unwrap();
+    let (i0, k0) = send.step().unwrap();
+    let (i1, k1) = send.step().unwrap();
     let dr_key = SecretBytes::new(vec![0x07; 32]);
     let mixed = Dr::mix_pq_message_key(&dr_key, Some(&k0)).unwrap();
 
@@ -2473,7 +2513,7 @@ fn test_pqr2_derivations_known_answers() {
     assert_eq!(got, KNOWN_ANSWERS, "a PQR-2 derivation changed");
 
     // The responder's chains are the initiator's, crossed.
-    let other = Dr::pq_epoch_chains(&[0x42; 32], 1, false).unwrap();
+    let other = PqEpochChains::new(&[0x42; 32], 1, false);
     assert_eq!(other.recv.key, chains.send.unwrap().key);
     assert_eq!(other.send.unwrap().key, chains.recv.key);
 }
@@ -2514,7 +2554,7 @@ fn test_pqr2_a_stored_suite_3_session_is_refused() {
 /// never proposes a new epoch. Past `pq_ratchet_max_age_seconds` the initiator's next message
 /// carries a proposal anyway.
 ///
-/// Mutation: drop the age check from `maybe_start_pq_exchange_by_age` — this reddens.
+/// Mutation: drop the age check from `before_send` — this reddens.
 #[test]
 fn test_pqr1_a_one_way_conversation_rekeys_once_the_epoch_is_old() {
     let (mut alice, mut bob) = make_pq_session_pair(
@@ -2550,13 +2590,13 @@ fn test_pqr1_a_one_way_conversation_rekeys_once_the_epoch_is_old() {
     // The exchange completes as any other and restarts the clock.
     let reply = bob.encrypt(b"ct", later).unwrap();
     alice.decrypt(&reply, later).unwrap();
-    assert_eq!(alice.current_pq_epoch, 1);
+    assert_eq!(alice.pq().current_epoch, 1);
     assert!(
-        !alice.pq_epoch_is_old(later),
+        !alice.pq().epoch_is_old(later),
         "a completed epoch is young again"
     );
     assert!(
-        alice.pq_epoch_is_old(later + max_age),
+        alice.pq().epoch_is_old(later + max_age),
         "and ages from there"
     );
 }
@@ -2570,13 +2610,13 @@ fn test_pqr1_the_responder_does_not_propose() {
         "bbbbbbbb-0000-4000-8000-0000000001b4",
     );
     let later = NOW + limits::PQ_RATCHET_MAX_AGE_SECONDS;
-    assert!(bob.pq_epoch_is_old(later));
+    assert!(bob.pq().epoch_is_old(later));
     let m = bob.encrypt(b"responder writes", later).unwrap();
     assert!(!matches!(
         m.pq_ratchet_field,
         Some(PqRatchetWireField::PublicKey { .. })
     ));
-    assert!(bob.pending_pq_exchange.is_none());
+    assert!(bob.pq().proposal().is_none());
 }
 
 /// The case the remaining PQR-1 gap was stated for: only the responder writes. The initiator
@@ -2586,7 +2626,7 @@ fn test_pqr1_the_responder_does_not_propose() {
 /// whoever proposes.
 ///
 /// Mutation: `pq_epoch_is_old` always false — this reddens. (Dropping only the call in
-/// `maybe_start_pq_exchange_by_age` does not: receipts also turn the DH ratchet, and the
+/// `before_send` does not: receipts also turn the DH ratchet, and the
 /// turn-counted path checks the same age.)
 #[test]
 fn test_pqr1_a_responder_only_conversation_rekeys_through_the_initiators_receipts() {
@@ -2608,7 +2648,8 @@ fn test_pqr1_a_responder_only_conversation_rekeys_through_the_initiators_receipt
     }
 
     assert_eq!(
-        alice.current_pq_epoch, 1,
+        alice.pq().current_epoch,
+        1,
         "the initiator activated a new epoch"
     );
     let m = bob.encrypt(b"bob writes on", later).unwrap();
@@ -2627,9 +2668,9 @@ fn test_pqr1_the_epoch_age_survives_restore() {
         "bbbbbbbb-0000-4000-8000-0000000001b6",
     );
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
-    alice.pq_epoch_since = 1_700_000_000;
+    alice.pq_mut().epoch_since = 1_700_000_000;
     let restored = cfe_round_trip(&alice);
-    assert_eq!(restored.pq_epoch_since, 1_700_000_000);
+    assert_eq!(restored.pq().epoch_since, 1_700_000_000);
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -2838,27 +2879,6 @@ fn test_initiator_identity_is_answered_once_and_only_before_sending() {
     );
 }
 
-/// The PQ secret holders print what identifies them and nothing secret.
-///
-/// Mutation: hold either secret as a plain `Vec`, or have the key pair print its public key.
-#[test]
-fn test_pq_secret_holders_debug_names_them_without_their_secret() {
-    use super::{PqChain, PqRatchetKeyPair};
-    let chain = PqChain {
-        index: 3,
-        key: SecretBytes::new(vec![0xAB; 32]),
-    };
-    assert_eq!(
-        format!("{chain:?}"),
-        "PqChain { index: 3, key: SecretBytes(<32 bytes redacted>) }"
-    );
-    let kp = PqRatchetKeyPair {
-        public: vec![1; 8],
-        secret: SecretBytes::new(vec![0xAB; 32]),
-    };
-    assert_eq!(format!("{kp:?}"), "PqRatchetKeyPair { public_len: 8, .. }");
-}
-
 // ── The jump guards bound the work a header can ask for (TODO 302) ───────────────────────────
 //
 // Each guard refuses before any HKDF step; past it the chain-advance loop does up to
@@ -2966,17 +2986,19 @@ fn test_pq_jump_guard_refuses_past_the_limit_only() {
         "bbbbbbbb-0000-4000-8000-000000000036",
     );
     pq_drive_to_epoch(&mut alice, &mut bob, 1);
-    let epoch = alice.current_pq_epoch;
+    let epoch = alice.pq().current_epoch;
     let at = pq_chain(&bob, epoch, true)
         .expect("bob reads the epoch")
         .index;
 
     let over = bob
-        .pq_receive_key(epoch, at + max_jump + 1, NOW)
+        .pq_mut()
+        .receive_key(epoch, at + max_jump + 1, NOW)
         .unwrap_err();
     assert!(over.contains("jump too large"), "{over}");
     assert!(
-        bob.pq_receive_key(epoch, at + max_jump, NOW)
+        bob.pq_mut()
+            .receive_key(epoch, at + max_jump, NOW)
             .unwrap()
             .is_some()
     );
@@ -2998,7 +3020,7 @@ fn test_decrypt_ages_out_skipped_keys_on_the_hundredth_position() {
     let _lost = alice.encrypt(b"lost", NOW).unwrap();
     let read = alice.encrypt(b"read", NOW).unwrap();
     bob.decrypt(&read, NOW).unwrap();
-    let held = |bob: &Dr| (bob.skipped_keys.len(), bob.pq_skipped_keys.len());
+    let held = |bob: &Dr| (bob.skipped_keys.len(), bob.pq().skipped.len());
     assert_eq!(held(&bob), (1, 1));
 
     let week = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS;
@@ -3054,7 +3076,7 @@ fn test_a_message_without_an_ad_version_reads_as_legacy() {
 
 // ── The PQ state survives a reload, or is dropped as corrupt (TODO 302) ──────────────────────
 //
-// `restore_pq_ratchet_state` drops the whole PQ state when `validate_pq_ratchet_state` refuses
+// `load_pq_ratchet` drops the whole PQ state when `PqRatchet::from_record` refuses
 // it, with a log line only: a refusal of a valid state would silently cost every epoch-tagged
 // message after a restart. So: valid states — at the retention bound, at epoch 0 — survive; each
 // broken invariant, alone, is refused.
@@ -3083,28 +3105,24 @@ fn pq_pair_at_epoch(epoch: u32, n: u8) -> (Dr, Dr) {
 fn test_valid_pq_states_survive_a_reload() {
     let (_alice, bob) = pq_pair_at_epoch(3, 1);
     let ser = bob.to_record().unwrap();
-    assert_eq!(
-        ser.pqr.as_ref().unwrap().chains.len(),
-        super::PQ_CHAIN_RETENTION
-    );
-    assert_eq!(reloaded(ser).current_pq_epoch, bob.current_pq_epoch);
+    assert_eq!(ser.pqr.as_ref().unwrap().chains.len(), PQ_CHAIN_RETENTION);
+    assert_eq!(reloaded(ser).pq().current_epoch, bob.pq().current_epoch);
 
     let (alice, _bob) = pq_pair_at_epoch(0, 2);
-    assert!(alice.is_pq_initiator);
+    assert!(alice.pq().is_proposing());
     let back = reloaded(alice.to_record().unwrap());
-    assert!(back.is_pq_initiator, "the epoch-0 state was kept");
+    assert!(back.pq().is_proposing(), "the epoch-0 state was kept");
 }
 
-/// Each broken invariant alone makes the PQ state be dropped on load (epoch back to 0).
+/// Each broken invariant alone makes the PQ state be dropped on load (epoch back to 0), on the
+/// proposing side and on the answering one.
 ///
-/// Mutations: on the chain-epoch check `||` → `&&` (epoch 0 / ahead of current pass) and
-/// `>` → `<` (a held older epoch is refused — the valid-state test reddens); on the current-send
-/// check `>` → `<`/`==` and `&&` → `||`; on the skipped bound `>` → `==`; on the pending
-/// exchange sizes `||` → `&&` — each reddens one case here.
+/// Mutation: drop or weaken any check of `PqRatchet::from_record`, `proposal`, `answer` or
+/// `chain_key` — one case here loads.
 #[test]
 fn test_each_broken_pq_invariant_is_refused_on_load() {
     type Edit = fn(&mut crate::cfe::CfePqRatchetStateV2);
-    let cases: [(&str, Edit); 6] = [
+    let proposing: &[(&str, Edit)] = &[
         ("one epoch more than retention", |pq| {
             let mut extra = pq.chains[0].clone();
             extra.epoch = pq.current_epoch - pq.chains.len() as u32;
@@ -3142,37 +3160,170 @@ fn test_each_broken_pq_invariant_is_refused_on_load() {
                 })
                 .collect();
         }),
-        ("a pending exchange with a short public key", |pq| {
-            pq.pending_ciphertext = None;
-            pq.pending_exchange = Some(crate::cfe::CfePqPendingExchangeV1 {
-                epoch: pq.current_epoch + 1,
-                public: vec![0; super::storage::MLKEM768_PUBLIC_LEN - 1].into(),
-                secret: vec![0; super::storage::MLKEM768_SECRET_LEN].into(),
-            });
+        ("the current epoch without chains", |pq| {
+            pq.chains.pop();
+        }),
+        ("an epoch held twice", |pq| {
+            pq.chains[0] = pq.chains[1].clone();
+        }),
+        ("an older epoch that still sends", |pq| {
+            pq.chains[0].send = Some(pq.chains[0].recv.clone());
+        }),
+        ("a short chain key", |pq| {
+            pq.chains[0].recv.key = vec![1; 31].into();
+        }),
+        ("a short skipped key", |pq| {
+            pq.skipped = vec![crate::cfe::CfePqSkippedKeyV2 {
+                epoch: pq.current_epoch,
+                index: 0,
+                key: vec![1; 31].into(),
+                at: NOW,
+            }];
+        }),
+        ("a proposal with a short public key", |pq| {
+            pq.pending_exchange.as_mut().unwrap().public.pop();
+        }),
+        ("a proposal with a short secret key", |pq| {
+            pq.pending_exchange.as_mut().unwrap().secret = vec![0; MLKEM768_SECRET_LEN - 1].into();
+        }),
+        ("a proposal of the current epoch", |pq| {
+            pq.pending_exchange.as_mut().unwrap().epoch = pq.current_epoch;
+        }),
+        ("a proposal on the answering side", |pq| {
+            pq.is_initiator = false
         }),
     ];
-    let (alice, _bob) = pq_pair_at_epoch(3, 3);
-    let epoch = alice.current_pq_epoch;
-    assert!(epoch >= 3);
-
-    // The control: the same pending exchange with the right sizes is accepted.
-    let mut ok = alice.to_record().unwrap();
-    {
-        let pq = ok.pqr.as_mut().unwrap();
-        pq.pending_ciphertext = None;
-        pq.pending_exchange = Some(crate::cfe::CfePqPendingExchangeV1 {
-            epoch: epoch + 1,
-            public: vec![0; super::storage::MLKEM768_PUBLIC_LEN].into(),
-            secret: vec![0; super::storage::MLKEM768_SECRET_LEN].into(),
-        });
+    let answering: &[(&str, Edit)] = &[
+        ("an answer of the current epoch", |pq| {
+            let answer = pq.pending_ciphertext.as_mut().unwrap();
+            answer.epoch = pq.current_epoch;
+            answer.chains.epoch = pq.current_epoch;
+        }),
+        ("an answer with another epoch's chains", |pq| {
+            pq.pending_ciphertext.as_mut().unwrap().chains.epoch += 1;
+        }),
+        ("a short answer", |pq| {
+            pq.pending_ciphertext.as_mut().unwrap().ciphertext.pop();
+        }),
+        ("an answer that names no key", |pq| {
+            pq.pending_ciphertext.as_mut().unwrap().ek_hash.pop();
+        }),
+        ("an answer with a short chain key", |pq| {
+            pq.pending_ciphertext.as_mut().unwrap().chains.recv.key = vec![1; 31].into();
+        }),
+        ("an answer on the proposing side", |pq| {
+            pq.is_initiator = true
+        }),
+    ];
+    // Both records as they are load: a proposal in flight on one side, its answer on the other.
+    let (mut alice, mut bob) = pq_pair_at_epoch(3, 3);
+    while alice.pq().proposal().is_none() {
+        pq_round(&mut alice, &mut bob, "until a proposal");
     }
-    assert_eq!(reloaded(ok).current_pq_epoch, epoch, "control case loads");
+    let carrier = alice.encrypt(b"proposal", NOW).unwrap();
+    bob.decrypt(&carrier, NOW).unwrap();
+    assert!(bob.pq().answer().is_some());
 
-    for (name, edit) in cases {
-        let mut ser = alice.to_record().unwrap();
-        edit(ser.pqr.as_mut().unwrap());
-        assert_eq!(reloaded(ser).current_pq_epoch, 0, "{name}: must be refused");
+    for (side, cases) in [(&alice, proposing), (&bob, answering)] {
+        let epoch = side.pq().current_epoch;
+        assert!(epoch >= 3);
+        let record = side.to_record().unwrap();
+        assert_eq!(reloaded(record.clone()).pq().current_epoch, epoch);
+        for (name, edit) in cases {
+            let mut record = record.clone();
+            edit(record.pqr.as_mut().unwrap());
+            assert_eq!(
+                reloaded(record).pq().current_epoch,
+                0,
+                "{name}: must be refused"
+            );
+        }
     }
+}
+
+/// Both halves of a DH step move the root key, and by the KDF: a root that stayed would still agree
+/// on both sides, and every message would open.
+///
+/// Mutation: in `next_chain_with`, leave the root key as it was.
+#[test]
+fn every_half_of_a_dh_step_moves_the_root_key() {
+    let (mut alice, _bob) = make_session_pair("alice", "bob");
+    let (_, remote) = ClassicSuiteProvider::generate_kem_keys().unwrap();
+    let before = alice.clone();
+    alice.perform_dh_ratchet(remote.clone(), None, NOW).unwrap();
+
+    let step = |root: &SecretBytes, private: &Option<SecretBytes>| {
+        let shared =
+            ClassicSuiteProvider::kem_decapsulate(private.as_ref().unwrap(), &remote).unwrap();
+        ClassicSuiteProvider::kdf_rk(root, shared.expose()).unwrap()
+    };
+    let (root, receiving) = step(&before.root_key, &before.dh_ratchet_private);
+    let (root, sending) = step(&root, &alice.dh_ratchet_private);
+    assert!(alice.receiving_chain_key == receiving);
+    assert!(alice.sending_chain_key == sending);
+    assert!(alice.root_key == root);
+}
+
+/// The peer that only answers cannot propose: its public key is refused, and our own proposal
+/// stands.
+///
+/// Mutation: take a public key on either side in `message_opened`.
+#[test]
+fn a_proposal_from_the_answering_side_is_refused() {
+    let mut pq = PqRatchet::proposing(NOW);
+    pq.before_send(NOW + limits::PQ_RATCHET_MAX_AGE_SECONDS)
+        .unwrap();
+    let field = pq.outgoing_field();
+    assert!(matches!(
+        field,
+        Some(PqRatchetWireField::PublicKey { epoch: 1, .. })
+    ));
+    assert!(pq.message_opened(0, field.as_ref(), NOW).is_err());
+    assert!(pq.outgoing_field() == field);
+}
+
+/// An exchange step by step, with what a late or forged field does at each one: nothing.
+///
+/// Mutation: in `message_opened`, drop `*epoch <= self.current_epoch` or `p.epoch == *epoch`; in
+/// `receive_key`, drop the check of an index without an epoch.
+#[test]
+fn a_field_of_another_epoch_changes_nothing() {
+    let (mut alice, mut bob) = (PqRatchet::proposing(NOW), PqRatchet::answering(NOW));
+    alice
+        .before_send(NOW + limits::PQ_RATCHET_MAX_AGE_SECONDS)
+        .unwrap();
+    let proposal = alice.outgoing_field();
+    bob.message_opened(0, proposal.as_ref(), NOW).unwrap();
+    let answer = bob.outgoing_field();
+
+    let Some(PqRatchetWireField::Ciphertext { ek_hash, ct, .. }) = answer.clone() else {
+        panic!("bob answers");
+    };
+    let renumbered = PqRatchetWireField::Ciphertext {
+        epoch: 2,
+        ek_hash,
+        ct,
+    };
+    alice.message_opened(0, Some(&renumbered), NOW).unwrap();
+    assert_eq!(alice.current_epoch, 0, "an answer names the epoch proposed");
+    alice.message_opened(0, answer.as_ref(), NOW).unwrap();
+    assert_eq!(alice.current_epoch, 1);
+
+    let (epoch, index, key) = alice.send_key().unwrap();
+    assert!(bob.receive_key(epoch, index, NOW).unwrap() == key);
+    bob.message_opened(epoch, None, NOW).unwrap();
+    assert_eq!(bob.current_epoch, 1);
+    bob.message_opened(0, proposal.as_ref(), NOW).unwrap();
+    assert!(
+        bob.outgoing_field().is_none(),
+        "a late proposal of a completed epoch is not answered"
+    );
+
+    assert!(bob.receive_key(0, 0, NOW).unwrap().is_none());
+    assert!(
+        bob.receive_key(0, 1, NOW).is_err(),
+        "an index without an epoch"
+    );
 }
 
 // ── A repeat from a chain the receiver has left ────────────────────────────────────────────

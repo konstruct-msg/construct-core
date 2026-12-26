@@ -2,9 +2,7 @@
 
 use super::*;
 use crate::cfe::{
-    CfeLeftChainV1, CfePqChainV2, CfePqEpochChainsV2, CfePqPendingCiphertextV2,
-    CfePqPendingExchangeV1, CfePqRatchetStateV2, CfePqSkippedKeyV2, CfePrekeyHeaderV1,
-    CfeSessionStateV1, CfeSkippedKeyEntryV1,
+    CfeLeftChainV1, CfePqRatchetStateV2, CfePrekeyHeaderV1, CfeSessionStateV1, CfeSkippedKeyEntryV1,
 };
 use crate::crypto::SuiteID;
 use crate::crypto::provider::CryptoProvider;
@@ -84,55 +82,12 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                 }
                 _ => None,
             },
-            pqr: self.suite_id.is_pq_ratchet().then(|| self.pq_record()),
+            pqr: self.pq.as_ref().map(PqRatchet::to_record),
             // The ratchet knows only itself; the record's previous states are the lifecycle
             // manager's, which attaches them (`SessionLifecycleManager::export_session_bytes_for`).
             previous: Vec::new(),
             retired: None,
         })
-    }
-
-    fn pq_record(&self) -> CfePqRatchetStateV2 {
-        let mut skipped: Vec<_> = self
-            .pq_skipped_keys
-            .iter()
-            .map(|(at, key, since)| CfePqSkippedKeyV2 {
-                epoch: at.epoch,
-                index: at.index,
-                key: key.clone(),
-                at: since,
-            })
-            .collect();
-        skipped.sort_by_key(|s| (s.epoch, s.index));
-        CfePqRatchetStateV2 {
-            is_initiator: self.is_pq_initiator,
-            current_epoch: self.current_pq_epoch,
-            chains: self
-                .pq_chains
-                .iter()
-                .map(PqEpochChains::to_record)
-                .collect(),
-            skipped,
-            pending_exchange: self
-                .pending_pq_exchange
-                .as_ref()
-                .map(|ex| CfePqPendingExchangeV1 {
-                    epoch: ex.epoch,
-                    public: ByteBuf::from(ex.keypair.public.as_slice()),
-                    secret: ex.keypair.secret.clone(),
-                }),
-            pending_ciphertext: self.pending_pq_ciphertext.as_ref().map(|p| {
-                CfePqPendingCiphertextV2 {
-                    epoch: p.epoch,
-                    ek_hash: ByteBuf::from(p.ek_hash),
-                    ciphertext: ByteBuf::from(p.ciphertext.as_slice()),
-                    chains: p.chains.to_record(),
-                }
-            }),
-            pending_since: self.pq_pending_since,
-            epoch_since: self.pq_epoch_since,
-            turns_since_mix: self.pq_turns_since_mix,
-        }
     }
 
     /// The session a record holds. `previous` and `retired` are the lifecycle manager's and are
@@ -195,19 +150,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                 .pq_handshake
                 .map(PqHandshake::from_u8)
                 .unwrap_or_else(|| PqHandshake::legacy(record.pq_applied)),
-            // The PQ ratchet state is restored below, after validation; these defaults stand for
-            // sessions without one and for a record whose PQ state is refused.
-            pq_turns_since_mix: 0,
-            is_pq_initiator: false,
-            current_pq_epoch: 0,
-            pq_chains: Vec::new(),
-            pq_skipped_keys: SkippedKeys::new(),
-            pending_pq_exchange: None,
-            pending_pq_ciphertext: None,
-            pq_pending_since: 0,
-            // A record without the field reads as an epoch of unknown age: old, so the initiator
-            // proposes a new one on its next send rather than trusting an age it cannot know.
-            pq_epoch_since: 0,
+            pq: load_pq_ratchet(suite_id, record.pqr),
             session_id: hex::encode(&record.session_id),
             contact_id: record.contact_id,
             local_user_id: record.local_uid,
@@ -226,115 +169,30 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             },
         };
 
-        session.restore_pq_record(record.pqr);
-
         // A session dormant for weeks would otherwise carry expired keys in memory until the
         // next 100-message boundary.
         session.drop_expired_skipped_keys(now);
 
         Ok(session)
     }
-
-    /// Restore the sparse-PQ-ratchet sub-state from a record.
-    ///
-    /// Degrade-not-fail: a structurally invalid PQ state (corrupted blob) is
-    /// dropped with a warning instead of failing the whole session restore —
-    /// losing one feature's state beats losing the session. The degraded
-    /// session still decrypts epoch-0 traffic; peer messages tagged with a PQ
-    /// epoch then fail loudly at decrypt ("epoch secret unavailable") rather
-    /// than silently skipping the mix.
-    fn restore_pq_record(&mut self, pq: Option<CfePqRatchetStateV2>) {
-        if !self.suite_id.is_pq_ratchet() {
-            if pq.is_some() {
-                tracing::warn!(
-                    target: "crypto::double_ratchet",
-                    "ignoring PQ ratchet state on a non-PQ-ratchet session blob"
-                );
-            }
-            return;
-        }
-        let Some(pq) = pq else {
-            tracing::warn!(
-                target: "crypto::double_ratchet",
-                "PQ-ratchet session blob without PQ ratchet state (pre-persistence \
-                 build?) — PQ state reset; peer messages tagged with an epoch \
-                 will not decrypt"
-            );
-            return;
-        };
-        if let Err(e) = validate_pq_ratchet_state(&pq) {
-            tracing::warn!(
-                target: "crypto::double_ratchet",
-                "dropping invalid persisted PQ ratchet state: {e}"
-            );
-            return;
-        }
-
-        self.is_pq_initiator = pq.is_initiator;
-        self.current_pq_epoch = pq.current_epoch;
-        self.pq_chains = pq
-            .chains
-            .into_iter()
-            .map(PqEpochChains::from_record)
-            .collect();
-        self.pq_skipped_keys = pq
-            .skipped
-            .into_iter()
-            .map(|s| {
-                let at = PqPosition {
-                    epoch: s.epoch,
-                    index: s.index,
-                };
-                (at, s.key, s.at)
-            })
-            .collect();
-        self.pending_pq_exchange = pq.pending_exchange.map(|ex| PendingPqExchange {
-            epoch: ex.epoch,
-            keypair: PqRatchetKeyPair {
-                public: ex.public.into_vec(),
-                secret: ex.secret,
-            },
-        });
-        self.pending_pq_ciphertext = pq.pending_ciphertext.map(|p| {
-            let mut ek_hash = [0u8; 8];
-            ek_hash.copy_from_slice(&p.ek_hash); // length validated above
-            PendingPqCiphertext {
-                epoch: p.epoch,
-                ek_hash,
-                ciphertext: p.ciphertext.into_vec(),
-                chains: PqEpochChains::from_record(p.chains),
-            }
-        });
-        self.pq_pending_since = pq.pending_since;
-        self.pq_epoch_since = pq.epoch_since;
-        self.pq_turns_since_mix = pq.turns_since_mix;
-    }
 }
 
-impl PqEpochChains {
-    fn to_record(&self) -> CfePqEpochChainsV2 {
-        let chain = |c: &PqChain| CfePqChainV2 {
-            index: c.index,
-            key: c.key.clone(),
-        };
-        CfePqEpochChainsV2 {
-            epoch: self.epoch,
-            send: self.send.as_ref().map(chain),
-            recv: chain(&self.recv),
-        }
-    }
-
-    fn from_record(record: CfePqEpochChainsV2) -> Self {
-        let chain = |c: CfePqChainV2| PqChain {
-            index: c.index,
-            key: c.key,
-        };
-        PqEpochChains {
-            epoch: record.epoch,
-            send: record.send.map(chain),
-            recv: chain(record.recv),
-        }
-    }
+/// The PQ half of a record. One that is missing or refused costs only itself, with a warning: the
+/// session loads at epoch 0 and still reads what the DH ratchet alone keyed. A message that names
+/// an epoch then fails ("has no chain") rather than skipping the mix.
+fn load_pq_ratchet(suite_id: SuiteID, record: Option<CfePqRatchetStateV2>) -> Option<PqRatchet> {
+    let refused = match (suite_id.is_pq_ratchet(), record.map(PqRatchet::from_record)) {
+        (true, Some(Ok(pq))) => return Some(pq),
+        (false, None) => return None,
+        (true, Some(Err(e))) => e,
+        (true, None) => "missing".into(),
+        (false, Some(_)) => format!("not for suite {suite_id}"),
+    };
+    tracing::warn!(
+        target: "crypto::double_ratchet",
+        "stored PQ ratchet state dropped: {refused}"
+    );
+    suite_id.is_pq_ratchet().then(|| PqRatchet::answering(0))
 }
 
 /// Check that a record is the session the caller believes it is loading.
@@ -389,131 +247,3 @@ pub(crate) fn verify_record_identity(
 
 /// `CfeSessionStateV1::ver`: the one record layout this core writes and reads.
 const RECORD_VERSION: u8 = 1;
-
-/// ML-KEM-768 material sizes (bytes) — used to validate restored PQ state.
-pub(super) const MLKEM768_PUBLIC_LEN: usize = 1184;
-pub(super) const MLKEM768_SECRET_LEN: usize = 2400;
-const MLKEM768_CIPHERTEXT_LEN: usize = 1088;
-/// A PQ chain key and a key it yields are 32 bytes (`pq_chain_step`).
-const PQ_CHAIN_KEY_LEN: usize = 32;
-
-/// Structural validation of a persisted PQ ratchet state. These are invariants
-/// the runtime state machine maintains by construction; a blob violating them
-/// is corrupted (or from an incompatible future format) and must not be
-/// applied, since bad epoch secrets produce undecryptable messages anyway.
-fn validate_pq_ratchet_state(pq: &CfePqRatchetStateV2) -> Result<(), String> {
-    if pq.chains.len() > PQ_CHAIN_RETENTION {
-        return Err(format!(
-            "{} epochs' chains exceed retention bound {PQ_CHAIN_RETENTION}",
-            pq.chains.len()
-        ));
-    }
-    let mut seen = std::collections::HashSet::new();
-    for chains in &pq.chains {
-        let epoch = chains.epoch;
-        if epoch == 0 || epoch > pq.current_epoch {
-            return Err(format!(
-                "epoch chains id {epoch} outside (0, current={}]",
-                pq.current_epoch
-            ));
-        }
-        validate_pq_epoch_chains(chains)?;
-        // Only the current epoch still sends.
-        if chains.send.is_some() && epoch != pq.current_epoch {
-            return Err(format!(
-                "epoch {epoch} keeps a send chain behind current {}",
-                pq.current_epoch
-            ));
-        }
-        if !seen.insert(epoch) {
-            return Err(format!("duplicate epoch chains id {epoch}"));
-        }
-    }
-    if pq.current_epoch > 0
-        && !pq
-            .chains
-            .iter()
-            .any(|c| c.epoch == pq.current_epoch && c.send.is_some())
-    {
-        return Err(format!(
-            "current epoch {} has no send chain",
-            pq.current_epoch
-        ));
-    }
-    if pq.skipped.len() > crate::limits::MAX_SKIPPED_MESSAGES as usize {
-        return Err(format!(
-            "{} skipped PQ keys exceed the skipped-key bound",
-            pq.skipped.len()
-        ));
-    }
-    if let Some(bad) = pq.skipped.iter().find(|s| s.key.len() != PQ_CHAIN_KEY_LEN) {
-        return Err(format!(
-            "skipped PQ key {}/{} is {} bytes",
-            bad.epoch,
-            bad.index,
-            bad.key.len()
-        ));
-    }
-    if let Some(ex) = &pq.pending_exchange {
-        // The initiator only ever proposes current + 1 (single exchange in flight).
-        if ex.epoch != pq.current_epoch.saturating_add(1) {
-            return Err(format!(
-                "pending exchange epoch {} != current {} + 1",
-                ex.epoch, pq.current_epoch
-            ));
-        }
-        if ex.public.len() != MLKEM768_PUBLIC_LEN || ex.secret.len() != MLKEM768_SECRET_LEN {
-            return Err(format!(
-                "pending exchange key sizes {}/{} invalid",
-                ex.public.len(),
-                ex.secret.len()
-            ));
-        }
-    }
-    if let Some(ct) = &pq.pending_ciphertext {
-        // Provisional epochs are strictly ahead of the promoted one.
-        if ct.epoch <= pq.current_epoch {
-            return Err(format!(
-                "pending ciphertext epoch {} not ahead of current {}",
-                ct.epoch, pq.current_epoch
-            ));
-        }
-        if ct.ek_hash.len() != 8 {
-            return Err(format!("ek_hash is {} bytes, expected 8", ct.ek_hash.len()));
-        }
-        if ct.ciphertext.len() != MLKEM768_CIPHERTEXT_LEN {
-            return Err(format!(
-                "pending ciphertext is {} bytes",
-                ct.ciphertext.len()
-            ));
-        }
-        if ct.chains.epoch != ct.epoch {
-            return Err(format!(
-                "pending ciphertext epoch {} carries chains of epoch {}",
-                ct.epoch, ct.chains.epoch
-            ));
-        }
-        validate_pq_epoch_chains(&ct.chains)?;
-    }
-    // A pending exchange and a pending ciphertext are mutually exclusive by
-    // the single-initiator discipline (initiator holds only exchanges,
-    // responder only ciphertexts).
-    if pq.pending_exchange.is_some() && pq.pending_ciphertext.is_some() {
-        return Err("both pending exchange and pending ciphertext present".to_string());
-    }
-    Ok(())
-}
-
-fn validate_pq_epoch_chains(chains: &CfePqEpochChainsV2) -> Result<(), String> {
-    let lengths = std::iter::once(&chains.recv).chain(chains.send.as_ref());
-    for chain in lengths {
-        if chain.key.len() != PQ_CHAIN_KEY_LEN {
-            return Err(format!(
-                "epoch {} chain key is {} bytes",
-                chains.epoch,
-                chain.key.len()
-            ));
-        }
-    }
-    Ok(())
-}

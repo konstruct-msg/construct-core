@@ -18,76 +18,24 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         suite_id: SuiteID,
         now: u64,
     ) -> Result<Self, String> {
-        // Derive shared session_id from the raw X3DH root key BEFORE the DR HKDF step.
-        let shared_session_id =
-            derive_shared_session_id::<P>(root_key.expose(), &local_user_id, &contact_id)
-                .map_err(|e| format!("INITIATOR: session_id derivation failed: {}", e))?;
-
-        // Convert root_key bytes to P::AeadKey
-        // ✅ SECURITY: Use dedicated salt for Double Ratchet (different from X3DH)
-        let salt = [0xFE_u8; 32];
-        let root_key_vec = P::hkdf_derive_key(&salt, root_key.expose(), b"InitialRootKey", 32)
-            .map_err(|e| format!("Failed to derive root key: {}", e))?;
-        let root_key_val = P::aead_key_from_bytes(root_key_vec);
-
-        let dh_private = ephemeral;
-        let dh_public = P::from_private_key_to_public_key(&dh_private)
-            .map_err(|e| format!("Failed to derive public key: {}", e))?;
-
-        // Perform DH(alice_ephemeral_priv, bob_identity_pub) → sending_chain
-        let dh_output_secret = P::kem_decapsulate(&dh_private, remote_identity.as_ref())
-            .map_err(|e| format!("Failed to perform DH: {}", e))?;
-
-        let (root_key, chain_key) = P::kdf_rk(&root_key_val, dh_output_secret.expose())
-            .map_err(|e| format!("KDF_RK failed: {}", e))?;
-
-        Ok(Self {
-            suite_id,
+        let pq = suite_id.is_pq_ratchet().then(|| PqRatchet::proposing(now));
+        let mut session = Self::before_first_step(
             root_key,
-            sending_chain_key: chain_key,
-            sending_chain_length: 0,
-            receiving_chain_key: P::AeadKey::default(),
-            receiving_chain_length: 0,
-            dh_ratchet_private: Some(dh_private),
-            dh_ratchet_public: dh_public,
-            remote_dh_public: Some(remote_identity.clone()),
-            previous_sending_length: 0,
-            skipped_keys: SkippedKeys::new(),
-            left_receiving_chains: Vec::new(),
-            prekey_header: None,
-            pq_handshake: PqHandshake::None,
-            pq_turns_since_mix: 0,
-            // Single-initiator discipline: only the DR initiator starts PQ exchanges.
-            is_pq_initiator: suite_id.is_pq_ratchet(),
-            current_pq_epoch: 0,
-            pq_chains: Vec::new(),
-            pq_skipped_keys: SkippedKeys::new(),
-            pending_pq_exchange: None,
-            pending_pq_ciphertext: None,
-            pq_pending_since: 0,
-            pq_epoch_since: now,
-            session_id: shared_session_id,
+            ephemeral,
             contact_id,
             local_user_id,
-            last_ratchet_at: now,
-            peer_ad_version: AD_VERSION_LEGACY,
-            pq_authentication: PqAuthentication::Classic,
-            pq_applied: Some(false),
-            identity_proof: IdentityProof::None,
-        })
+            suite_id,
+            pq,
+            now,
+        )?;
+        session.sending_chain_key = session.next_chain_with(remote_identity)?;
+        session.remote_dh_public = Some(remote_identity.clone());
+        Ok(session)
     }
 
-    /// Создать сессию как получатель (Bob)
-    ///
-    /// Bob вызывает это при получении первого сообщения от Alice.
-    ///
-    /// # Процесс
-    ///
-    /// 1. Извлекает Alice's ephemeral_public из first_message.dh_public_key
-    /// 2. Выполняет DH(bob_identity_priv, alice_ephemeral_pub) → receiving_chain
-    /// 3. Генерирует новую DH пару для отправки
-    /// 4. Выполняет второй DH ratchet для sending_chain
-    /// 5. **Расшифровывает первое сообщение**
+    /// The responder's session, from the root key the handshake made (`x3dh::respond`) and the
+    /// first message. Reading that message is all that opens it: the peer's ratchet key is new, so
+    /// the ordinary DH step runs, from our identity key and the ephemeral key the message carries.
     pub fn new_responder_session(
         root_key: &SecretBytes,
         local_identity: &P::KemPrivateKey,
@@ -96,84 +44,67 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         local_user_id: String,
         now: u64,
     ) -> Result<(Self, Vec<u8>), String> {
-        // Extract Alice's ephemeral public key from first message
-        let remote_dh_public_bytes = &first_message.dh_public_key;
-        let remote_dh_public = Self::bytes_to_kem_public_key(remote_dh_public_bytes)?;
-
-        // Derive shared session_id from the raw X3DH root key BEFORE the DR HKDF step,
-        // so both INITIATOR and RESPONDER compute the same value without a round-trip.
-        let shared_session_id =
-            derive_shared_session_id::<P>(root_key.expose(), &local_user_id, &contact_id)
-                .map_err(|e| format!("RESPONDER: session_id derivation failed: {}", e))?;
-
-        // Convert root_key bytes to P::AeadKey
-        // ✅ SECURITY: Use dedicated salt for Double Ratchet (different from X3DH)
-        let salt = [0xFE_u8; 32];
-        let root_key_vec = P::hkdf_derive_key(&salt, root_key.expose(), b"InitialRootKey", 32)
-            .map_err(|e| format!("Failed to derive root key: {}", e))?;
-        let mut root_key_val = P::aead_key_from_bytes(root_key_vec);
-
-        // Perform DH(bob_identity_priv, alice_ephemeral_pub) → receiving_chain
-        let dh_output = P::kem_decapsulate(local_identity, remote_dh_public.as_ref())
-            .map_err(|e| format!("Failed to perform DH: {}", e))?;
-        let (new_root_key, receiving_chain) = P::kdf_rk(&root_key_val, dh_output.expose())
-            .map_err(|e| format!("KDF_RK failed: {}", e))?;
-        root_key_val = new_root_key;
-
-        // Generate new DH pair for sending
-        let (dh_private, dh_public) =
-            P::generate_kem_keys().map_err(|e| format!("Failed to generate DH keys: {}", e))?;
-
-        // Perform second ratchet for sending chain
-        let dh_output2 = P::kem_decapsulate(&dh_private, remote_dh_public.as_ref())
-            .map_err(|e| format!("Failed to perform DH: {}", e))?;
-        let (final_root_key, sending_chain) = P::kdf_rk(&root_key_val, dh_output2.expose())
-            .map_err(|e| format!("KDF_RK failed: {}", e))?;
-
-        // Валидация suite_id из первого сообщения
         let suite_id = SuiteID::new(first_message.suite_id)
-            .map_err(|e| format!("Invalid suite_id in first message: {}", e))?;
-
-        let mut session = Self {
+            .map_err(|e| format!("Invalid suite_id in first message: {e}"))?;
+        let pq = suite_id.is_pq_ratchet().then(|| PqRatchet::answering(now));
+        let mut session = Self::before_first_step(
+            root_key,
+            local_identity.clone(),
+            contact_id,
+            local_user_id,
             suite_id,
-            root_key: final_root_key,
-            sending_chain_key: sending_chain,
+            pq,
+            now,
+        )?;
+        let plaintext = session.decrypt(first_message, now)?;
+        Ok((session, plaintext))
+    }
+
+    /// What both sides start from: the handshake's root key, no chains, and `private` as the first
+    /// ratchet key.
+    fn before_first_step(
+        root_key: &SecretBytes,
+        private: P::KemPrivateKey,
+        contact_id: String,
+        local_user_id: String,
+        suite_id: SuiteID,
+        pq: Option<PqRatchet>,
+        now: u64,
+    ) -> Result<Self, String> {
+        let session_id =
+            derive_shared_session_id::<P>(root_key.expose(), &local_user_id, &contact_id)?;
+        // A salt of its own, not the handshake's.
+        let ratchet_root =
+            P::hkdf_derive_key(&[0xFE; 32], root_key.expose(), b"InitialRootKey", 32)
+                .map_err(|e| format!("Failed to derive root key: {e}"))?;
+        let public = P::from_private_key_to_public_key(&private)
+            .map_err(|e| format!("Failed to derive public key: {e}"))?;
+
+        Ok(Self {
+            suite_id,
+            root_key: P::aead_key_from_bytes(ratchet_root),
+            sending_chain_key: P::AeadKey::default(),
             sending_chain_length: 0,
-            receiving_chain_key: receiving_chain,
+            receiving_chain_key: P::AeadKey::default(),
             receiving_chain_length: 0,
-            dh_ratchet_private: Some(dh_private),
-            dh_ratchet_public: dh_public,
-            remote_dh_public: Some(remote_dh_public),
+            dh_ratchet_private: Some(private),
+            dh_ratchet_public: public,
+            remote_dh_public: None,
             previous_sending_length: 0,
             skipped_keys: SkippedKeys::new(),
             left_receiving_chains: Vec::new(),
             prekey_header: None,
             pq_handshake: PqHandshake::None,
-            pq_turns_since_mix: 0,
-            is_pq_initiator: false,
-            current_pq_epoch: 0,
-            pq_chains: Vec::new(),
-            pq_skipped_keys: SkippedKeys::new(),
-            pending_pq_exchange: None,
-            pending_pq_ciphertext: None,
-            pq_pending_since: 0,
-            pq_epoch_since: now,
-            session_id: shared_session_id,
-            contact_id: contact_id.clone(),
+            pq,
+            session_id,
+            contact_id,
             local_user_id,
             last_ratchet_at: now,
             peer_ad_version: AD_VERSION_LEGACY,
             pq_authentication: PqAuthentication::Classic,
             pq_applied: Some(false),
             identity_proof: IdentityProof::None,
-        };
-
-        // КРИТИЧЕСКИ ВАЖНО: Расшифровываем первое сообщение!
-        // Bob должен прочитать первое сообщение чтобы получить plaintext.
-
-        let plaintext = session.decrypt(first_message, now)?;
-
-        Ok((session, plaintext))
+        })
     }
 
     /// Зашифровать сообщение
@@ -194,12 +125,13 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         let padded_plaintext =
             pad_message_default(plaintext).map_err(|e| format!("Padding failed: {}", e))?;
 
-        // PQ-ratchet suite: hybridize the DR message key with the next key of the current
-        // epoch's send chain, and name both (epoch, index) so the receiver takes the same key
-        // (see pq_send_key, mix_pq_message_key).
-        // PQR-1 first: an epoch past its age gets a proposal on this very message.
-        self.maybe_start_pq_exchange_by_age(now)?;
-        let (pq_message_epoch, pq_key_index, pq_key) = self.pq_send_key()?;
+        let (pq_message_epoch, pq_key_index, pq_key) = match &mut self.pq {
+            Some(pq) => {
+                pq.before_send(now)?;
+                pq.send_key()?
+            }
+            None => (0, 0, None),
+        };
 
         let (message_key, next_chain_key) =
             P::kdf_ck(&self.sending_chain_key).map_err(|e| format!("KDF (CK) failed: {}", e))?;
@@ -234,7 +166,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         let session_id_bytes: Vec<u8> = hex::decode(&self.session_id)
             .map_err(|_| "AEAD encrypt: the session id is not hex — the session is corrupt")?;
         let ad_version = self.ad_send_version();
-        let pq_ratchet_field = self.take_outgoing_pq_field();
+        let pq_ratchet_field = self.pq.as_ref().and_then(PqRatchet::outgoing_field);
         let identity_proof_ciphertext = match &self.identity_proof {
             IdentityProof::Answered { ciphertext } => Some(ciphertext.clone()),
             _ => None,
@@ -257,22 +189,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             },
         );
 
-        // Prefixes, at debug, as `try_aead_decrypt` logs: the session id is an AD component and
-        // the one secret standing between a forged first message and the initiator's empty
-        // receiving chain. Until 2026-10-20 all three identifiers were written whole, at info,
-        // on every message (TODO 198).
-
         let ciphertext = P::aead_encrypt(&message_key, &nonce, &padded_plaintext, &associated_data)
             .map_err(|e| format!("Encryption failed: {}", e))?;
-
-        // Counter invariant: one encrypt consumes exactly one sending-chain slot. If this ever
-        // fails, the sending counter and the emitted message_number have diverged → the peer
-        // will derive the wrong message key → desync.
-        debug_assert_eq!(
-            self.sending_chain_length,
-            message_number + 1,
-            "encrypt must advance the sending chain by exactly one message"
-        );
 
         Ok(EncryptedRatchetMessage {
             dh_public_key,
@@ -378,9 +296,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             chain: encrypted.dh_public_key,
         };
         if let Some(key) = self.skipped_keys.take(position) {
-            let plaintext = self.decrypt_with_key(&key, encrypted, now)?;
-            self.commit_pq_post_decrypt(encrypted, now);
-            return Ok(plaintext);
+            return self.decrypt_with_key(&key, encrypted, now);
         }
 
         let needs_ratchet = self
@@ -402,8 +318,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                 self.skip_receiving_keys(old_chain, encrypted.previous_chain_length, 0, now)?;
                 self.remember_left_chain(old_chain.to_vec());
             }
-            let remote_dh_public = Self::bytes_to_kem_public_key(&encrypted.dh_public_key)?;
-            self.perform_dh_ratchet(&remote_dh_public, identity_secret, now)?;
+            let remote_dh_public = P::kem_public_key_from_bytes(encrypted.dh_public_key.to_vec());
+            self.perform_dh_ratchet(remote_dh_public, identity_secret, now)?;
         }
 
         // 3. Up to the message's own key. A full store drops its oldest keys — including any just
@@ -416,7 +332,6 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         let key = self.next_receiving_key()?;
 
         let plaintext = self.decrypt_with_key(&key, encrypted, now)?;
-        self.commit_pq_post_decrypt(encrypted, now);
         if needs_ratchet {
             self.complete_identity_proof();
         }
