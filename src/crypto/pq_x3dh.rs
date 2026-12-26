@@ -13,7 +13,7 @@
 //! - Encapsulation (sender side of handshake)
 //! - Decapsulation (receiver side of handshake)
 //!
-//! The handshake itself is the core's (`handshake::pqxdh`, driven by the orchestrator); the
+//! The handshake itself is the core's (`handshake::x3dh`, driven by the orchestrator); the
 //! encapsulate/decapsulate primitives are exported over UniFFI for history transfer, which seals
 //! to a peer's Kyber SPK on its own.
 

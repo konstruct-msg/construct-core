@@ -7,7 +7,8 @@
 //! 4. Cleanup old skipped keys
 //! 5. Session desync detection
 
-use construct_core::crypto::handshake::x3dh::{X3DHProtocol, X3DHPublicKeyBundle};
+use construct_core::crypto::handshake::PqxdhInput;
+use construct_core::crypto::handshake::x3dh::{self, X3DHPublicKeyBundle};
 use construct_core::crypto::keys::build_prologue;
 use construct_core::crypto::messaging::double_ratchet::DoubleRatchetSession;
 use construct_core::crypto::suites::classic::ClassicSuiteProvider;
@@ -17,6 +18,14 @@ type Provider = ClassicSuiteProvider;
 
 /// Everything happens at one moment: no test here is about age.
 const NOW: u64 = 1_800_000_000;
+
+/// The KEM's outcome, as both sides would hold it: nothing here is about the handshake.
+const KEM: PqxdhInput<'static> = PqxdhInput {
+    shared_secret: &[2; 32],
+    kyber_public: &[3; 1568],
+    kem_ciphertext: &[4; 1568],
+    initiator_kem_identity: &[5; 1568],
+};
 
 /// Создать две сессии Alice <-> Bob после X3DH handshake
 fn setup_sessions() -> (
@@ -54,13 +63,12 @@ fn setup_sessions() -> (
     };
 
     // Alice performs X3DH as initiator
-    let (root_key_alice, initiator_state) =
-        X3DHProtocol::<Provider>::perform_as_initiator(&alice_identity_priv, &bob_bundle, None)
-            .unwrap();
+    let (root_key_alice, ephemeral) =
+        x3dh::initiate::<Provider>(&alice_identity_priv, &bob_bundle, &KEM).unwrap();
 
     let mut alice_session = DoubleRatchetSession::<Provider>::new_initiator_session(
         &root_key_alice,
-        initiator_state,
+        ephemeral,
         &bob_identity_pub,
         "bob".to_string(),
         "alice".to_string(),
@@ -74,13 +82,13 @@ fn setup_sessions() -> (
 
     // Bob performs X3DH as responder
     let alice_ephemeral_pub = Provider::kem_public_key_from_bytes(init_msg.dh_public_key.to_vec());
-    let root_key_bob = X3DHProtocol::<Provider>::perform_as_responder(
+    let root_key_bob = x3dh::respond::<Provider>(
         &bob_identity_priv,
         &bob_signed_prekey_priv,
+        None,
         &alice_identity_pub,
         &alice_ephemeral_pub,
-        None,
-        None,
+        &KEM,
     )
     .unwrap();
 

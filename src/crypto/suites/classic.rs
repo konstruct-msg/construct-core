@@ -224,8 +224,7 @@ mod tests {
     use super::*;
 
     /// The provider's secret types are what the ratchet holds in memory (root, chain and
-    /// skipped message keys, DH and identity privates) and what `InitiatorState` derives
-    /// `Debug` over. They used to be `Vec<u8>`: never wiped, printed in full.
+    /// skipped message keys, DH and identity privates). They used to be `Vec<u8>`: never wiped, printed in full.
     #[test]
     fn secret_types_do_not_print_their_bytes() {
         let (kem_priv, _) = ClassicSuiteProvider::generate_kem_keys().unwrap();

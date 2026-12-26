@@ -2,39 +2,40 @@ use super::PqRatchetWireField;
 use super::{
     AD_VERSION_HEADER, AD_VERSION_LEGACY, DoubleRatchetSession, EncryptedRatchetMessage, SuiteID,
 };
-use crate::crypto::handshake::x3dh::X3DHProtocol;
+use crate::crypto::SecretBytes;
+use crate::crypto::handshake::PqxdhInput;
+use crate::crypto::handshake::x3dh::{self, X3DHPublicKeyBundle};
 use crate::crypto::keys::build_prologue;
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::limits;
 use crate::utils::time::NOW;
 
-// ── Shared test helper ────────────────────────────────────────────────────
-//
-// Returns the classic key bundle for "Bob" and the matching private keys.
-// Used by every AD-identity test to avoid repeating boilerplate setup.
-#[allow(clippy::type_complexity)]
-fn make_bob_bundle() -> (
-    crate::crypto::handshake::x3dh::X3DHPublicKeyBundle,
-    <ClassicSuiteProvider as CryptoProvider>::KemPrivateKey, // bob identity priv
-    <ClassicSuiteProvider as CryptoProvider>::KemPrivateKey, // bob SPK priv
-    <ClassicSuiteProvider as CryptoProvider>::KemPublicKey,  // bob identity pub
-) {
-    use crate::crypto::handshake::x3dh::X3DHPublicKeyBundle;
+type Dr = DoubleRatchetSession<ClassicSuiteProvider>;
 
-    let (bob_priv, bob_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bob_spk_priv, bob_spk_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bob_sk, bob_vk) = ClassicSuiteProvider::generate_signature_keys().unwrap();
-    let bob_sig = {
-        let mut msg = build_prologue(SuiteID::CLASSIC);
-        msg.extend_from_slice(bob_spk_pub.as_ref());
-        ClassicSuiteProvider::sign(&bob_sk, &msg).unwrap()
-    };
+/// The keys of a responder whose bundle was just used, and the initiator's identity key.
+struct Responder {
+    identity: SecretBytes,
+    signed_prekey: SecretBytes,
+    initiator_identity: Vec<u8>,
+}
+
+/// The initiator's session, and what the other side needs to open its own from the first message.
+fn initiate(local_id: &str, peer_id: &str, suite: SuiteID) -> (Dr, Responder) {
+    let (local_identity, initiator_identity) = ClassicSuiteProvider::generate_kem_keys().unwrap();
+    let (identity, identity_public) = ClassicSuiteProvider::generate_kem_keys().unwrap();
+    let (signed_prekey, signed_prekey_public) = ClassicSuiteProvider::generate_kem_keys().unwrap();
+    let (signing_key, verifying_key) = ClassicSuiteProvider::generate_signature_keys().unwrap();
+    let signed = [
+        build_prologue(SuiteID::CLASSIC),
+        signed_prekey_public.clone(),
+    ]
+    .concat();
     let bundle = X3DHPublicKeyBundle {
-        identity_public: bob_pub.clone(),
-        signed_prekey_public: bob_spk_pub,
-        signature: bob_sig,
-        verifying_key: bob_vk,
+        identity_public: identity_public.clone(),
+        signed_prekey_public,
+        signature: ClassicSuiteProvider::sign(&signing_key, &signed).unwrap(),
+        verifying_key,
         suite_id: SuiteID::CLASSIC,
         one_time_prekey_public: None,
         one_time_prekey_id: None,
@@ -43,97 +44,64 @@ fn make_bob_bundle() -> (
         kyber_spk_uploaded_at: 0,
         kyber_spk_rotation_epoch: 0,
     };
-    (bundle, bob_priv, bob_spk_priv, bob_pub)
+    let (root_key, ephemeral) =
+        x3dh::initiate::<ClassicSuiteProvider>(&local_identity, &bundle, &PqxdhInput::FIXED)
+            .unwrap();
+    let session = Dr::new_initiator_session(
+        &root_key,
+        ephemeral,
+        &identity_public,
+        peer_id.to_string(),
+        local_id.to_string(),
+        suite,
+        NOW,
+    )
+    .unwrap();
+    let responder = Responder {
+        identity,
+        signed_prekey,
+        initiator_identity,
+    };
+    (session, responder)
+}
+
+impl Responder {
+    /// The responder's session and the first message's plaintext.
+    fn open(
+        &self,
+        first: &EncryptedRatchetMessage,
+        peer_id: &str,
+        local_id: &str,
+    ) -> Result<(Dr, Vec<u8>), String> {
+        let root_key = x3dh::respond::<ClassicSuiteProvider>(
+            &self.identity,
+            &self.signed_prekey,
+            None,
+            &self.initiator_identity,
+            &first.dh_public_key.to_vec(),
+            &PqxdhInput::FIXED,
+        )
+        .unwrap();
+        Dr::new_responder_session(
+            &root_key,
+            &self.identity,
+            first,
+            peer_id.to_string(),
+            local_id.to_string(),
+            NOW,
+        )
+    }
 }
 
 #[test]
 fn test_alice_bob_full_exchange() {
-    use crate::crypto::handshake::x3dh::X3DHPublicKeyBundle;
-
-    // Setup: Alice and Bob both have identity keys
-    let (alice_identity_priv, alice_identity_pub) =
-        ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bob_identity_priv, bob_identity_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-
-    // Bob generates his registration keys
-    let (bob_signed_prekey_priv, bob_signed_prekey_pub) =
-        ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bob_signing_key, bob_verifying_key) =
-        ClassicSuiteProvider::generate_signature_keys().unwrap();
-    let bob_signature = {
-        let prologue = build_prologue(SuiteID::CLASSIC);
-        let mut msg = prologue;
-        msg.extend_from_slice(bob_signed_prekey_pub.as_ref());
-        ClassicSuiteProvider::sign(&bob_signing_key, &msg).unwrap()
-    };
-
-    // Bob's public bundle (what Alice gets from server)
-    let bob_bundle = X3DHPublicKeyBundle {
-        identity_public: bob_identity_pub.clone(),
-        signed_prekey_public: bob_signed_prekey_pub.clone(),
-        signature: bob_signature,
-        verifying_key: bob_verifying_key,
-        suite_id: SuiteID::CLASSIC,
-        one_time_prekey_public: None,
-        one_time_prekey_id: None,
-        spk_uploaded_at: 0,
-        spk_rotation_epoch: 0,
-        kyber_spk_uploaded_at: 0,
-        kyber_spk_rotation_epoch: 0,
-    };
-
-    // Alice performs X3DH as initiator
-    let (root_key_alice, initiator_state) =
-        X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(
-            &alice_identity_priv,
-            &bob_bundle,
-            None,
-        )
-        .unwrap();
-
-    // Alice creates session
-    let mut alice_session = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &root_key_alice,
-        initiator_state,
-        &bob_identity_pub,
-        "bob".to_string(),
-        "alice".to_string(),
-        SuiteID::CLASSIC,
-        NOW,
-    )
-    .unwrap();
+    let (mut alice_session, responder) = initiate("alice", "bob", SuiteID::CLASSIC);
 
     // Alice sends first message
     let plaintext1 = b"Hello Bob!";
     let encrypted1 = alice_session.encrypt(plaintext1, NOW).unwrap();
 
-    // Bob extracts Alice's ephemeral public from first message
-    // and performs X3DH as responder
-    let alice_ephemeral_pub =
-        ClassicSuiteProvider::kem_public_key_from_bytes(encrypted1.dh_public_key.to_vec());
-
-    let root_key_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_identity_priv,
-        &bob_signed_prekey_priv,
-        &alice_identity_pub,
-        &alice_ephemeral_pub,
-        None,
-        None,
-    )
-    .unwrap();
-
-    // Bob creates session from first message
-    // ⚠️ ВАЖНО: new_responder_session теперь возвращает (session, plaintext)
-    let (mut bob_session, decrypted1) =
-        DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-            &root_key_bob,
-            &bob_identity_priv,
-            &encrypted1,
-            "alice".to_string(),
-            "bob".to_string(),
-            NOW,
-        )
-        .unwrap();
+    let (mut bob_session, decrypted1) = responder.open(&encrypted1, "alice", "bob").unwrap();
 
     // Verify first message was decrypted correctly
     assert_eq!(decrypted1, plaintext1);
@@ -149,56 +117,7 @@ fn test_alice_bob_full_exchange() {
 
 #[test]
 fn test_out_of_order_messages() {
-    use crate::crypto::handshake::x3dh::X3DHPublicKeyBundle;
-
-    // Setup session (simplified)
-    let (alice_identity_priv, alice_identity_pub) =
-        ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bob_identity_priv, bob_identity_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-
-    // Bob generates his registration keys
-    let (bob_signed_prekey_priv, bob_signed_prekey_pub) =
-        ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bob_signing_key, bob_verifying_key) =
-        ClassicSuiteProvider::generate_signature_keys().unwrap();
-    let bob_signature = {
-        let prologue = build_prologue(SuiteID::CLASSIC);
-        let mut msg = prologue;
-        msg.extend_from_slice(bob_signed_prekey_pub.as_ref());
-        ClassicSuiteProvider::sign(&bob_signing_key, &msg).unwrap()
-    };
-
-    let bob_bundle = X3DHPublicKeyBundle {
-        identity_public: bob_identity_pub.clone(),
-        signed_prekey_public: bob_signed_prekey_pub.clone(),
-        signature: bob_signature,
-        verifying_key: bob_verifying_key,
-        suite_id: SuiteID::CLASSIC,
-        one_time_prekey_public: None,
-        one_time_prekey_id: None,
-        spk_uploaded_at: 0,
-        spk_rotation_epoch: 0,
-        kyber_spk_uploaded_at: 0,
-        kyber_spk_rotation_epoch: 0,
-    };
-
-    let (root_key, initiator_state) = X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(
-        &alice_identity_priv,
-        &bob_bundle,
-        None,
-    )
-    .unwrap();
-
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &root_key,
-        initiator_state,
-        &bob_identity_pub,
-        "bob".to_string(),
-        "alice".to_string(),
-        SuiteID::CLASSIC,
-        NOW,
-    )
-    .unwrap();
+    let (mut alice, responder) = initiate("alice", "bob", SuiteID::CLASSIC);
 
     // Alice sends 3 messages
     let msg1 = alice.encrypt(b"Message 1", NOW).unwrap();
@@ -206,29 +125,7 @@ fn test_out_of_order_messages() {
     let msg3 = alice.encrypt(b"Message 3", NOW).unwrap();
 
     // Bob receives messages out of order: 1, 3, 2
-    let alice_ephemeral_pub =
-        ClassicSuiteProvider::kem_public_key_from_bytes(msg1.dh_public_key.to_vec());
-
-    let root_key_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_identity_priv,
-        &bob_signed_prekey_priv,
-        &alice_identity_pub,
-        &alice_ephemeral_pub,
-        None,
-        None,
-    )
-    .unwrap();
-
-    // ⚠️ ВАЖНО: new_responder_session теперь возвращает (session, plaintext первого сообщения)
-    let (mut bob, dec1) = DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-        &root_key_bob,
-        &bob_identity_priv,
-        &msg1,
-        "alice".to_string(),
-        "bob".to_string(),
-        NOW,
-    )
-    .unwrap();
+    let (mut bob, dec1) = responder.open(&msg1, "alice", "bob").unwrap();
 
     // Verify first message was decrypted
     assert_eq!(dec1, b"Message 1");
@@ -246,71 +143,11 @@ fn test_out_of_order_messages() {
 /// allowing subsequent valid messages to still be decrypted.
 #[test]
 fn test_decrypt_rollback_on_failure() {
-    use crate::crypto::handshake::x3dh::X3DHPublicKeyBundle;
-
-    let (alice_priv, alice_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bob_priv, bob_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-
-    let (bob_spk_priv, bob_spk_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bob_signing, bob_verifying) = ClassicSuiteProvider::generate_signature_keys().unwrap();
-    let bob_sig = {
-        let prologue = build_prologue(SuiteID::CLASSIC);
-        let mut msg = prologue;
-        msg.extend_from_slice(bob_spk_pub.as_ref());
-        ClassicSuiteProvider::sign(&bob_signing, &msg).unwrap()
-    };
-
-    let bob_bundle = X3DHPublicKeyBundle {
-        identity_public: bob_pub.clone(),
-        signed_prekey_public: bob_spk_pub.clone(),
-        signature: bob_sig,
-        verifying_key: bob_verifying,
-        suite_id: SuiteID::CLASSIC,
-        one_time_prekey_public: None,
-        one_time_prekey_id: None,
-        spk_uploaded_at: 0,
-        spk_rotation_epoch: 0,
-        kyber_spk_uploaded_at: 0,
-        kyber_spk_rotation_epoch: 0,
-    };
-
-    let (rk_alice, init_state) =
-        X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(&alice_priv, &bob_bundle, None)
-            .unwrap();
-
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &rk_alice,
-        init_state,
-        &bob_pub,
-        "bob".to_string(),
-        "alice".to_string(),
-        SuiteID::CLASSIC,
-        NOW,
-    )
-    .unwrap();
+    let (mut alice, responder) = initiate("alice", "bob", SuiteID::CLASSIC);
 
     let msg0 = alice.encrypt(b"Init", NOW).unwrap();
 
-    let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
-    let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_priv,
-        &bob_spk_priv,
-        &alice_pub,
-        &alice_eph,
-        None,
-        None,
-    )
-    .unwrap();
-
-    let (mut bob, _) = DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-        &rk_bob,
-        &bob_priv,
-        &msg0,
-        "alice".to_string(),
-        "bob".to_string(),
-        NOW,
-    )
-    .unwrap();
+    let (mut bob, _) = responder.open(&msg0, "alice", "bob").unwrap();
 
     // Bob sends a valid reply
     let reply = bob.encrypt(b"Real reply", NOW).unwrap();
@@ -332,66 +169,11 @@ fn test_decrypt_rollback_on_failure() {
 fn test_max_message_jump_dos_guard() {
     // Verify that a message with a forward jump exceeding max_message_jump is
     // rejected immediately — before any HKDF work is done — preventing CPU DoS.
-    use crate::crypto::handshake::x3dh::{X3DHProtocol, X3DHPublicKeyBundle};
-    use crate::crypto::keys::build_prologue;
 
-    let (alice_priv, alice_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bob_priv, bob_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bob_spk_priv, bob_spk_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bob_sk, bob_vk) = ClassicSuiteProvider::generate_signature_keys().unwrap();
-    let sig = {
-        let mut msg = build_prologue(SuiteID::CLASSIC);
-        msg.extend_from_slice(bob_spk_pub.as_ref());
-        ClassicSuiteProvider::sign(&bob_sk, &msg).unwrap()
-    };
-    let bundle = X3DHPublicKeyBundle {
-        identity_public: bob_pub.clone(),
-        signed_prekey_public: bob_spk_pub,
-        signature: sig,
-        verifying_key: bob_vk,
-        suite_id: SuiteID::CLASSIC,
-        one_time_prekey_public: None,
-        one_time_prekey_id: None,
-        spk_uploaded_at: 0,
-        spk_rotation_epoch: 0,
-        kyber_spk_uploaded_at: 0,
-        kyber_spk_rotation_epoch: 0,
-    };
-
-    let (rk, init_state) =
-        X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(&alice_priv, &bundle, None)
-            .unwrap();
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &rk,
-        init_state,
-        &bob_pub,
-        "bob".to_string(),
-        "alice".to_string(),
-        SuiteID::CLASSIC,
-        NOW,
-    )
-    .unwrap();
+    let (mut alice, responder) = initiate("alice", "bob", SuiteID::CLASSIC);
 
     let msg0 = alice.encrypt(b"Hi", NOW).unwrap();
-    let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
-    let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_priv,
-        &bob_spk_priv,
-        &alice_pub,
-        &alice_eph,
-        None,
-        None,
-    )
-    .unwrap();
-    let (mut bob, _) = DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-        &rk_bob,
-        &bob_priv,
-        &msg0,
-        "alice".to_string(),
-        "bob".to_string(),
-        NOW,
-    )
-    .unwrap();
+    let (mut bob, _) = responder.open(&msg0, "alice", "bob").unwrap();
 
     // Alice sends one message normally so Bob has a receiving chain set up.
     let legit = alice.encrypt(b"legitimate", NOW).unwrap();
@@ -417,66 +199,11 @@ fn test_max_message_jump_dos_guard() {
 fn test_cleanup_on_deserialize() {
     // After deserializing a session, stale skipped-message keys must be evicted
     // before the first real decrypt call, not only after 100 messages.
-    use crate::crypto::handshake::x3dh::{X3DHProtocol, X3DHPublicKeyBundle};
-    use crate::crypto::keys::build_prologue;
 
-    let (alice_priv, alice_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bob_priv, bob_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bob_spk_priv, bob_spk_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bob_sk, bob_vk) = ClassicSuiteProvider::generate_signature_keys().unwrap();
-    let sig = {
-        let mut msg = build_prologue(SuiteID::CLASSIC);
-        msg.extend_from_slice(bob_spk_pub.as_ref());
-        ClassicSuiteProvider::sign(&bob_sk, &msg).unwrap()
-    };
-    let bundle = X3DHPublicKeyBundle {
-        identity_public: bob_pub.clone(),
-        signed_prekey_public: bob_spk_pub,
-        signature: sig,
-        verifying_key: bob_vk,
-        suite_id: SuiteID::CLASSIC,
-        one_time_prekey_public: None,
-        one_time_prekey_id: None,
-        spk_uploaded_at: 0,
-        spk_rotation_epoch: 0,
-        kyber_spk_uploaded_at: 0,
-        kyber_spk_rotation_epoch: 0,
-    };
-
-    let (rk, init_state) =
-        X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(&alice_priv, &bundle, None)
-            .unwrap();
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &rk,
-        init_state,
-        &bob_pub,
-        "bob".to_string(),
-        "alice".to_string(),
-        SuiteID::CLASSIC,
-        NOW,
-    )
-    .unwrap();
+    let (mut alice, responder) = initiate("alice", "bob", SuiteID::CLASSIC);
 
     let msg0 = alice.encrypt(b"Hi", NOW).unwrap();
-    let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
-    let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_priv,
-        &bob_spk_priv,
-        &alice_pub,
-        &alice_eph,
-        None,
-        None,
-    )
-    .unwrap();
-    let (mut bob, _) = DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-        &rk_bob,
-        &bob_priv,
-        &msg0,
-        "alice".to_string(),
-        "bob".to_string(),
-        NOW,
-    )
-    .unwrap();
+    let (mut bob, _) = responder.open(&msg0, "alice", "bob").unwrap();
 
     // Alice sends 3 messages; Bob only receives the 3rd → 2 skipped keys stored.
     let _m1 = alice.encrypt(b"skipped 1", NOW).unwrap();
@@ -520,51 +247,15 @@ fn test_cleanup_on_deserialize() {
 /// (36-char with dashes).  This is the fixed behavior and must succeed.
 #[test]
 fn test_ad_symmetric_with_realistic_uuid_ids() {
-    let (alice_priv, alice_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bundle, bob_priv, bob_spk_priv, bob_pub) = make_bob_bundle();
-
     // Production-format server UUIDs — same length and format on both sides.
     let alice_uuid = "14f28d31-2dab-44aa-a123-456789abcdef";
     let bob_uuid = "81f02199-8374-48f8-8a5f-549434ccc53f";
 
-    let (rk_alice, init_state) =
-        X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(&alice_priv, &bundle, None)
-            .unwrap();
-
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &rk_alice,
-        init_state,
-        &bob_pub,
-        bob_uuid.to_string(),   // contact_id
-        alice_uuid.to_string(), // local_user_id
-        SuiteID::CLASSIC,
-        NOW,
-    )
-    .unwrap();
+    let (mut alice, responder) = initiate(alice_uuid, bob_uuid, SuiteID::CLASSIC);
 
     let msg0 = alice.encrypt(b"Hello Bob - UUID IDs!", NOW).unwrap();
 
-    let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
-    let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_priv,
-        &bob_spk_priv,
-        &alice_pub,
-        &alice_eph,
-        None,
-        None,
-    )
-    .unwrap();
-
-    let (mut bob, plaintext0) =
-        DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-            &rk_bob,
-            &bob_priv,
-            &msg0,
-            alice_uuid.to_string(), // contact_id = Alice's UUID (matches alice.local_user_id)
-            bob_uuid.to_string(),   // local_user_id
-            NOW,
-        )
-        .unwrap();
+    let (mut bob, plaintext0) = responder.open(&msg0, alice_uuid, bob_uuid).unwrap();
 
     assert_eq!(
         plaintext0, b"Hello Bob - UUID IDs!",
@@ -584,15 +275,9 @@ fn test_ad_symmetric_with_realistic_uuid_ids() {
 
 /// AD is a strong binding: ANY mismatch between initiator's `local_user_id` and
 /// responder's `contact_id` — regardless of format — causes AEAD failure.
-/// This test uses strings that don't trigger the debug_assert guards (not 32-char hex)
-/// but are still inconsistent: Alice uses "alice_local" while Bob knows her as "alice_uuid".
+/// Here Alice calls herself one name and Bob knows her by another.
 #[test]
 fn test_ad_mismatch_inconsistent_ids_fails() {
-    let (alice_priv, alice_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bundle, bob_priv, bob_spk_priv, bob_pub) = make_bob_bundle();
-
-    // Alice's self-view vs Bob's view of Alice — both non-UUID, non-32-hex,
-    // so the debug_assert doesn't fire, but the values don't match.
     let alice_local_id = "alice_local_node_id"; // Alice's view of herself
     let alice_id_as_seen_by_bob = "alice_server_node"; // Bob's contact entry for Alice
     let bob_id = "bob_node_id";
@@ -602,42 +287,12 @@ fn test_ad_mismatch_inconsistent_ids_fails() {
         "Precondition: IDs differ"
     );
 
-    let (rk_alice, init_state) =
-        X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(&alice_priv, &bundle, None)
-            .unwrap();
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &rk_alice,
-        init_state,
-        &bob_pub,
-        bob_id.to_string(),
-        alice_local_id.to_string(), // local_user_id: Alice's self-view
-        SuiteID::CLASSIC,
-        NOW,
-    )
-    .unwrap();
+    let (mut alice, responder) = initiate(alice_local_id, bob_id, SuiteID::CLASSIC);
 
     let msg0 = alice.encrypt(b"mismatch test", NOW).unwrap();
 
-    let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
-    let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_priv,
-        &bob_spk_priv,
-        &alice_pub,
-        &alice_eph,
-        None,
-        None,
-    )
-    .unwrap();
-
     // Bob uses a different string for Alice — AEAD must fail.
-    let result = DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-        &rk_bob,
-        &bob_priv,
-        &msg0,
-        alice_id_as_seen_by_bob.to_string(), // ≠ alice_local_id
-        bob_id.to_string(),
-        NOW,
-    );
+    let result = responder.open(&msg0, alice_id_as_seen_by_bob, bob_id);
 
     assert!(
         result.is_err(),
@@ -665,9 +320,6 @@ fn test_ad_mismatch_inconsistent_ids_fails() {
 /// have looked.
 #[test]
 fn test_ad_mismatch_across_identifier_spaces_fails() {
-    let (alice_priv, alice_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bundle, bob_priv, bob_spk_priv, bob_pub) = make_bob_bundle();
-
     // Alice names herself correctly: a 32-char crypto device id.
     let alice_device_id = "6f5e37ac88bd2cc53348f01f78cdf5db"; // 32 chars, no dashes
     // Bob still knows her by the account UUID — the stale half of a half-migrated peer.
@@ -680,46 +332,15 @@ fn test_ad_mismatch_across_identifier_spaces_fails() {
         "Precondition: the two spaces must have different lengths for this to be the shape test"
     );
 
-    let (rk_alice, init_state) =
-        X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(&alice_priv, &bundle, None)
-            .unwrap();
-
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &rk_alice,
-        init_state,
-        &bob_pub,
-        bob_device_id.to_string(),   // contact_id — device space, correct
-        alice_device_id.to_string(), // local_user_id — device space, correct
-        SuiteID::CLASSIC,
-        NOW,
-    )
-    .unwrap();
+    let (mut alice, responder) = initiate(alice_device_id, bob_device_id, SuiteID::CLASSIC);
 
     let msg0 = alice
         .encrypt(b"This AEAD tag will not verify on Bob's side", NOW)
         .unwrap();
 
-    let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
-    let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_priv,
-        &bob_spk_priv,
-        &alice_pub,
-        &alice_eph,
-        None,
-        None,
-    )
-    .unwrap();
-
     // Bob still knows Alice by her account UUID. AD mismatch: Alice bound "6f5e37ac…" (32B),
     // Bob reconstructs with "14f28d31-…" (36B).
-    let result = DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-        &rk_bob,
-        &bob_priv,
-        &msg0,
-        alice_account_uuid.to_string(), // contact_id — account space, the intruder
-        bob_device_id.to_string(),
-        NOW,
-    );
+    let result = responder.open(&msg0, alice_account_uuid, bob_device_id);
 
     assert!(
         result.is_err(),
@@ -739,50 +360,16 @@ fn test_ad_mismatch_across_identifier_spaces_fails() {
 /// This confirms the fix is about matching formats, not enforcing UUID specifically.
 #[test]
 fn test_ad_symmetric_any_consistent_format_works() {
-    let (alice_priv, alice_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bundle, bob_priv, bob_spk_priv, bob_pub) = make_bob_bundle();
-
     // Both sides use a consistent (non-UUID) format.
     // This should work because the formats match — the invariant is CONSISTENCY.
     let alice_id = "alice_node";
     let bob_id = "bob_node";
 
-    let (rk_alice, init_state) =
-        X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(&alice_priv, &bundle, None)
-            .unwrap();
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &rk_alice,
-        init_state,
-        &bob_pub,
-        bob_id.to_string(),
-        alice_id.to_string(),
-        SuiteID::CLASSIC,
-        NOW,
-    )
-    .unwrap();
+    let (mut alice, responder) = initiate(alice_id, bob_id, SuiteID::CLASSIC);
 
     let msg0 = alice.encrypt(b"consistent short IDs", NOW).unwrap();
 
-    let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
-    let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_priv,
-        &bob_spk_priv,
-        &alice_pub,
-        &alice_eph,
-        None,
-        None,
-    )
-    .unwrap();
-
-    let (_, plaintext) = DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-        &rk_bob,
-        &bob_priv,
-        &msg0,
-        alice_id.to_string(),
-        bob_id.to_string(),
-        NOW,
-    )
-    .unwrap();
+    let (_, plaintext) = responder.open(&msg0, alice_id, bob_id).unwrap();
 
     assert_eq!(plaintext, b"consistent short IDs");
 }
@@ -792,47 +379,14 @@ fn test_ad_symmetric_any_consistent_format_works() {
 /// Documents this (potentially surprising) behavior explicitly.
 #[test]
 fn test_ad_same_id_both_sides_accidentally_works() {
-    let (alice_priv, alice_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bundle, bob_priv, bob_spk_priv, bob_pub) = make_bob_bundle();
-
     let shared_id = "shared-user-id-for-both";
 
-    let (rk_alice, init_state) =
-        X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(&alice_priv, &bundle, None)
-            .unwrap();
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &rk_alice,
-        init_state,
-        &bob_pub,
-        shared_id.to_string(), // contact_id
-        shared_id.to_string(), // local_user_id (same — not production-valid but tests AD symmetry)
-        SuiteID::CLASSIC,
-        NOW,
-    )
-    .unwrap();
+    let (mut alice, responder) = initiate(shared_id, shared_id, SuiteID::CLASSIC);
 
     let msg0 = alice.encrypt(b"same ID both sides", NOW).unwrap();
 
-    let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
-    let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_priv,
-        &bob_spk_priv,
-        &alice_pub,
-        &alice_eph,
-        None,
-        None,
-    )
-    .unwrap();
-
     // When both IDs are identical, AD is symmetric: encrypt and decrypt produce same bytes.
-    let result = DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-        &rk_bob,
-        &bob_priv,
-        &msg0,
-        shared_id.to_string(),
-        shared_id.to_string(),
-        NOW,
-    );
+    let result = responder.open(&msg0, shared_id, shared_id);
     assert!(
         result.is_ok(),
         "Same ID on both sides → AD is still symmetric → must succeed"
@@ -843,47 +397,14 @@ fn test_ad_same_id_both_sides_accidentally_works() {
 /// _cachedUserId is nil and cryptoLocalUserId returns "").
 #[test]
 fn test_ad_mismatch_empty_local_user_id_fails() {
-    let (alice_priv, alice_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bundle, bob_priv, bob_spk_priv, bob_pub) = make_bob_bundle();
-
     let bob_uuid = "81f02199-8374-48f8-8a5f-549434ccc53f";
 
-    let (rk_alice, init_state) =
-        X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(&alice_priv, &bundle, None)
-            .unwrap();
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &rk_alice,
-        init_state,
-        &bob_pub,
-        bob_uuid.to_string(),
-        "".to_string(), // empty — cryptoLocalUserId returned "" (nil cachedUserId)
-        SuiteID::CLASSIC,
-        NOW,
-    )
-    .unwrap();
+    let (mut alice, responder) = initiate("", bob_uuid, SuiteID::CLASSIC);
 
     let msg0 = alice.encrypt(b"empty id test", NOW).unwrap();
 
-    let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
-    let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_priv,
-        &bob_spk_priv,
-        &alice_pub,
-        &alice_eph,
-        None,
-        None,
-    )
-    .unwrap();
-
     let alice_uuid = "14f28d31-2dab-44aa-a123-456789abcdef";
-    let result = DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-        &rk_bob,
-        &bob_priv,
-        &msg0,
-        alice_uuid.to_string(), // contact_id = Alice's UUID (non-empty)
-        bob_uuid.to_string(),
-        NOW,
-    );
+    let result = responder.open(&msg0, alice_uuid, bob_uuid);
 
     assert!(
         result.is_err(),
@@ -897,49 +418,16 @@ fn test_ad_mismatch_empty_local_user_id_fails() {
 /// AD still mismatches → AEAD fails (guards against contact_id confusion bugs).
 #[test]
 fn test_ad_mismatch_wrong_contact_id_same_format_fails() {
-    let (alice_priv, alice_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bundle, bob_priv, bob_spk_priv, bob_pub) = make_bob_bundle();
-
     let alice_uuid = "14f28d31-2dab-44aa-a123-456789abcdef";
     let carol_uuid = "99999999-0000-0000-0000-111111111111"; // different user, same format
     let bob_uuid = "81f02199-8374-48f8-8a5f-549434ccc53f";
 
-    let (rk_alice, init_state) =
-        X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(&alice_priv, &bundle, None)
-            .unwrap();
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &rk_alice,
-        init_state,
-        &bob_pub,
-        bob_uuid.to_string(),
-        alice_uuid.to_string(),
-        SuiteID::CLASSIC,
-        NOW,
-    )
-    .unwrap();
+    let (mut alice, responder) = initiate(alice_uuid, bob_uuid, SuiteID::CLASSIC);
 
     let msg0 = alice.encrypt(b"only for bob, not carol", NOW).unwrap();
 
-    let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
-    let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_priv,
-        &bob_spk_priv,
-        &alice_pub,
-        &alice_eph,
-        None,
-        None,
-    )
-    .unwrap();
-
     // Bob mistakenly thinks the message came from Carol (wrong contact_id attribution).
-    let result = DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-        &rk_bob,
-        &bob_priv,
-        &msg0,
-        carol_uuid.to_string(), // WRONG — should be alice_uuid
-        bob_uuid.to_string(),
-        NOW,
-    );
+    let result = responder.open(&msg0, carol_uuid, bob_uuid);
 
     assert!(
         result.is_err(),
@@ -958,51 +446,11 @@ fn test_ad_mismatch_wrong_contact_id_same_format_fails() {
 /// Shared helper: builds a ready Alice–Bob session pair where both sides are
 /// past message 0. `new_responder_session` decrypts msg0 internally, so on
 /// return both sessions are ready for normal bidirectional exchange.
-#[allow(clippy::type_complexity)]
-fn make_session_pair(
-    alice_uuid: &str,
-    bob_uuid: &str,
-) -> (
-    DoubleRatchetSession<ClassicSuiteProvider>,
-    DoubleRatchetSession<ClassicSuiteProvider>,
-) {
-    let (alice_priv, alice_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bundle, bob_priv, bob_spk_priv, bob_pub) = make_bob_bundle();
-
-    let (rk_alice, init_state) =
-        X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(&alice_priv, &bundle, None)
-            .unwrap();
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &rk_alice,
-        init_state,
-        &bob_pub,
-        bob_uuid.to_string(),   // contact_id
-        alice_uuid.to_string(), // local_user_id
-        SuiteID::CLASSIC,
-        NOW,
-    )
-    .unwrap();
+fn make_session_pair(alice_uuid: &str, bob_uuid: &str) -> (Dr, Dr) {
+    let (mut alice, responder) = initiate(alice_uuid, bob_uuid, SuiteID::CLASSIC);
     let msg0 = alice.encrypt(b"session-init-ping", NOW).unwrap();
 
-    let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
-    let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_priv,
-        &bob_spk_priv,
-        &alice_pub,
-        &alice_eph,
-        None,
-        None,
-    )
-    .unwrap();
-    let (bob, _) = DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-        &rk_bob,
-        &bob_priv,
-        &msg0,
-        alice_uuid.to_string(), // contact_id = Alice's UUID (the initiator)
-        bob_uuid.to_string(),   // local_user_id = Bob's UUID (the responder)
-        NOW,
-    )
-    .unwrap();
+    let (bob, _) = responder.open(&msg0, alice_uuid, bob_uuid).unwrap();
 
     (alice, bob)
 }
@@ -1248,47 +696,14 @@ fn test_concurrent_init_loser_switches_to_responder() {
     let alice_uuid = "aaaaaaaa-0000-4000-8000-000000000001";
     let bob_uuid = "bbbbbbbb-0000-4000-8000-000000000002";
 
-    let (alice_priv, alice_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bundle, bob_priv, bob_spk_priv, bob_pub) = make_bob_bundle();
-
     // ── Alice: INITIATOR (WIN) ────────────────────────────────────────────
-    let (rk_alice, init_state) =
-        X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(&alice_priv, &bundle, None)
-            .unwrap();
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &rk_alice,
-        init_state,
-        &bob_pub,
-        bob_uuid.to_string(),
-        alice_uuid.to_string(),
-        SuiteID::CLASSIC,
-        NOW,
-    )
-    .unwrap();
+    let (mut alice, responder) = initiate(alice_uuid, bob_uuid, SuiteID::CLASSIC);
     let msg0_from_alice = alice.encrypt(b"concurrent-init-ping", NOW).unwrap();
 
     // ── Bob: LOSE side — receives Alice's msg0 and switches to RESPONDER ──
     // Bob's own initiator session (created simultaneously) is discarded here.
-    let alice_eph =
-        ClassicSuiteProvider::kem_public_key_from_bytes(msg0_from_alice.dh_public_key.to_vec());
-    let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_priv,
-        &bob_spk_priv,
-        &alice_pub,
-        &alice_eph,
-        None,
-        None,
-    )
-    .unwrap();
-    let (mut bob, init_plain) =
-        DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-            &rk_bob,
-            &bob_priv,
-            &msg0_from_alice,
-            alice_uuid.to_string(), // contact_id = Alice's UUID (the initiator)
-            bob_uuid.to_string(),   // local_user_id = Bob's UUID (the responder)
-            NOW,
-        )
+    let (mut bob, init_plain) = responder
+        .open(&msg0_from_alice, alice_uuid, bob_uuid)
         .unwrap();
     assert_eq!(
         init_plain, b"concurrent-init-ping",
@@ -1840,52 +1255,13 @@ fn test_ad_v3_normal_path_unaffected() {
 /// Session pair on `SuiteID::PQ_RATCHET` — same bootstrap as
 /// `make_session_pair`, different suite. Alice is the DR initiator and thus
 /// the (sole) PQ exchange initiator.
-fn make_pq_session_pair(
-    alice_uuid: &str,
-    bob_uuid: &str,
-) -> (
-    DoubleRatchetSession<ClassicSuiteProvider>,
-    DoubleRatchetSession<ClassicSuiteProvider>,
-) {
-    let (alice_priv, alice_pub) = ClassicSuiteProvider::generate_kem_keys().unwrap();
-    let (bundle, bob_priv, bob_spk_priv, bob_pub) = make_bob_bundle();
-
-    let (rk_alice, init_state) =
-        X3DHProtocol::<ClassicSuiteProvider>::perform_as_initiator(&alice_priv, &bundle, None)
-            .unwrap();
-    let mut alice = DoubleRatchetSession::<ClassicSuiteProvider>::new_initiator_session(
-        &rk_alice,
-        init_state,
-        &bob_pub,
-        bob_uuid.to_string(),
-        alice_uuid.to_string(),
-        SuiteID::PQ_RATCHET,
-        NOW,
-    )
-    .unwrap();
+fn make_pq_session_pair(alice_uuid: &str, bob_uuid: &str) -> (Dr, Dr) {
+    let (mut alice, responder) = initiate(alice_uuid, bob_uuid, SuiteID::PQ_RATCHET);
     let msg0 = alice.encrypt(b"session-init-ping", NOW).unwrap();
     assert_eq!(msg0.suite_id, SuiteID::PQ_RATCHET.as_u16());
     assert_eq!(msg0.pq_message_epoch, 0, "no PQ epoch at bootstrap");
 
-    let alice_eph = ClassicSuiteProvider::kem_public_key_from_bytes(msg0.dh_public_key.to_vec());
-    let rk_bob = X3DHProtocol::<ClassicSuiteProvider>::perform_as_responder(
-        &bob_priv,
-        &bob_spk_priv,
-        &alice_pub,
-        &alice_eph,
-        None,
-        None,
-    )
-    .unwrap();
-    let (bob, _) = DoubleRatchetSession::<ClassicSuiteProvider>::new_responder_session(
-        &rk_bob,
-        &bob_priv,
-        &msg0,
-        alice_uuid.to_string(),
-        bob_uuid.to_string(),
-        NOW,
-    )
-    .unwrap();
+    let (bob, _) = responder.open(&msg0, alice_uuid, bob_uuid).unwrap();
 
     assert!(alice.is_pq_initiator, "initiator drives the PQ cadence");
     assert!(!bob.is_pq_initiator, "responder only answers");
@@ -1934,8 +1310,6 @@ fn pq_drive_to_epoch(
         alice.current_pq_epoch, bob.current_pq_epoch
     );
 }
-
-type Dr = DoubleRatchetSession<ClassicSuiteProvider>;
 
 /// This side's chain of `epoch` in the initiator→responder direction (`i2r`) or back — its send
 /// chain for its own direction, its receive chain for the other. Provisional (responder, not yet

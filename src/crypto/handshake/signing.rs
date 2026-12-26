@@ -34,3 +34,18 @@ fn prologue_with_capacity(suite_id: u16, payload_len: usize) -> Vec<u8> {
     message.extend_from_slice(&suite);
     message
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bytes a released build signed its prekeys over. Signer and verifier share the function,
+    /// so only a literal notices a change to it.
+    #[test]
+    fn the_prologue_is_the_domain_and_the_suite() {
+        assert_eq!(
+            build_prologue(SuiteID::CLASSIC),
+            b"KonstruktX3DH-v1\x00\x01"
+        );
+    }
+}

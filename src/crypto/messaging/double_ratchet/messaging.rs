@@ -2,28 +2,17 @@ use super::ad::{AdHeader, associated_data};
 use super::*;
 use crate::crypto::SuiteID;
 use crate::crypto::aead_box;
-use crate::crypto::handshake::InitiatorState;
 use crate::crypto::provider::CryptoProvider;
 use crate::limits;
 use zeroize::Zeroize;
 
 impl<P: CryptoProvider> DoubleRatchetSession<P> {
-    /// Создать сессию как инициатор (Alice)
-    ///
-    /// Alice вызывает это после X3DH handshake.
-    ///
-    /// # Критически важно
-    ///
-    /// `initiator_state.ephemeral_private` - это тот же ключ, который использовался в X3DH!
-    /// Он становится первым DH ratchet key.
-    ///
-    /// Это обеспечивает, что Bob сможет:
-    /// 1. Извлечь ephemeral_public из первого сообщения
-    /// 2. Выполнить X3DH с этим ключом
-    /// 3. Получить тот же root_key
+    /// The initiator's session, from the root key and the ephemeral private key the handshake made
+    /// (`x3dh::initiate`). That key is the first ratchet key: the responder reads its public half
+    /// from the first message and derives the root key from it.
     pub fn new_initiator_session(
         root_key: &[u8],
-        initiator_state: InitiatorState<P>,
+        ephemeral: P::KemPrivateKey,
         remote_identity: &P::KemPublicKey,
         contact_id: String,
         local_user_id: String,
@@ -42,9 +31,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             .map_err(|e| format!("Failed to derive root key: {}", e))?;
         let root_key_val = Self::bytes_to_aead_key(&root_key_vec)?;
 
-        // ✅ Use X3DH ephemeral key as first DH ratchet key
-        // NOT generating new one!
-        let dh_private = initiator_state.ephemeral_private;
+        let dh_private = ephemeral;
         let dh_public = P::from_private_key_to_public_key(&dh_private)
             .map_err(|e| format!("Failed to derive public key: {}", e))?;
 

@@ -1,32 +1,7 @@
-//! Key agreement: X3DH, with the ML-KEM part of PQXDH v2 when it has run ([`PqxdhInput`]).
-//!
-//! The initiator's ephemeral key is used twice: in the DH outputs here and as the first ratchet
-//! key ([`InitiatorState`]). The responder therefore reads it from the first message's header.
+//! Key agreement: PQXDH — X3DH on X25519 and ML-KEM-1024 together, never one without the other.
 
-use crate::crypto::provider::CryptoProvider;
-
-/// Состояние инициатора после key agreement
-///
-/// Содержит ephemeral private key, который будет использован
-/// как первый DH ratchet key в Double Ratchet протоколе.
-///
-/// ⚠️ КРИТИЧЕСКИ ВАЖНО: Ephemeral key НЕ генерируется заново в Double Ratchet!
-/// Он используется дважды:
-/// 1. В X3DH для DH2 и DH3
-/// 2. Как первый DH key в Double Ratchet
-#[derive(Debug, Clone)]
-pub struct InitiatorState<P: CryptoProvider> {
-    /// Ephemeral private key, сгенерированный в perform_as_initiator()
-    pub ephemeral_private: P::KemPrivateKey,
-}
-
-/// The ML-KEM part of a PQXDH v2 handshake, as both sides hold it once the KEM has run.
-///
-/// With it, the root key is `HKDF(0xFF×32, DH1‖DH2‖DH3[‖DH4]‖SS, "Construct-PQXDH-RootKey-v2" ‖
-/// SHA-256(kyber_public) ‖ SHA-256(kem_ciphertext))`: every key of the session, the first message's
-/// included, depends on X25519 *and* ML-KEM. Without it (`None`) the derivation is classical X3DH —
-/// the responder's path for a pre-v2 first message only; no build initiates one.
-/// construct-docs `cryptocore/PQXDH_V2_DESIGN.md` §5.1.
+/// The ML-KEM part of the handshake, as both sides hold it once the KEM has run. How it enters the
+/// root key: [`x3dh`]; construct-docs `cryptocore/PQXDH_V2_DESIGN.md` §5.1.
 #[derive(Clone, Copy)]
 pub struct PqxdhInput<'a> {
     /// The 32-byte ML-KEM-1024 shared secret.
@@ -41,6 +16,17 @@ pub struct PqxdhInput<'a> {
     pub initiator_kem_identity: &'a [u8],
 }
 
+#[cfg(test)]
+impl PqxdhInput<'static> {
+    /// For a test that needs a root key both sides share and is not about where it comes from.
+    pub(crate) const FIXED: Self = PqxdhInput {
+        shared_secret: &[2; 32],
+        kyber_public: &[3; 1568],
+        kem_ciphertext: &[4; 1568],
+        initiator_kem_identity: &[5; 1568],
+    };
+}
+
 impl std::fmt::Debug for PqxdhInput<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PqxdhInput").finish_non_exhaustive()
@@ -50,4 +36,4 @@ impl std::fmt::Debug for PqxdhInput<'_> {
 pub(crate) mod signing;
 pub mod x3dh;
 
-pub use x3dh::{X3DHProtocol, X3DHPublicKeyBundle, derive_root_key};
+pub use x3dh::X3DHPublicKeyBundle;

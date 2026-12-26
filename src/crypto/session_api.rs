@@ -5,7 +5,7 @@
 //! (`crypto::sealed_sender::book`).
 
 use crate::crypto::SuiteID;
-use crate::crypto::handshake::{PqxdhInput, X3DHProtocol, X3DHPublicKeyBundle};
+use crate::crypto::handshake::{PqxdhInput, X3DHPublicKeyBundle, x3dh};
 use crate::crypto::messaging::double_ratchet::{DoubleRatchetSession, EncryptedRatchetMessage};
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::sealed_sender::envelope::EnvelopePair;
@@ -28,15 +28,14 @@ pub(crate) fn open_as_initiator<P: CryptoProvider>(
     remote_bundle: &X3DHPublicKeyBundle,
     contact_id: String,
     local_user_id: String,
-    pq: Option<&PqxdhInput<'_>>,
+    pq: &PqxdhInput<'_>,
     now: u64,
 ) -> Result<OpenedSession<P>, String> {
-    let (root_key, initiator_state) =
-        X3DHProtocol::<P>::perform_as_initiator(local_identity, remote_bundle, pq)?;
+    let (root_key, ephemeral) = x3dh::initiate::<P>(local_identity, remote_bundle, pq)?;
     let envelope_keys = EnvelopePair::derive(&root_key, &local_user_id, &contact_id);
     let ratchet = DoubleRatchetSession::new_initiator_session(
         &root_key,
-        initiator_state,
+        ephemeral,
         &P::kem_public_key_from_bytes(remote_bundle.identity_public.clone()),
         contact_id,
         local_user_id,
@@ -59,16 +58,16 @@ pub(crate) fn open_as_responder<P: CryptoProvider>(
     first_message: &EncryptedRatchetMessage,
     contact_id: String,
     local_user_id: String,
-    pq: Option<&PqxdhInput<'_>>,
+    pq: &PqxdhInput<'_>,
     now: u64,
 ) -> Result<(OpenedSession<P>, Vec<u8>), String> {
-    let root_key = X3DHProtocol::<P>::perform_as_responder(
+    let root_key = x3dh::respond::<P>(
         local_identity,
         local_signed_prekey,
+        local_one_time_prekey,
         remote_identity,
         // The initiator's ephemeral key is its first ratchet key, so the message names it.
         &P::kem_public_key_from_bytes(first_message.dh_public_key.to_vec()),
-        local_one_time_prekey,
         pq,
     )?;
     let envelope_keys = EnvelopePair::derive(&root_key, &local_user_id, &contact_id);
@@ -120,7 +119,7 @@ mod tests {
             &bundle,
             "bob".into(),
             "alice".into(),
-            None,
+            &PqxdhInput::FIXED,
             NOW,
         )
         .unwrap();
@@ -133,18 +132,18 @@ mod tests {
             &first,
             "alice".into(),
             "bob".into(),
-            None,
+            &PqxdhInput::FIXED,
             NOW,
         )
         .unwrap();
 
-        let root = X3DHProtocol::<P>::perform_as_responder(
+        let root = x3dh::respond::<P>(
             bob_secret,
             bob_prekey,
+            None,
             &alice_public,
             &P::kem_public_key_from_bytes(first.dh_public_key.to_vec()),
-            None,
-            None,
+            &PqxdhInput::FIXED,
         )
         .unwrap();
         let to_bob = DirectionKeys::derive(&root, "alice", "bob");

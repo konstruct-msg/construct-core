@@ -180,7 +180,8 @@ Design and decisions: construct-docs `cryptocore/PQXDH_V2_DESIGN.md`,
 
 ```text
 SK = HKDF(salt = 0xFF×32, ikm = DH1 ‖ DH2 ‖ DH3 [‖ DH4] ‖ SS,
-          info = "Construct-PQXDH-RootKey-v2" ‖ SHA-256(kyber_pk) ‖ SHA-256(kem_ct))
+          info = "Construct-PQXDH-RootKey-v3" ‖ SHA-256(kyber_pk) ‖ SHA-256(kem_ct)
+                 ‖ SHA-256(kem_identity_A))
 ```
 
 `SS` is the ML-KEM-1024 secret the initiator encapsulated to the responder's Kyber prekey. Every

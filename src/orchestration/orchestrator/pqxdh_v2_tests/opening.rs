@@ -653,7 +653,7 @@ fn the_header_survives_a_session_restore() {
 
 // ── Upgrading sessions opened before the cutover (design §6) ─────────────────────────────
 
-/// A session as a pre-cutover build left it: classical X3DH, no ML-KEM ever applied.
+/// A session as a pre-cutover build left it: its record says no ML-KEM was ever applied.
 fn classical(me: &mut Orchestrator, peer: &mut Orchestrator, contact_id: &str) {
     let (x3dh, _) = bundle_of(peer, false);
     me.lifecycle.open_classical(contact_id, &x3dh);
@@ -672,7 +672,7 @@ fn diagnostics_report_only_the_active_session() {
     assert_eq!(alice.get_session_suite_id("bob"), 0);
     assert!(alice.get_session_health("bob").is_none());
 
-    // New sessions use the PQ ratchet even when their handshake is classical. Restore
+    // `classical` leaves the PQ ratchet, as every session this core opens. Restore
     // a fixture tagged with the older suite to exercise reporting different suite IDs.
     classical(&mut alice, &mut carol, "carol");
     let mut legacy = alice
