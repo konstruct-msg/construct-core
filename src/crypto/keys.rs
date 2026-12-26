@@ -482,13 +482,12 @@ impl<P: CryptoProvider> KeyManager<P> {
             .as_ref()
             .ok_or_else(|| Error::KeyNotHeld("KEM identity: hybrid signature key".into()))?;
         let mldsa_seed = crate::crypto::hybrid_signature::mldsa_seed(hybrid)?;
-        let seed = P::hkdf_derive_key(
+        P::hkdf_derive_key(
             &[],
             mldsa_seed,
             KEM_IDENTITY_SEED_INFO,
             crate::crypto::pq_x3dh::MLKEM_SEED_SIZE,
-        )?;
-        Ok(SecretBytes::from(seed))
+        )
     }
 
     /// This device's ML-KEM-1024 identity public key (1568 bytes); see `kem_identity_seed`.

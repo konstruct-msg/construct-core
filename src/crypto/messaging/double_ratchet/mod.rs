@@ -49,7 +49,6 @@ use crate::crypto::kyber_prekey_auth::{PqAuthentication, PqHandshake};
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::{SecretBytes, SuiteID};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
 
 mod ad;
 mod internals;
@@ -141,25 +140,11 @@ pub struct DrHealthSnapshot {
 /// A locally-generated ML-KEM-768 keypair pending completion of a sparse
 /// PQ-ratchet exchange (see `internals::maybe_advance_pq_ratchet`).
 /// The public half rides on outgoing messages until the peer replies with a
-/// ciphertext; the secret half is zeroized on drop or on successful decapsulation.
+/// ciphertext.
 #[derive(Clone)]
 pub(super) struct PqRatchetKeyPair {
     pub(super) public: Vec<u8>,
-    pub(super) secret: Vec<u8>,
-}
-
-impl Zeroize for PqRatchetKeyPair {
-    fn zeroize(&mut self) {
-        self.secret.zeroize();
-    }
-}
-
-/// Every copy wipes itself — the session `decrypt` works on, the value `take()` moves out — not
-/// only the one the session drops (TODO 198).
-impl Drop for PqRatchetKeyPair {
-    fn drop(&mut self) {
-        self.zeroize();
-    }
+    pub(super) secret: SecretBytes,
 }
 
 impl std::fmt::Debug for PqRatchetKeyPair {
@@ -179,42 +164,14 @@ pub(super) struct PendingPqExchange {
     pub(super) keypair: PqRatchetKeyPair,
 }
 
-impl Zeroize for PendingPqExchange {
-    fn zeroize(&mut self) {
-        self.keypair.zeroize();
-    }
-}
-
 /// One direction's symmetric chain inside a PQ epoch (PQR-2). `index` is the number the next key
 /// it yields carries on the wire; `key` derives that key and the chain's next state
 /// (`pq_chain_step`). Advancing overwrites the old key, which is what gives the post-quantum half
 /// per-message forward secrecy.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(super) struct PqChain {
     pub(super) index: u32,
-    pub(super) key: Vec<u8>,
-}
-
-impl Zeroize for PqChain {
-    fn zeroize(&mut self) {
-        self.key.zeroize();
-    }
-}
-
-/// See `PqRatchetKeyPair`: the epoch chains are cloned with the session for every decrypt and moved
-/// out of a pending ciphertext on promotion; each copy wipes itself.
-impl Drop for PqChain {
-    fn drop(&mut self) {
-        self.zeroize();
-    }
-}
-
-impl std::fmt::Debug for PqChain {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PqChain")
-            .field("index", &self.index)
-            .finish_non_exhaustive()
-    }
+    pub(super) key: SecretBytes,
 }
 
 /// A completed (or, at the responder, provisional) epoch: the chain this side sends on and the
@@ -227,15 +184,6 @@ pub(super) struct PqEpochChains {
     /// Absent once a newer epoch sends.
     pub(super) send: Option<PqChain>,
     pub(super) recv: PqChain,
-}
-
-impl Zeroize for PqEpochChains {
-    fn zeroize(&mut self) {
-        if let Some(send) = self.send.as_mut() {
-            send.zeroize();
-        }
-        self.recv.zeroize();
-    }
 }
 
 /// Responder-side state for a PQ exchange we've encapsulated but the initiator
@@ -254,12 +202,6 @@ pub(super) struct PendingPqCiphertext {
     pub(super) ek_hash: [u8; 8],
     pub(super) ciphertext: Vec<u8>,
     pub(super) chains: PqEpochChains,
-}
-
-impl Zeroize for PendingPqCiphertext {
-    fn zeroize(&mut self) {
-        self.chains.zeroize();
-    }
 }
 
 /// How many epochs' chains are kept: the current one and the one before it, whose receive chain
@@ -507,22 +449,4 @@ pub struct EncryptedRatchetMessage {
     /// `AD_VERSION_HEADER`). Set by `encrypt`; on the way in, from the wire flag.
     #[serde(default = "legacy_ad_version")]
     pub ad_version: u8,
-}
-
-impl<P: CryptoProvider> Drop for DoubleRatchetSession<P> {
-    fn drop(&mut self) {
-        // The root, chain and skipped keys wipe themselves (`AeadKey: ZeroizeOnDrop`).
-        if let Some(k) = self.dh_ratchet_private.as_mut() {
-            k.zeroize();
-        }
-        if let Some(kp) = self.pending_pq_exchange.as_mut() {
-            kp.zeroize();
-        }
-        if let Some(ct) = self.pending_pq_ciphertext.as_mut() {
-            ct.zeroize();
-        }
-        for chains in self.pq_chains.iter_mut() {
-            chains.zeroize();
-        }
-    }
 }

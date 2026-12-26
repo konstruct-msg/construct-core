@@ -4,14 +4,13 @@ use crate::crypto::SuiteID;
 use crate::crypto::aead_box;
 use crate::crypto::provider::CryptoProvider;
 use crate::limits;
-use zeroize::Zeroize;
 
 impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// The initiator's session, from the root key and the ephemeral private key the handshake made
     /// (`x3dh::initiate`). That key is the first ratchet key: the responder reads its public half
     /// from the first message and derives the root key from it.
     pub fn new_initiator_session(
-        root_key: &[u8],
+        root_key: &SecretBytes,
         ephemeral: P::KemPrivateKey,
         remote_identity: &P::KemPublicKey,
         contact_id: String,
@@ -21,15 +20,15 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     ) -> Result<Self, String> {
         // Derive shared session_id from the raw X3DH root key BEFORE the DR HKDF step.
         let shared_session_id =
-            derive_shared_session_id::<P>(root_key, &local_user_id, &contact_id)
+            derive_shared_session_id::<P>(root_key.expose(), &local_user_id, &contact_id)
                 .map_err(|e| format!("INITIATOR: session_id derivation failed: {}", e))?;
 
         // Convert root_key bytes to P::AeadKey
         // ✅ SECURITY: Use dedicated salt for Double Ratchet (different from X3DH)
         let salt = [0xFE_u8; 32];
-        let root_key_vec = P::hkdf_derive_key(&salt, root_key, b"InitialRootKey", 32)
+        let root_key_vec = P::hkdf_derive_key(&salt, root_key.expose(), b"InitialRootKey", 32)
             .map_err(|e| format!("Failed to derive root key: {}", e))?;
-        let root_key_val = Self::bytes_to_aead_key(&root_key_vec)?;
+        let root_key_val = P::aead_key_from_bytes(root_key_vec);
 
         let dh_private = ephemeral;
         let dh_public = P::from_private_key_to_public_key(&dh_private)
@@ -39,7 +38,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         let dh_output_secret = P::kem_decapsulate(&dh_private, remote_identity.as_ref())
             .map_err(|e| format!("Failed to perform DH: {}", e))?;
 
-        let (root_key, chain_key) = P::kdf_rk(&root_key_val, &dh_output_secret)
+        let (root_key, chain_key) = P::kdf_rk(&root_key_val, dh_output_secret.expose())
             .map_err(|e| format!("KDF_RK failed: {}", e))?;
 
         Ok(Self {
@@ -90,7 +89,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// 4. Выполняет второй DH ratchet для sending_chain
     /// 5. **Расшифровывает первое сообщение**
     pub fn new_responder_session(
-        root_key: &[u8],
+        root_key: &SecretBytes,
         local_identity: &P::KemPrivateKey,
         first_message: &EncryptedRatchetMessage,
         contact_id: String,
@@ -104,21 +103,21 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         // Derive shared session_id from the raw X3DH root key BEFORE the DR HKDF step,
         // so both INITIATOR and RESPONDER compute the same value without a round-trip.
         let shared_session_id =
-            derive_shared_session_id::<P>(root_key, &local_user_id, &contact_id)
+            derive_shared_session_id::<P>(root_key.expose(), &local_user_id, &contact_id)
                 .map_err(|e| format!("RESPONDER: session_id derivation failed: {}", e))?;
 
         // Convert root_key bytes to P::AeadKey
         // ✅ SECURITY: Use dedicated salt for Double Ratchet (different from X3DH)
         let salt = [0xFE_u8; 32];
-        let root_key_vec = P::hkdf_derive_key(&salt, root_key, b"InitialRootKey", 32)
+        let root_key_vec = P::hkdf_derive_key(&salt, root_key.expose(), b"InitialRootKey", 32)
             .map_err(|e| format!("Failed to derive root key: {}", e))?;
-        let mut root_key_val = Self::bytes_to_aead_key(&root_key_vec)?;
+        let mut root_key_val = P::aead_key_from_bytes(root_key_vec);
 
         // Perform DH(bob_identity_priv, alice_ephemeral_pub) → receiving_chain
         let dh_output = P::kem_decapsulate(local_identity, remote_dh_public.as_ref())
             .map_err(|e| format!("Failed to perform DH: {}", e))?;
-        let (new_root_key, receiving_chain) =
-            P::kdf_rk(&root_key_val, &dh_output).map_err(|e| format!("KDF_RK failed: {}", e))?;
+        let (new_root_key, receiving_chain) = P::kdf_rk(&root_key_val, dh_output.expose())
+            .map_err(|e| format!("KDF_RK failed: {}", e))?;
         root_key_val = new_root_key;
 
         // Generate new DH pair for sending
@@ -128,8 +127,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         // Perform second ratchet for sending chain
         let dh_output2 = P::kem_decapsulate(&dh_private, remote_dh_public.as_ref())
             .map_err(|e| format!("Failed to perform DH: {}", e))?;
-        let (final_root_key, sending_chain) =
-            P::kdf_rk(&root_key_val, &dh_output2).map_err(|e| format!("KDF_RK failed: {}", e))?;
+        let (final_root_key, sending_chain) = P::kdf_rk(&root_key_val, dh_output2.expose())
+            .map_err(|e| format!("KDF_RK failed: {}", e))?;
 
         // Валидация suite_id из первого сообщения
         let suite_id = SuiteID::new(first_message.suite_id)
@@ -200,15 +199,11 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         // (see pq_send_key, mix_pq_message_key).
         // PQR-1 first: an epoch past its age gets a proposal on this very message.
         self.maybe_start_pq_exchange_by_age(now)?;
-        let (pq_message_epoch, pq_key_index, mut pq_key) = self.pq_send_key()?;
+        let (pq_message_epoch, pq_key_index, pq_key) = self.pq_send_key()?;
 
         let (message_key, next_chain_key) =
             P::kdf_ck(&self.sending_chain_key).map_err(|e| format!("KDF (CK) failed: {}", e))?;
-        let mixed = Self::mix_pq_message_key(&message_key, pq_key.as_deref());
-        if let Some(k) = pq_key.as_mut() {
-            k.zeroize();
-        }
-        let message_key = mixed?;
+        let message_key = Self::mix_pq_message_key(&message_key, pq_key.as_ref())?;
         let next_number = self
             .sending_chain_length
             .checked_add(1)

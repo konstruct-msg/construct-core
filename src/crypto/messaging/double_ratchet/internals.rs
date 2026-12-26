@@ -2,7 +2,6 @@ use super::ad::{AdHeader, associated_data};
 use super::*;
 use crate::crypto::provider::CryptoProvider;
 use crate::limits;
-use zeroize::Zeroize;
 
 impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// Drop the skipped keys that are too old at `now`. The classical and PQ halves age out on the
@@ -197,10 +196,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             32,
         )
         .map_err(|e| format!("KEM identity chain mix failed: {e:?}"))?;
-        Ok((
-            Self::bytes_to_aead_key(&root)?,
-            Self::bytes_to_aead_key(&chain)?,
-        ))
+        Ok((P::aead_key_from_bytes(root), P::aead_key_from_bytes(chain)))
     }
 
     /// RESPONDER: a message on a chain the initiator derived after mixing our answer decrypted —
@@ -246,8 +242,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         let dh_receive = P::kem_decapsulate(dh_private, new_remote_dh.as_ref())
             .map_err(|e| format!("DH failed: {}", e))?;
 
-        let (new_root_key, new_receiving_chain) =
-            P::kdf_rk(&self.root_key, &dh_receive).map_err(|e| format!("KDF_RK failed: {}", e))?;
+        let (new_root_key, new_receiving_chain) = P::kdf_rk(&self.root_key, dh_receive.expose())
+            .map_err(|e| format!("KDF_RK failed: {}", e))?;
         self.root_key = new_root_key;
         self.receiving_chain_key = new_receiving_chain;
         self.receiving_chain_length = 0;
@@ -271,16 +267,13 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         let dh_send = P::kem_decapsulate(&new_dh_private, new_remote_dh.as_ref())
             .map_err(|e| format!("DH failed: {}", e))?;
 
-        let (new_root_key2, new_sending_chain) =
-            P::kdf_rk(&self.root_key, &dh_send).map_err(|e| format!("KDF_RK failed: {}", e))?;
+        let (new_root_key2, new_sending_chain) = P::kdf_rk(&self.root_key, dh_send.expose())
+            .map_err(|e| format!("KDF_RK failed: {}", e))?;
         self.root_key = new_root_key2;
         self.sending_chain_key = new_sending_chain;
         self.sending_chain_length = 0;
 
-        // 4. Update state — zeroize old private key before overwriting (forward secrecy)
-        if let Some(old_key) = self.dh_ratchet_private.as_mut() {
-            old_key.zeroize();
-        }
+        // 4. Update state. The replaced private key wipes itself (forward secrecy).
         self.dh_ratchet_private = Some(new_dh_private);
         self.dh_ratchet_public = new_dh_public;
         self.remote_dh_public = Some(new_remote_dh.clone());
@@ -353,9 +346,8 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         let max_age = limits::MAX_SKIPPED_MESSAGE_AGE_SECONDS;
         if self.pq_pending_since != 0
             && now.saturating_sub(self.pq_pending_since) > max_age
-            && let Some(mut ex) = self.pending_pq_exchange.take()
+            && self.pending_pq_exchange.take().is_some()
         {
-            ex.zeroize();
             self.pq_pending_since = 0;
         }
     }
@@ -372,7 +364,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             epoch: self.current_pq_epoch.saturating_add(1),
             keypair: PqRatchetKeyPair {
                 public: keypair.public_key,
-                secret: keypair.secret_key.into_vec(),
+                secret: keypair.secret_key,
             },
         });
         self.pq_pending_since = now;
@@ -386,7 +378,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     pub(super) fn pq_ek_hash(ek: &[u8]) -> [u8; 8] {
         let mut out = [0u8; 8];
         if let Ok(bytes) = P::hkdf_derive_key(&[], ek, b"construct-pqr-ekhash-v1", 8) {
-            out.copy_from_slice(&bytes);
+            out.copy_from_slice(bytes.expose());
         }
         out
     }
@@ -414,7 +406,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         {
             let p = self.pending_pq_ciphertext.take().expect("checked above");
             self.current_pq_epoch = self.current_pq_epoch.max(p.epoch);
-            self.insert_pq_epoch_chains(p.chains.clone());
+            self.insert_pq_epoch_chains(p.chains);
             self.pq_epoch_since = now;
         }
 
@@ -461,9 +453,6 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                                 return;
                             }
                         };
-                        if let Some(mut old) = self.pending_pq_ciphertext.take() {
-                            old.zeroize();
-                        }
                         self.pending_pq_ciphertext = Some(PendingPqCiphertext {
                             epoch: *epoch,
                             ek_hash: incoming_hash,
@@ -486,7 +475,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                 if p.epoch != *epoch || Self::pq_ek_hash(&p.keypair.public) != *ek_hash {
                     return; // ct for an abandoned keypair — ignore, keep re-advertising ours
                 }
-                match crate::crypto::pq_x3dh::mlkem768_decapsulate(&p.keypair.secret, ct) {
+                match crate::crypto::pq_x3dh::mlkem768_decapsulate(p.keypair.secret.expose(), ct) {
                     Ok(shared_secret) => {
                         let chains = match Self::pq_epoch_chains(
                             shared_secret.as_ref(),
@@ -504,8 +493,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
                         };
                         // Activate: we (the initiator) start sending on this epoch's chain
                         // immediately; the responder promotes on our first message of it.
-                        let mut ex = self.pending_pq_exchange.take().expect("checked above");
-                        ex.zeroize();
+                        self.pending_pq_exchange = None;
                         self.current_pq_epoch = *epoch;
                         self.insert_pq_epoch_chains(chains);
                         self.pq_pending_since = 0;
@@ -533,17 +521,17 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     ) -> Result<PqEpochChains, String> {
         let mut info = b"construct-pqr-chains-v2".to_vec();
         info.extend_from_slice(&epoch.to_be_bytes());
-        let mut out = P::hkdf_derive_key(&[], secret, &info, 64)
+        let out = P::hkdf_derive_key(&[], secret, &info, 64)
             .map_err(|e| format!("PQ epoch chains: {e:?}"))?;
+        let (initiator_key, responder_key) = out.expose().split_at(32);
         let initiator_sends = PqChain {
             index: 0,
-            key: out[..32].to_vec(),
+            key: SecretBytes::from_slice(initiator_key),
         };
         let responder_sends = PqChain {
             index: 0,
-            key: out[32..].to_vec(),
+            key: SecretBytes::from_slice(responder_key),
         };
-        out.zeroize();
         let (send, recv) = if is_pq_initiator {
             (initiator_sends, responder_sends)
         } else {
@@ -559,50 +547,37 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// One step of a PQ chain: `HKDF(ikm = key, info = "construct-pqr-step-v2", 64)` — the first
     /// half replaces the chain key, the second is the key for index `chain.index`, which the
     /// chain then moves past. Returns `(index, key)`.
-    pub(super) fn pq_chain_step(chain: &mut PqChain) -> Result<(u32, Vec<u8>), String> {
-        let mut out = P::hkdf_derive_key(&[], &chain.key, b"construct-pqr-step-v2", 64)
+    pub(super) fn pq_chain_step(chain: &mut PqChain) -> Result<(u32, SecretBytes), String> {
+        let out = P::hkdf_derive_key(&[], chain.key.expose(), b"construct-pqr-step-v2", 64)
             .map_err(|e| format!("PQ chain step: {e:?}"))?;
         let index = chain.index;
         chain.index = index
             .checked_add(1)
             .ok_or("PQ chain index overflow: an epoch has exceeded u32::MAX messages")?;
-        chain.key.zeroize();
-        chain.key = out[..32].to_vec();
-        let key = out[32..].to_vec();
-        out.zeroize();
-        Ok((index, key))
+        let (next, key) = out.expose().split_at(32);
+        chain.key = SecretBytes::from_slice(next);
+        Ok((index, SecretBytes::from_slice(key)))
     }
 
-    /// Keep a completed epoch's chains. Every older epoch stops sending (its send chain is
+    /// Keep a completed epoch's chains; it is newer than every one held, as an epoch completes
+    /// only past the current. Every older epoch stops sending (its send chain is
     /// erased: nothing is written on it again), and beyond `PQ_CHAIN_RETENTION` the oldest
     /// epoch goes entirely.
     pub(super) fn insert_pq_epoch_chains(&mut self, chains: PqEpochChains) {
         let epoch = chains.epoch;
-        if let Some(mut replaced) = self
-            .pq_chains
-            .iter()
-            .position(|c| c.epoch == epoch)
-            .map(|i| self.pq_chains.remove(i))
-        {
-            replaced.zeroize();
-        }
         for older in self.pq_chains.iter_mut().filter(|c| c.epoch < epoch) {
-            if let Some(mut send) = older.send.take() {
-                send.zeroize();
-            }
+            older.send = None;
         }
         self.pq_chains.push(chains);
         self.pq_chains.sort_by_key(|c| c.epoch);
-        while self.pq_chains.len() > PQ_CHAIN_RETENTION {
-            let mut old = self.pq_chains.remove(0);
-            old.zeroize();
-        }
+        let past = self.pq_chains.len().saturating_sub(PQ_CHAIN_RETENTION);
+        self.pq_chains.drain(..past);
     }
 
     /// The key for the next outgoing message: `(epoch, index, key)`, or `(0, 0, None)` before the
     /// first epoch completes. The send chain advances here, before the AEAD — a message that is
     /// then not sent leaves a gap the receiver skips like any lost message.
-    pub(super) fn pq_send_key(&mut self) -> Result<(u32, u32, Option<Vec<u8>>), String> {
+    pub(super) fn pq_send_key(&mut self) -> Result<(u32, u32, Option<SecretBytes>), String> {
         let epoch = self.current_pq_epoch;
         if !self.suite_id.is_pq_ratchet() || epoch == 0 {
             return Ok((0, 0, None));
@@ -628,7 +603,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         epoch: u32,
         index: u32,
         now: u64,
-    ) -> Result<Option<Vec<u8>>, String> {
+    ) -> Result<Option<SecretBytes>, String> {
         if !self.suite_id.is_pq_ratchet() || epoch == 0 {
             if index != 0 {
                 return Err(format!("PQ key index {index} without an epoch"));
@@ -636,9 +611,7 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
             return Ok(None);
         }
         if let Some(key) = self.pq_skipped_keys.take(PqPosition { epoch, index }) {
-            // Leaves `SecretBytes` the way a freshly stepped key arrives: as the `Vec` the caller
-            // mixes and wipes.
-            return Ok(Some(key.into_vec()));
+            return Ok(Some(key));
         }
         let current = self.current_pq_epoch;
         let max_jump = limits::MAX_MESSAGE_JUMP;
@@ -679,20 +652,18 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         let keep_from = index.saturating_sub(limits::MAX_SKIPPED_MESSAGES);
         let mut kept = Vec::new();
         let found = loop {
-            let (i, mut key) = Self::pq_chain_step(chain)?;
+            let (i, key) = Self::pq_chain_step(chain)?;
             if i == index {
                 break key;
             }
             if i >= keep_from {
                 kept.push((i, key));
-            } else {
-                key.zeroize();
             }
         };
         self.pq_skipped_keys.make_room(kept.len());
         for (index, key) in kept {
             self.pq_skipped_keys
-                .keep(PqPosition { epoch, index }, SecretBytes::new(key), now);
+                .keep(PqPosition { epoch, index }, key, now);
         }
         Ok(Some(found))
     }
@@ -703,14 +674,19 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     /// the PQ suite) returns the DR key unchanged.
     pub(super) fn mix_pq_message_key(
         dr_key: &P::AeadKey,
-        pq_key: Option<&[u8]>,
+        pq_key: Option<&SecretBytes>,
     ) -> Result<P::AeadKey, String> {
         let Some(pq_key) = pq_key else {
             return Ok(dr_key.clone());
         };
-        let mixed = P::hkdf_derive_key(pq_key, dr_key.as_ref(), b"construct-pqr-msg-v2", 32)
-            .map_err(|e| format!("PQ message-key mix failed: {e:?}"))?;
-        Self::bytes_to_aead_key(&mixed)
+        let mixed = P::hkdf_derive_key(
+            pq_key.expose(),
+            dr_key.as_ref(),
+            b"construct-pqr-msg-v2",
+            32,
+        )
+        .map_err(|e| format!("PQ message-key mix failed: {e:?}"))?;
+        Ok(P::aead_key_from_bytes(mixed))
     }
 
     /// Fetch the pending outgoing PQ-ratchet field, if any (initiator: our
@@ -760,14 +736,10 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
         } else {
             (0, 0)
         };
-        let mut pq_key = self.pq_receive_key(pq_epoch, pq_index, now)?;
-        let mixed = Self::mix_pq_message_key(message_key, pq_key.as_deref());
-        if let Some(k) = pq_key.as_mut() {
-            k.zeroize();
-        }
-        let message_key = &mixed?;
+        let pq_key = self.pq_receive_key(pq_epoch, pq_index, now)?;
+        let message_key = Self::mix_pq_message_key(message_key, pq_key.as_ref())?;
 
-        let plaintext = self.try_aead_decrypt(message_key, encrypted)?;
+        let plaintext = self.try_aead_decrypt(&message_key, encrypted)?;
         // Verified under this version: the peer writes it, so from now on we do too, and a lower
         // one from it is a downgrade.
         self.peer_ad_version = self.peer_ad_version.max(encrypted.ad_version);
@@ -833,10 +805,6 @@ impl<P: CryptoProvider> DoubleRatchetSession<P> {
     }
 
     // Helper functions to convert between bytes and keys
-    pub(super) fn bytes_to_aead_key(bytes: &[u8]) -> Result<P::AeadKey, String> {
-        Ok(P::aead_key_from_bytes(bytes.to_vec()))
-    }
-
     pub(super) fn bytes_to_kem_public_key(bytes: &[u8]) -> Result<P::KemPublicKey, String> {
         Ok(P::kem_public_key_from_bytes(bytes.to_vec()))
     }

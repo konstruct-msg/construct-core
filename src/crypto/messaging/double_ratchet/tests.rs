@@ -66,14 +66,8 @@ fn initiate(local_id: &str, peer_id: &str, suite: SuiteID) -> (Dr, Responder) {
 }
 
 impl Responder {
-    /// The responder's session and the first message's plaintext.
-    fn open(
-        &self,
-        first: &EncryptedRatchetMessage,
-        peer_id: &str,
-        local_id: &str,
-    ) -> Result<(Dr, Vec<u8>), String> {
-        let root_key = x3dh::respond::<ClassicSuiteProvider>(
+    fn root_key(&self, first: &EncryptedRatchetMessage) -> SecretBytes {
+        x3dh::respond::<ClassicSuiteProvider>(
             &self.identity,
             &self.signed_prekey,
             None,
@@ -81,7 +75,17 @@ impl Responder {
             &first.dh_public_key.to_vec(),
             &PqxdhInput::FIXED,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    /// The responder's session and the first message's plaintext.
+    fn open(
+        &self,
+        first: &EncryptedRatchetMessage,
+        peer_id: &str,
+        local_id: &str,
+    ) -> Result<(Dr, Vec<u8>), String> {
+        let root_key = self.root_key(first);
         Dr::new_responder_session(
             &root_key,
             &self.identity,
@@ -1183,7 +1187,7 @@ fn test_ad_v2_message_is_refused() {
     let session_id_bytes = hex::decode(bob.session_id()).unwrap();
 
     // Synthetic message key and wire fields (not derived from the real ratchet chain).
-    let message_key = ClassicSuiteProvider::aead_key_from_bytes(vec![0x42u8; 32]);
+    let message_key = SecretBytes::new(vec![0x42; 32]);
     let dh_public_key = [0xABu8; 32];
     let nonce = [0; 12];
     let message_number: u32 = 7;
@@ -1329,7 +1333,7 @@ fn pq_chain(s: &Dr, epoch: u32, i2r: bool) -> Option<super::PqChain> {
 }
 
 /// The key a chain yields at `index`; `None` if the chain is already past it.
-fn pq_key_at(mut chain: super::PqChain, index: u32) -> Option<Vec<u8>> {
+fn pq_key_at(mut chain: super::PqChain, index: u32) -> Option<SecretBytes> {
     if chain.index > index {
         return None;
     }
@@ -1416,7 +1420,7 @@ fn test_pq_ratchet_secret_participates_in_message_key() {
             .iter_mut()
             .find(|c| c.epoch == 1)
             .expect("bob holds epoch 1");
-        std::mem::replace(&mut chains.recv.key, vec![0u8; 32])
+        std::mem::replace(&mut chains.recv.key, SecretBytes::new(vec![0; 32]))
     };
 
     let msg = alice.encrypt(b"tagged with epoch 1", NOW).unwrap();
@@ -2040,6 +2044,103 @@ fn no_skipped_key_is_freed_unwiped() {
     assert_eq!((bob.skipped_keys.len(), bob.pq_skipped_keys.len()), (0, 0));
 }
 
+fn dh_output(private: &SecretBytes, public: &[u8]) -> Vec<u8> {
+    let output = ClassicSuiteProvider::kem_decapsulate(private, public).unwrap();
+    output.expose().to_vec()
+}
+
+/// Opening a session wipes what it derives on the way: the handshake's DH outputs and root key,
+/// the ratchet's first root key and its first DH output.
+///
+/// Mutation: copy the root key out with `.expose().to_vec()` in `x3dh` or in a constructor.
+#[test]
+fn opening_a_session_frees_no_secret_unwiped() {
+    use crate::freed_secret_scan::freed_blocks_holding;
+    let first_root = |root: &[u8]| {
+        let key = ClassicSuiteProvider::hkdf_derive_key(&[0xFE; 32], root, b"InitialRootKey", 32)
+            .unwrap();
+        key.expose().to_vec()
+    };
+    let (mut alice, bob) = initiate("alice", "bob", SuiteID::PQ_RATCHET);
+    let first = alice.encrypt(b"hello", NOW).unwrap();
+    let root_key = bob.root_key(&first);
+    let root = root_key.expose().to_vec();
+    let responders = [
+        dh_output(&bob.signed_prekey, &bob.initiator_identity),
+        dh_output(&bob.identity, &first.dh_public_key),
+        dh_output(&bob.signed_prekey, &first.dh_public_key),
+        first_root(&root),
+        root.clone(),
+    ];
+    let freed = freed_blocks_holding(&responders, || {
+        bob.open(&first, "alice", "bob").unwrap();
+    });
+    assert_eq!(freed, 0, "the responder's open");
+
+    let (ephemeral, _) = ClassicSuiteProvider::generate_kem_keys().unwrap();
+    let initiators = [
+        dh_output(&ephemeral, &bob.initiator_identity),
+        first_root(&root),
+        ephemeral.expose().to_vec(),
+    ];
+    let freed = freed_blocks_holding(&initiators, || {
+        Dr::new_initiator_session(
+            &root_key,
+            ephemeral,
+            &bob.initiator_identity,
+            "bob".to_string(),
+            "alice".to_string(),
+            SuiteID::PQ_RATCHET,
+            NOW,
+        )
+        .unwrap();
+    });
+    assert_eq!(freed, 0, "the initiator's open");
+}
+
+/// Nor does a message: its key — the ratchet's, the post-quantum one and the two mixed — and the
+/// DH output of the step it causes. A message key left in freed memory opens that message for
+/// whoever reads the memory later, which is what stepping the chain is for.
+///
+/// Mutation: return the mixed key, the chain step's key or the DH output as a plain `Vec`.
+#[test]
+fn a_message_frees_none_of_its_keys_unwiped() {
+    use crate::freed_secret_scan::freed_blocks_holding;
+    let (mut alice, mut bob) = make_pq_session_pair("alice", "bob");
+    pq_drive_to_epoch(&mut alice, &mut bob, 1);
+
+    let mut ahead = alice.clone();
+    let (epoch, _, pq_key) = ahead.pq_send_key().unwrap();
+    assert_ne!(epoch, 0, "the message has a post-quantum key");
+    let pq_key = pq_key.unwrap();
+    let (ratchet_key, _) = ClassicSuiteProvider::kdf_ck(&ahead.sending_chain_key).unwrap();
+    let mixed = Dr::mix_pq_message_key(&ratchet_key, Some(&pq_key)).unwrap();
+    let step = dh_output(
+        bob.dh_ratchet_private.as_ref().unwrap(),
+        &alice.dh_ratchet_public,
+    );
+    assert_ne!(
+        bob.remote_dh_public.as_ref(),
+        Some(&alice.dh_ratchet_public),
+        "the message causes a DH step"
+    );
+    let secrets = [
+        pq_key.expose().to_vec(),
+        ratchet_key.expose().to_vec(),
+        mixed.expose().to_vec(),
+        step,
+    ];
+
+    let mut message = None;
+    let sending = freed_blocks_holding(&secrets, || {
+        message = Some(alice.encrypt(b"hello", NOW).unwrap());
+    });
+    let receiving = freed_blocks_holding(&secrets, || {
+        bob.decrypt(&message.unwrap(), NOW).unwrap();
+    });
+    assert_eq!((sending, receiving), (0, 0));
+}
+
 /// Main persistence test: both sides are serialized mid-exchange (initiator
 /// holds a pending epoch-2 keypair, responder holds the provisional epoch-2
 /// secret + ciphertext, not yet promoted), restored through the full CFE
@@ -2260,9 +2361,7 @@ fn test_pqr2_a_read_message_key_is_gone_from_both_sides() {
             }
         }
         assert!(
-            !s.pq_skipped_keys
-                .iter()
-                .any(|(_, k, _)| k.expose() == used.as_slice()),
+            !s.pq_skipped_keys.iter().any(|(_, k, _)| k == &used),
             "{side} kept the used key as a skipped one"
         );
     }
@@ -2359,15 +2458,15 @@ fn test_pqr2_derivations_known_answers() {
     let recv = chains.recv.clone();
     let (i0, k0) = Dr::pq_chain_step(&mut send).unwrap();
     let (i1, k1) = Dr::pq_chain_step(&mut send).unwrap();
-    let dr_key = Dr::bytes_to_aead_key(&[0x07; 32]).unwrap();
+    let dr_key = SecretBytes::new(vec![0x07; 32]);
     let mixed = Dr::mix_pq_message_key(&dr_key, Some(&k0)).unwrap();
 
     let hex = |b: &[u8]| hex::encode(b);
     let got = [
-        hex(&chains.send.as_ref().unwrap().key),
-        hex(&recv.key),
-        hex(&k0),
-        hex(&k1),
+        hex(chains.send.as_ref().unwrap().key.expose()),
+        hex(recv.key.expose()),
+        hex(k0.expose()),
+        hex(k1.expose()),
         hex(mixed.as_ref()),
     ];
     assert_eq!((i0, i1), (0, 1));
@@ -2739,87 +2838,23 @@ fn test_initiator_identity_is_answered_once_and_only_before_sending() {
     );
 }
 
-/// Each PQ secret holder wipes what it holds on `zeroize` — the copies `decrypt` makes and the values
-/// `take()` moves out rely on it through `Drop` (TODO 198). `Drop` itself cannot be observed
-/// from a test; `zeroize` can.
+/// The PQ secret holders print what identifies them and nothing secret.
 ///
-/// Mutation: make any of the five `zeroize` bodies `()` — its secret survives and this reddens.
-#[test]
-fn test_pq_secret_holders_wipe_their_secrets_on_zeroize() {
-    use super::{PendingPqCiphertext, PendingPqExchange, PqChain, PqEpochChains, PqRatchetKeyPair};
-    use zeroize::Zeroize;
-    let chain = |b: u8| PqChain {
-        index: 3,
-        key: vec![b; 32],
-    };
-    let chains = || PqEpochChains {
-        epoch: 1,
-        send: Some(chain(0xA1)),
-        recv: chain(0xA2),
-    };
-
-    let mut kp = PqRatchetKeyPair {
-        public: vec![1; 8],
-        secret: vec![0xB1; 32],
-    };
-    kp.zeroize();
-    assert!(kp.secret.iter().all(|&b| b == 0), "PqRatchetKeyPair");
-
-    let mut ex = PendingPqExchange {
-        epoch: 1,
-        keypair: PqRatchetKeyPair {
-            public: vec![1; 8],
-            secret: vec![0xB2; 32],
-        },
-    };
-    ex.zeroize();
-    assert!(
-        ex.keypair.secret.iter().all(|&b| b == 0),
-        "PendingPqExchange"
-    );
-
-    let mut c = chain(0xC1);
-    c.zeroize();
-    assert!(c.key.iter().all(|&b| b == 0), "PqChain");
-
-    let mut ec = chains();
-    ec.zeroize();
-    assert!(
-        ec.send.as_ref().unwrap().key.iter().all(|&b| b == 0)
-            && ec.recv.key.iter().all(|&b| b == 0),
-        "PqEpochChains"
-    );
-
-    let mut ct = PendingPqCiphertext {
-        epoch: 1,
-        ek_hash: [0; 8],
-        ciphertext: vec![5; 8],
-        chains: chains(),
-    };
-    ct.zeroize();
-    assert!(
-        ct.chains.recv.key.iter().all(|&b| b == 0)
-            && ct.chains.send.as_ref().unwrap().key.iter().all(|&b| b == 0),
-        "PendingPqCiphertext"
-    );
-}
-
-/// The PQ secret holders print what identifies them and nothing secret: their `Debug` is
-/// hand-written so that a `{:?}` of a session in a log carries no key.
-///
-/// Mutation: make either `fmt` write nothing — this reddens (and a derived `Debug` would print
-/// the key bytes, which this also catches).
+/// Mutation: hold either secret as a plain `Vec`, or have the key pair print its public key.
 #[test]
 fn test_pq_secret_holders_debug_names_them_without_their_secret() {
     use super::{PqChain, PqRatchetKeyPair};
     let chain = PqChain {
         index: 3,
-        key: vec![0xAB; 32],
+        key: SecretBytes::new(vec![0xAB; 32]),
     };
-    assert_eq!(format!("{chain:?}"), "PqChain { index: 3, .. }");
+    assert_eq!(
+        format!("{chain:?}"),
+        "PqChain { index: 3, key: SecretBytes(<32 bytes redacted>) }"
+    );
     let kp = PqRatchetKeyPair {
         public: vec![1; 8],
-        secret: vec![0xAB; 32],
+        secret: SecretBytes::new(vec![0xAB; 32]),
     };
     assert_eq!(format!("{kp:?}"), "PqRatchetKeyPair { public_len: 8, .. }");
 }

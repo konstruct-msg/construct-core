@@ -12,10 +12,9 @@
 
 use super::PqxdhInput;
 use super::signing::build_prologue;
-use crate::crypto::SuiteID;
 use crate::crypto::provider::CryptoProvider;
+use crate::crypto::{SecretBytes, SuiteID};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
 /// The X25519 half of the keys the initiator fetches for the peer's device. The ML-KEM half is
 /// `orchestration::session_bundle::KyberBundleKeys`.
@@ -99,12 +98,14 @@ const SIGNATURE_LEN: usize = 64;
 /// ML-KEM already hashes the encapsulation key into its secret; binding both explicitly costs
 /// nothing and removes any reliance on which properties a particular KEM has.
 fn derive_root_key<P: CryptoProvider>(
-    dh_outputs: Vec<u8>,
+    dh_outputs: &[SecretBytes],
     pq: &PqxdhInput<'_>,
-) -> Result<Vec<u8>, String> {
+) -> Result<SecretBytes, String> {
     use sha2::{Digest, Sha256};
-    let mut ikm = Zeroizing::new(dh_outputs);
-    ikm.extend_from_slice(pq.shared_secret);
+    let secrets = dh_outputs.iter().map(SecretBytes::expose);
+    let secrets: Vec<&[u8]> = secrets.chain([pq.shared_secret]).collect();
+    // `concat` allocates once, at the final size: growing would leave a copy behind.
+    let ikm = SecretBytes::new(secrets.concat());
     let mut info = ROOT_INFO.to_vec();
     for bound in [
         pq.kyber_public,
@@ -113,21 +114,21 @@ fn derive_root_key<P: CryptoProvider>(
     ] {
         info.extend_from_slice(&Sha256::digest(bound));
     }
-    P::hkdf_derive_key(&[0xFF_u8; 32], &ikm, &info, 32)
+    P::hkdf_derive_key(&[0xFF_u8; 32], ikm.expose(), &info, 32)
         .map_err(|e| format!("HKDF derivation failed: {e}"))
 }
 
-/// `DH1 ‖ DH2 ‖ DH3 [‖ DH4]`, from our private and the peer's public key of each.
+/// `DH1, DH2, DH3 [, DH4]`, from our private and the peer's public key of each.
 fn dh_outputs<P: CryptoProvider>(
     pairs: &[(&P::KemPrivateKey, &P::KemPublicKey)],
-) -> Result<Vec<u8>, String> {
-    let mut outputs = Vec::with_capacity(pairs.len() * PUBLIC_KEY_LEN);
-    for (i, (private, public)) in pairs.iter().enumerate() {
-        let output = P::kem_decapsulate(private, public.as_ref())
-            .map_err(|e| format!("DH{} failed: {e}", i + 1))?;
-        outputs.extend_from_slice(&Zeroizing::new(output));
-    }
-    Ok(outputs)
+) -> Result<Vec<SecretBytes>, String> {
+    pairs
+        .iter()
+        .zip(1..)
+        .map(|((private, public), n)| {
+            P::kem_decapsulate(private, public.as_ref()).map_err(|e| format!("DH{n} failed: {e}"))
+        })
+        .collect()
 }
 
 /// The initiator's side: the root key, and the ephemeral private key made for it.
@@ -141,7 +142,7 @@ pub fn initiate<P: CryptoProvider>(
     local_identity: &P::KemPrivateKey,
     bundle: &X3DHPublicKeyBundle,
     pq: &PqxdhInput<'_>,
-) -> Result<(Vec<u8>, P::KemPrivateKey), String> {
+) -> Result<(SecretBytes, P::KemPrivateKey), String> {
     let one_time_prekey = bundle.one_time_prekey_public.as_ref();
     for (name, bytes, expected) in [
         (
@@ -191,7 +192,7 @@ pub fn initiate<P: CryptoProvider>(
         (&ephemeral, &remote_prekey),
     ];
     pairs.extend(remote_one_time.as_ref().map(|key| (&ephemeral, key)));
-    let root_key = derive_root_key::<P>(dh_outputs::<P>(&pairs)?, pq)?;
+    let root_key = derive_root_key::<P>(&dh_outputs::<P>(&pairs)?, pq)?;
     Ok((root_key, ephemeral))
 }
 
@@ -203,14 +204,14 @@ pub fn respond<P: CryptoProvider>(
     remote_identity: &P::KemPublicKey,
     remote_ephemeral: &P::KemPublicKey,
     pq: &PqxdhInput<'_>,
-) -> Result<Vec<u8>, String> {
+) -> Result<SecretBytes, String> {
     let mut pairs = vec![
         (local_signed_prekey, remote_identity),
         (local_identity, remote_ephemeral),
         (local_signed_prekey, remote_ephemeral),
     ];
     pairs.extend(local_one_time_prekey.map(|key| (key, remote_ephemeral)));
-    derive_root_key::<P>(dh_outputs::<P>(&pairs)?, pq)
+    derive_root_key::<P>(&dh_outputs::<P>(&pairs)?, pq)
 }
 
 #[cfg(test)]
@@ -339,9 +340,9 @@ mod tests {
     /// here, not between two devices.
     #[test]
     fn root_key_known_answer() {
-        let key = derive_root_key::<P>(vec![1; 128], &PqxdhInput::FIXED).unwrap();
+        let key = derive_root_key::<P>(&[SecretBytes::new(vec![1; 128])], &PqxdhInput::FIXED);
         assert_eq!(
-            hex::encode(key),
+            hex::encode(key.unwrap().expose()),
             "6581c411f2c9126076bd82128a0f3b38d38bd6d7086f8aab9094c9c4f47bc05f"
         );
     }
@@ -350,7 +351,7 @@ mod tests {
     /// initiator's KEM identity key.
     #[test]
     fn every_pq_input_is_bound() {
-        let key = |pq| derive_root_key::<P>(vec![1; 96], &pq).unwrap();
+        let key = |pq| derive_root_key::<P>(&[SecretBytes::new(vec![1; 96])], &pq).unwrap();
         let base = PqxdhInput::FIXED;
         let other: &[u8] = &[9; 1568];
         for changed in [
