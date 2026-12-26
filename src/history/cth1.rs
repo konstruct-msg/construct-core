@@ -987,6 +987,7 @@ mod tests {
             })
             .collect();
         assert_eq!(pieces, [1000]);
+        assert_eq!(events[events.len() - 2..], [Event::MediaEnd, Event::End]);
     }
 
     /// Contacts, chats, peer hints and calls come before messages, and End comes after a
@@ -1098,6 +1099,25 @@ mod tests {
 
     /// A record or an unknown record of no bytes is released with its header, not with whatever
     /// push comes next. Mutation: the `Record` or `Discard` arm of `complete_empty` deleted.
+    #[test]
+    fn an_empty_blob_still_ends() {
+        let mut w = Writer::new();
+        let mut bytes = Vec::new();
+        w.record(record_type::MANIFEST, &manifest(2), &mut bytes)
+            .unwrap();
+        w.begin_media("m", "", 0, &mut bytes).unwrap();
+        w.end(&mut bytes).unwrap();
+        let events = read_all(&bytes, None, 1).unwrap();
+        assert!(matches!(
+            events[1..],
+            [
+                Event::MediaStart { byte_len: 0, .. },
+                Event::MediaEnd,
+                Event::End
+            ]
+        ));
+    }
+
     #[test]
     fn an_empty_record_is_released_with_its_header() {
         let mut bytes = opened(1);

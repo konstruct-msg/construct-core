@@ -124,30 +124,54 @@ impl Transfer {
     }
 }
 
-/// A block longer than `need()` is refused before it reaches the decoder; exactly `need()` is the
-/// contract. An off-by-one at that boundary either truncates a valid block or lets a caller feed
-/// bytes the stream did not ask for.
+/// The caller reads at most `need()` bytes at a time, so one transaction never holds more than
+/// one chunk. A longer block is refused at the header, and among the chunks too, where the
+/// receiver alone would read on.
 #[test]
 fn a_block_of_exactly_need_bytes_is_accepted_and_one_more_is_refused() {
     let transfer = Transfer::new(&[(record_type::MESSAGE, record("one", PEER))]);
     let known = transfer.old.peer().known();
     let fingerprint =
         crate::history::discovery::qr_fingerprint(&known.identity_public, &known.hybrid_public);
+    let store = store();
+    let refused = |import: &mut FileTranscriptImport, block: &[u8]| {
+        assert!(matches!(
+            import.feed(&store, block),
+            Err(FileImportError::History(HistoryFailure::Malformed))
+        ));
+        assert_eq!(store.message_count().unwrap(), 0);
+    };
 
-    let exact_store = store();
-    let mut exact = FileTranscriptImport::new(USER, fingerprint, 12_345);
-    let need = exact.need().unwrap();
-    assert!(transfer.file.len() > need);
-    exact.feed(&exact_store, &transfer.file[..need]).unwrap();
+    let mut import = FileTranscriptImport::new(USER, fingerprint, 12_345);
+    let header = import.need().unwrap();
+    refused(&mut import, &transfer.file[..header + 1]);
 
-    let over_store = store();
-    let mut over = FileTranscriptImport::new(USER, fingerprint, 12_345);
-    let need = over.need().unwrap();
-    assert!(matches!(
-        over.feed(&over_store, &transfer.file[..need + 1]),
-        Err(FileImportError::History(HistoryFailure::Malformed))
-    ));
-    assert_eq!(over_store.message_count().unwrap(), 0);
+    let mut import = FileTranscriptImport::new(USER, fingerprint, 12_345);
+    import.feed(&store, &transfer.file[..header]).unwrap();
+    import.accept_source(&transfer.new, &known).unwrap();
+    let need = import.need().unwrap();
+    refused(&mut import, &transfer.file[header..header + need + 1]);
+}
+
+/// A message whose body is a case from a later version is counted, and the rest still lands.
+#[test]
+fn a_record_from_a_later_version_is_counted_as_skipped() {
+    let mut future = MessageRecord {
+        id: "future".into(),
+        from_user_id: PEER.to_vec(),
+        to_user_id: USER.to_vec(),
+        ..Default::default()
+    }
+    .encode();
+    future.extend([0x8a, 0x01, 0]); // field 17, empty
+    let transfer = Transfer::new(&[
+        (record_type::MESSAGE, future),
+        (record_type::MESSAGE, record("known", PEER)),
+    ]);
+    let store = store();
+    let (summary, outcome) = transfer.import(&store, &transfer.file);
+    outcome.unwrap();
+    assert_eq!((summary.records_skipped, summary.messages_added), (1, 1));
 }
 
 /// Every batch adds to the running summary. Assigning instead of adding keeps only the last
@@ -285,6 +309,7 @@ fn a_file_merges_contacts_and_routes_messages_to_local_chats() {
     assert_eq!(held.display_name, "Shared name");
     assert_eq!(held.local_alias.as_deref(), Some("my local alias"));
     assert!(held.is_blocked && held.is_contact);
+    assert_eq!(held.added_at, Some(12_345), "the file names no time");
     assert_eq!(held.known_identity_key, Some(vec![4; 32]));
     let chat = store.chat_for_peer(&peer).unwrap().unwrap();
     assert_eq!(chat.id, CHAT);
@@ -533,9 +558,15 @@ fn an_unimplemented_record_never_counts_as_a_successful_import() {
         is_pinned: true,
         ..Default::default()
     };
+    // Counted while decoding, before the blob refuses the batch: that count must go too.
+    let invalid_hint = records::PeerDeviceRecord {
+        account_id: PEER.to_vec(),
+        ..Default::default()
+    };
     let transfer = Transfer::with_media(
         &[
             (record_type::CHAT, chat_record.encode()),
+            (record_type::PEER_DEVICE, invalid_hint.encode()),
             (record_type::MESSAGE, record("must-not-land", OTHER_PEER)),
         ],
         Some(b"fixture media"),
