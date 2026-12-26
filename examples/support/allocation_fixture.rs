@@ -1,7 +1,7 @@
 //! Synthetic, public-API-only fixtures for TODO 296. No production behavior changes.
 
 use construct_core::cfe::{self, CfeMessageType, CfeSessionStateV1};
-use construct_core::crypto::client_api::ClassicClient;
+use construct_core::crypto::keys::ClassicKeys;
 use construct_core::crypto::messaging::double_ratchet::DoubleRatchetSession;
 use construct_core::crypto::sealed_sender::{SenderCertificate, build_cert_sign_payload};
 use construct_core::crypto::suites::classic::ClassicSuiteProvider;
@@ -23,8 +23,8 @@ pub struct Pair {
 }
 
 fn device() -> (Orchestrator, String) {
-    let client = ClassicClient::new(now()).unwrap();
-    let mut core = Orchestrator::new(client, "pending".into());
+    let keys = ClassicKeys::generate(now()).unwrap();
+    let mut core = Orchestrator::new(keys, "pending".into());
     core.ensure_hybrid_signature_key().unwrap();
     core.begin_kyber_spk_rotation().unwrap();
     assert!(core.commit_kyber_spk_rotation());
@@ -259,8 +259,8 @@ impl ReaderSnapshot {
 
     pub fn restore(&self) -> Orchestrator {
         let keys = cfe::decode_as(&self.keys, CfeMessageType::PrivateKeys).unwrap();
-        let client = ClassicClient::from_private_keys_cfe(keys, now()).unwrap();
-        let mut core = Orchestrator::new(client, self.local.clone());
+        let keys = ClassicKeys::from_record(keys, now()).unwrap();
+        let mut core = Orchestrator::new(keys, self.local.clone());
         core.import_kyber_prekeys_cfe(&self.kyber).unwrap();
         core.import_orchestrator_state_cfe(&self.coordination)
             .unwrap();

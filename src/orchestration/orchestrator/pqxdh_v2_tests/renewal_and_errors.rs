@@ -244,9 +244,7 @@ fn an_error_about_no_state_of_ours_does_nothing() {
 /// written on it names. A test reads it here; outside, only the reader of the header has it.
 fn sending_key(o: &Orchestrator, peer: &str) -> Vec<u8> {
     o.lifecycle
-        .client
-        .get_session(peer)
-        .expect("a current state")
+        .current_session(peer)
         .sending_ratchet_key()
         .to_vec()
 }
@@ -494,7 +492,6 @@ fn an_enveloped_error_names_the_pair_it_came_by_not_the_state_it_quotes() {
     let on_mallorys_pair = mallory.lifecycle.active_session_id(&alice_id).unwrap();
     let envelope = mallory
         .lifecycle
-        .client
         .envelopes()
         .seal_reply(&on_mallorys_pair, &error)
         .unwrap();
@@ -519,7 +516,6 @@ fn an_enveloped_error_names_the_pair_it_came_by_not_the_state_it_quotes() {
     let not_alices = mallory.lifecycle.active_session_id(&carol_id).unwrap();
     let stray = mallory
         .lifecycle
-        .client
         .envelopes()
         .seal_reply(&not_alices, &error)
         .unwrap();
@@ -628,7 +624,7 @@ fn the_open_after_the_hint_goes_without_the_missing_prekey() {
     receive(&mut bob, &alice, &alice_id, &server, "n0", n0);
 
     assert!(
-        bob.lifecycle.client.has_session(&alice_id),
+        bob.lifecycle.has_active_session(&alice_id),
         "Bob opened from the second handshake"
     );
     assert!(
@@ -656,11 +652,6 @@ fn the_open_after_the_hint_goes_without_the_missing_classical_prekey() {
         .init_session_with_bundle(&bob_id, x3dh.clone(), kyber.clone(), false)
         .unwrap();
     assert_ne!(id, 0, "the bundle contains a one-time prekey");
-    assert_eq!(
-        alice.lifecycle.client.take_pending_otpk_id(&bob_id),
-        0,
-        "the header owns the prekey ID; no pending copy is left"
-    );
     assert!(
         bob.lifecycle.keys_mut().consume_one_time_prekey(id),
         "Bob held it"
@@ -688,7 +679,7 @@ fn the_open_after_the_hint_goes_without_the_missing_classical_prekey() {
     receive(&mut bob, &alice, &alice_id, &server, "n0", n0);
 
     assert!(
-        bob.lifecycle.client.has_session(&alice_id),
+        bob.lifecycle.has_active_session(&alice_id),
         "Bob opened from the second handshake"
     );
 }
@@ -698,7 +689,7 @@ fn the_open_after_the_hint_goes_without_the_missing_classical_prekey() {
 /// the first then decrypts on its skipped key. On the stand (2026-09-27) the second got an
 /// END_SESSION.
 ///
-/// Mutation: drop the held session instead of retiring it in `reopen_with` — the message
+/// Mutation: drop the held session instead of retiring it in `install_current` — the message
 /// on the old state, delivered after, reddens this.
 #[test]
 fn a_new_state_opens_from_any_of_its_messages_and_the_old_one_still_reads() {
@@ -742,7 +733,7 @@ fn a_new_state_opens_from_any_of_its_messages_and_the_old_one_still_reads() {
 /// with that sibling is kept as a previous one, not dropped — what it still has in flight
 /// decrypts.
 ///
-/// Mutation: drop the `retire` in `reopen_with` — the late message reddens.
+/// Mutation: drop the `retire` in `install_current` — the late message reddens.
 #[test]
 fn a_siblings_new_state_opened_outside_the_queue_keeps_the_old_one() {
     let ((mut alice, alice_id), (mut bob, bob_id)) = named_pair();
@@ -823,7 +814,8 @@ fn a_refused_sibling_reopen_keeps_the_session_current() {
 /// A handshake that does not open leaves the session Bob holds exactly as it was; the queue
 /// goes, and the platform is told which carriers were tried.
 ///
-/// Mutation: drop the `put_back_session` on a failed attempt — this reddens.
+/// Mutation: retire the current state in `open_from_first_message` before the new one is built
+/// — this reddens.
 #[test]
 fn an_attempt_that_opens_nothing_keeps_the_session_it_found() {
     let ((mut alice, alice_id), (mut bob, bob_id)) = named_pair();

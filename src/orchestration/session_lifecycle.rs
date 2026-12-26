@@ -1,28 +1,29 @@
-/// Session Lifecycle Manager — Rust port of Swift `CryptoManager`.
-///
-/// Owns the `ClassicClient` and orchestrates:
-/// - Encrypt / Decrypt
-/// - Retiring the current state when the peer could not read it (`retire_current`)
-/// - Prekey change detection (reinstall)
-/// - Previous session states, tried on decrypt (`decrypt_ratchet_message`)
-///
-/// All I/O is delegated via `Vec<Action>` returns; this struct is pure state.
-use std::collections::HashMap;
+//! The sessions this device holds with each peer device: the current state, the previous ones, and
+//! the envelope keys of both — together with the long-term keys that open new ones.
+//!
+//! It does no I/O: what must be saved is exported, or returned as an [`Action`].
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use crate::crypto::client_api::{ClassicClient, MissingSessionEnvelope};
 use crate::crypto::decryption_error::DecryptionError;
-use crate::crypto::handshake::{PqxdhInput, x3dh::X3DHPublicKeyBundle};
-use crate::crypto::keys::KeyManager;
+use crate::crypto::keys::ClassicKeys;
 use crate::crypto::messaging::double_ratchet::{
     DoubleRatchetSession, DrHealthSnapshot, EncryptedRatchetMessage, PrekeyHeader,
+    verify_record_identity,
 };
-use crate::crypto::pq_x3dh::MLKEMEncapsulation;
-use crate::crypto::sealed_sender::first_flight::{self, FiledFirstFlightKey, FirstFlightKey};
+use crate::crypto::sealed_sender::book::{EnvelopeBook, OpenedEnvelope};
+use crate::crypto::sealed_sender::envelope::EnvelopeKind;
+use crate::crypto::sealed_sender::first_flight::{self, FirstFlightKey, OpenedFirstFlight};
 use crate::crypto::suites::classic::ClassicSuiteProvider;
+use crate::limits::MAX_UNANSWERED_HANDSHAKE_AGE_SECS;
 use crate::orchestration::actions::{Action, SecureStoreSlot};
 use crate::orchestration::clock::{Clock, system_clock};
+use crate::utils::diagnostics::id_prefix;
 use crate::wire_payload::WireMessage;
+
+mod opening;
+
+pub use opening::OpenRefusal;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -43,7 +44,7 @@ pub const MAX_PREVIOUS_STATES: usize = 3;
 /// flight on it. A week; Signal has no bound but the count.
 pub const PREVIOUS_STATE_TTL_SECONDS: u64 = 7 * 24 * 60 * 60;
 
-/// The client's session type: one Double Ratchet state with one device.
+/// One Double Ratchet state with one device.
 type HeldSession = DoubleRatchetSession<ClassicSuiteProvider>;
 
 /// A state a newer one replaced with the same device, kept to decrypt what is still in flight on
@@ -82,27 +83,34 @@ pub struct DecryptResult {
 // ── SessionLifecycleManager ───────────────────────────────────────────────────
 
 pub struct SessionLifecycleManager {
-    // Only the orchestrator's test fixtures still access this field directly.
-    pub(super) client: ClassicClient,
+    keys: ClassicKeys,
+    /// This device's id, which every session binds into its associated data. Empty until the
+    /// platform knows it (`set_my_user_id`).
+    my_user_id: String,
+    /// Device → the state messages to it are written on.
+    current: HashMap<String, HeldSession>,
     /// Device → the states its current one replaced, newest first. Part of the device's session
     /// record: saved and loaded with the current state (`export_session_bytes_for`).
     previous: HashMap<String, Vec<PreviousState>>,
+    /// The envelope keys of every state held, and for a while of those that are gone
+    /// (`crypto::sealed_sender::book`).
+    envelopes: EnvelopeBook,
     /// Device → SHA-256 of the hybrid identity key it presented the first time a session to it
     /// was opened. The bundle binds that key to the device only by an Ed25519 cross-signature, so
     /// the pin is what a quantum adversary cannot get past — see `pq_prekey_plan`.
-    hybrid_identity_pins: std::collections::BTreeMap<String, [u8; 32]>,
+    hybrid_identity_pins: BTreeMap<String, [u8; 32]>,
     /// Device → SHA-256 of the KEM identity key its first message named the first time it opened
     /// a session to us (decisions/responder-authenticates-initiator-by-kem.md). The responder's
     /// counterpart of `hybrid_identity_pins`: what a quantum adversary holding the device's X25519
     /// key and a forged server certificate still cannot present.
-    kem_identity_pins: std::collections::BTreeMap<String, [u8; 32]>,
+    kem_identity_pins: BTreeMap<String, [u8; 32]>,
     /// Device → the highest SPK rotation epoch a bundle of that device has been admitted with.
     /// A bundle below it is a replay — an old bundle served again, its one-time prekey possibly
     /// already spent — and is refused (`spk_epoch_regression`). Per device, since the bundle
     /// names one: keyed by account, as iOS kept it until 2026-10-20, a peer's second device
     /// compared against the first's counter — a false refusal one way, a weakened check the
     /// other (TODO 176). Epoch 0 is a server that has not migrated, and claims nothing.
-    spk_epochs: std::collections::BTreeMap<String, u32>,
+    spk_epochs: BTreeMap<String, u32>,
     clock: Arc<dyn Clock>,
     /// How late messages arrive, for this process (PQR-4). Diagnostics only.
     reorder_stats: super::ReorderStats,
@@ -113,26 +121,21 @@ pub struct SessionLifecycleManager {
 pub const SESSION_PREDATES_ENVELOPE: &str = "SESSION_PREDATES_ENVELOPE";
 
 impl SessionLifecycleManager {
-    /// Create a manager from an existing `ClassicClient`.
-    ///
-    /// The client holds `my_user_id`, the local device ID that new sessions bind into
-    /// their associated data.
-    pub fn new(client: ClassicClient, my_user_id: String) -> Self {
-        Self::new_with_clock(client, my_user_id, system_clock())
+    /// A device with `keys` and no sessions. `my_user_id` is its device id.
+    pub fn new(keys: ClassicKeys, my_user_id: String) -> Self {
+        Self::new_with_clock(keys, my_user_id, system_clock())
     }
 
-    pub fn new_with_clock(
-        mut client: ClassicClient,
-        my_user_id: String,
-        clock: Arc<dyn Clock>,
-    ) -> Self {
-        client.set_local_user_id(my_user_id);
+    pub fn new_with_clock(keys: ClassicKeys, my_user_id: String, clock: Arc<dyn Clock>) -> Self {
         Self {
-            client,
+            keys,
+            my_user_id,
+            current: HashMap::new(),
             previous: HashMap::new(),
-            hybrid_identity_pins: std::collections::BTreeMap::new(),
-            kem_identity_pins: std::collections::BTreeMap::new(),
-            spk_epochs: std::collections::BTreeMap::new(),
+            envelopes: EnvelopeBook::new(),
+            hybrid_identity_pins: BTreeMap::new(),
+            kem_identity_pins: BTreeMap::new(),
+            spk_epochs: BTreeMap::new(),
             reorder_stats: super::ReorderStats::default(),
             clock,
         }
@@ -141,25 +144,33 @@ impl SessionLifecycleManager {
     // ── Session queries ───────────────────────────────────────────────────────
 
     pub fn has_active_session(&self, contact_id: &str) -> bool {
-        self.client.has_session(contact_id)
+        self.current.contains_key(contact_id)
     }
 
     /// Which session is active for `contact_id` — `None` when there is none. Two answers that
     /// differ name two different ratchets, which `has_active_session` cannot tell apart.
     pub fn active_session_id(&self, contact_id: &str) -> Option<String> {
-        self.client.get_session_id(contact_id)
+        self.current
+            .get(contact_id)
+            .map(|session| session.session_id().to_string())
     }
 
     pub(super) fn active_session_suite(&self, contact_id: &str) -> Option<crate::crypto::SuiteID> {
-        self.client.session_suite(contact_id)
+        self.current.get(contact_id).map(HeldSession::suite_id)
     }
 
     pub(super) fn active_session_health(&self, contact_id: &str) -> Option<DrHealthSnapshot> {
-        self.client.get_session_health(contact_id)
+        self.current
+            .get(contact_id)
+            .map(HeldSession::health_snapshot)
+    }
+
+    pub(super) fn active_contacts(&self) -> Vec<String> {
+        self.current.keys().cloned().collect()
     }
 
     pub fn my_user_id(&self) -> &str {
-        self.client.local_user_id()
+        &self.my_user_id
     }
 
     /// Remove all local session lifecycle state for a contact that the
@@ -170,47 +181,17 @@ impl SessionLifecycleManager {
     /// steering the next add.
     pub fn forget_contact_state(&mut self, contact_id: &str) {
         let now = self.now_secs();
-        self.client.remove_session(contact_id, now);
+        self.current.remove(contact_id);
         self.previous.remove(contact_id);
         // The pairs stay, retired: the peer may still be writing on what we just forgot, and they
         // are how it is named and answered (`crypto::sealed_sender::book`).
-        self.client.retire_unheld_envelopes(contact_id, &[], now);
+        self.envelopes.retire_device(contact_id, now);
+        self.envelopes.prune(now);
         // Forgetting a contact is the person's decision to start over with it, and this is
         // local state about that contact like the rest.
         self.hybrid_identity_pins.remove(contact_id);
         self.kem_identity_pins.remove(contact_id);
         self.spk_epochs.remove(contact_id);
-    }
-
-    /// Whether a bundle of `device_id` with SPK rotation epoch `epoch` goes back behind what this
-    /// device has already admitted from it. `None` admits; epoch 0 always does (a server that
-    /// has not migrated). A session reset keeps the epoch: that is exactly when a replayed bundle
-    /// would be offered. Only `forget_contact_state` lets it go.
-    pub fn spk_epoch_regression(&self, device_id: &str, epoch: u32) -> Option<SpkEpochRegressed> {
-        if epoch == 0 {
-            return None;
-        }
-        match self.spk_epochs.get(device_id) {
-            Some(&known) if epoch < known => Some(SpkEpochRegressed {
-                received: epoch,
-                known,
-            }),
-            _ => None,
-        }
-    }
-
-    /// Record `epoch` as admitted from `device_id`, if it is higher than what is known.
-    pub fn note_spk_epoch(&mut self, device_id: &str, epoch: u32) {
-        if epoch == 0 {
-            return;
-        }
-        let known = self.spk_epochs.entry(device_id.to_string()).or_insert(0);
-        *known = (*known).max(epoch);
-    }
-
-    /// The highest SPK rotation epoch admitted from `device_id`, if any.
-    pub fn known_spk_epoch(&self, device_id: &str) -> Option<u32> {
-        self.spk_epochs.get(device_id).copied()
     }
 
     /// Now, by the injected clock (unix seconds).
@@ -223,46 +204,42 @@ impl SessionLifecycleManager {
         self.hybrid_identity_pins.get(device_id)
     }
 
-    /// Pin on first sight; an existing pin is never replaced here (a change is refused upstream).
-    pub fn pin_hybrid_identity(&mut self, device_id: &str, fingerprint: [u8; 32]) {
-        self.hybrid_identity_pins
-            .entry(device_id.to_string())
-            .or_insert(fingerprint);
-    }
-
     /// The KEM identity key pinned for `device_id`, if it ever opened a session to us.
     pub fn pinned_kem_identity(&self, device_id: &str) -> Option<&[u8; 32]> {
         self.kem_identity_pins.get(device_id)
     }
 
-    /// Pin on first sight; an existing pin is never replaced here (a change is refused upstream).
-    pub fn pin_kem_identity(&mut self, device_id: &str, fingerprint: [u8; 32]) {
-        self.kem_identity_pins
-            .entry(device_id.to_string())
-            .or_insert(fingerprint);
-    }
-
-    /// Set the local device ID used by the client for new sessions.
+    /// Set this device's id, after registration or login. Until then nothing is opened, and a
+    /// restored current state is neither written nor read on.
     pub fn set_my_user_id(&mut self, user_id: String) {
-        self.client.set_local_user_id(user_id);
+        self.my_user_id = user_id;
     }
 
     /// The device's long-term keys, and what it does with them.
-    pub(super) fn keys(&self) -> &KeyManager<ClassicSuiteProvider> {
-        self.client.keys()
+    pub(super) fn keys(&self) -> &ClassicKeys {
+        &self.keys
     }
 
-    pub(super) fn keys_mut(&mut self) -> &mut KeyManager<ClassicSuiteProvider> {
-        self.client.keys_mut()
+    pub(super) fn keys_mut(&mut self) -> &mut ClassicKeys {
+        &mut self.keys
     }
 
-    /// Reply on the envelope pair that carried the unread message, even if it is retired.
-    pub(super) fn seal_decryption_error_reply(
-        &self,
-        session_id: &str,
-        error: &DecryptionError,
-    ) -> Result<Vec<u8>, String> {
-        self.client.seal_decryption_error_reply(session_id, error)
+    fn ensure_my_user_id_set(&self) -> Result<(), String> {
+        if self.my_user_id.is_empty() {
+            return Err(
+                "this device's id is not set — call set_my_user_id() after login or registration"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The current state with `contact_id`, to write or read on.
+    fn usable_session(&mut self, contact_id: &str) -> Result<&mut HeldSession, String> {
+        self.ensure_my_user_id_set()?;
+        self.current
+            .get_mut(contact_id)
+            .ok_or_else(|| format!("No session with contact: {contact_id}"))
     }
 
     // ── Decrypt ───────────────────────────────────────────────────────────────
@@ -298,26 +275,33 @@ impl SessionLifecycleManager {
 
     // ── Sealed envelopes ──────────────────────────────────────────────────────
 
-    pub(super) fn seal_envelope(&self, contact_id: &str, wire_payload: &[u8]) -> Option<Vec<u8>> {
-        self.client.seal_session_envelope(contact_id, wire_payload)
-    }
-
-    pub(super) fn open_envelope(
+    /// Reply on the envelope pair that carried the unread message, even if it is retired.
+    pub(super) fn seal_decryption_error_reply(
         &self,
-        envelope: &[u8],
-    ) -> Option<crate::crypto::sealed_sender::book::OpenedEnvelope> {
-        self.client.open_session_envelope(envelope)
+        session_id: &str,
+        error: &DecryptionError,
+    ) -> Result<Vec<u8>, String> {
+        self.envelopes
+            .seal_reply(session_id, &error.encode()?)
+            .map_err(|e| e.to_string())
     }
 
-    pub(super) fn encrypt_with_prekey_header(
-        &mut self,
-        contact_id: &str,
-        plaintext: &[u8],
-    ) -> Result<(EncryptedRatchetMessage, Option<PrekeyHeader>), String> {
-        self.client
-            .encrypt_with_prekey_header(contact_id, plaintext, self.clock.now_secs())
+    /// Seal on the current state's pair, once it no longer sends first flights.
+    pub(super) fn seal_envelope(&self, contact_id: &str, wire_payload: &[u8]) -> Option<Vec<u8>> {
+        let session = self.current.get(contact_id)?;
+        if session.is_sending_first_flights() {
+            return None;
+        }
+        self.envelopes
+            .seal(session.session_id(), EnvelopeKind::Ratchet, wire_payload)
+            .ok()
     }
 
+    pub(super) fn open_envelope(&self, envelope: &[u8]) -> Option<OpenedEnvelope> {
+        self.envelopes.open(envelope)
+    }
+
+    /// Seal a first flight only on the current state whose handshake it names.
     pub(super) fn seal_first_flight(
         &self,
         contact_id: &str,
@@ -325,142 +309,100 @@ impl SessionLifecycleManager {
         wire_payload: &[u8],
         certificate: &[u8],
     ) -> Result<Option<Vec<u8>>, String> {
-        self.client
-            .seal_first_flight(contact_id, recipient_identity, wire_payload, certificate)
-    }
-
-    pub(super) fn init_pqxdh_initiator(
-        &mut self,
-        contact_id: &str,
-        bundle: &X3DHPublicKeyBundle,
-        one_time_prekey_id: u32,
-        allow_stale: bool,
-        pq: &PqxdhInput<'_>,
-    ) -> Result<(), String> {
-        self.client
-            .init_session_with_pq(
-                contact_id,
-                bundle,
-                one_time_prekey_id,
-                allow_stale,
-                Some(pq),
-                self.clock.now_secs(),
-            )
-            .map(|_| ())
-    }
-
-    /// Finalize a successful PQXDH v2 initiator open, after X3DH verified the bundle's SPK.
-    pub(super) fn finish_initiator_open(
-        &mut self,
-        contact_id: &str,
-        header: PrekeyHeader,
-        hybrid_pin: [u8; 32],
-        first_flight: FiledFirstFlightKey,
-        spk_epoch: u32,
-    ) {
-        // The header carries the OTPK ID now; the client's pending copy would only go stale.
-        let _ = self.client.take_pending_otpk_id(contact_id);
-        self.pin_hybrid_identity(contact_id, hybrid_pin);
-        if let Some(session) = self.client.get_session_mut(contact_id) {
-            session.start_initiator_first_flight(header);
+        if crate::device_id::derive_device_id(recipient_identity) != contact_id {
+            return Err(format!(
+                "FIRST_FLIGHT_WRONG_KEY: the identity key given does not derive to {}",
+                id_prefix(contact_id)
+            ));
         }
-        // Every first flight is sealed with this key, until the peer answers.
-        self.client.file_first_flight(contact_id, || first_flight);
-        self.note_spk_epoch(contact_id, spk_epoch);
-    }
-
-    pub(super) fn init_pqxdh_responder(
-        &mut self,
-        contact_id: &str,
-        remote_identity: &[u8],
-        first_message: &EncryptedRatchetMessage,
-        one_time_prekey_id: u32,
-        pq: &PqxdhInput<'_>,
-    ) -> Result<Vec<u8>, String> {
-        let remote_identity = remote_identity.to_vec();
-        let (_, plaintext) = self.client.init_receiving_session(
-            contact_id,
-            &remote_identity,
-            first_message,
-            one_time_prekey_id,
-            Some(pq),
-            self.clock.now_secs(),
-        )?;
-        Ok(plaintext)
-    }
-
-    /// Finish a responder open after the first message has decrypted. An answer failure drops
-    /// the new ratchet without pinning the identity or consuming a one-time Kyber prekey.
-    pub(super) fn finish_responder_open(
-        &mut self,
-        contact_id: &str,
-        pq: &PqxdhInput<'_>,
-        answer: &MLKEMEncapsulation,
-        kyber_prekey_id: u32,
-        kyber_prekeys_dirty: &mut bool,
-    ) -> Result<(), String> {
-        let answered = self
-            .client
-            .get_session_mut(contact_id)
-            .ok_or_else(|| "responder init left no session".to_string())
-            .and_then(|session| {
-                session.answer_initiator_identity(
-                    answer.shared_secret.expose(),
-                    answer.ciphertext.clone(),
-                )
-            });
-        if let Err(e) = answered {
-            self.remove_current(contact_id);
-            return Err(format!("KEM_IDENTITY_ANSWER_FAILED: {e}"));
+        let Some(handshake) = first_flight::handshake_of_wire(wire_payload) else {
+            return Ok(None);
+        };
+        let session = self
+            .current
+            .get(contact_id)
+            .ok_or_else(|| format!("FIRST_FLIGHT_NO_SESSION: {}", contact_id))?;
+        let filed = self
+            .envelopes
+            .first_flight_of_session(session.session_id())
+            .ok_or_else(|| {
+                "FIRST_FLIGHT_NO_KEY: the session has no first-flight key — answered, or made by \
+                 a core older than 0.27"
+                    .to_string()
+            })?;
+        if handshake.ciphertext_hash() != filed.ciphertext_hash {
+            return Err(
+                "FIRST_FLIGHT_OTHER_HANDSHAKE: the payload was written on another state".into(),
+            );
         }
-        // The first message decrypted under a root key bound to this key: only now is it
-        // worth pinning — as the initiator pins a hybrid key only after X3DH verified it.
-        self.pin_kem_identity(
-            contact_id,
-            super::pq_prekey_plan::kem_identity_fingerprint(pq.initiator_kem_identity),
-        );
-        if self
-            .keys_mut()
-            .consume_kyber_one_time_prekey(kyber_prekey_id)
+        first_flight::seal(&filed.key, recipient_identity, wire_payload, certificate)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Open a first-flight box with the filed handshake key or its exact Kyber prekey.
+    pub(super) fn open_first_flight(&self, sealed: &[u8]) -> Result<OpenedFirstFlight, String> {
+        let handshake = first_flight::handshake_of_box(sealed).map_err(|e| e.to_string())?;
+        let key = match self
+            .envelopes
+            .first_flight_by_handshake(&handshake.ciphertext_hash())
         {
-            *kyber_prekeys_dirty = true;
-        }
-        if kyber_prekey_id != 0
-            && let Some(session) = self.client.get_session_mut(contact_id)
-        {
-            session.mark_pqxdh_v2(crate::crypto::kyber_prekey_auth::PqAuthentication::Received);
-        }
-        // Later first flights open with this key, even if they name the prekey just burned.
-        let clock = &self.clock;
-        self.client.file_first_flight(contact_id, || {
-            let handshake_at = clock.now_secs();
-            FiledFirstFlightKey {
-                ciphertext_hash: first_flight::ciphertext_hash(pq.kem_ciphertext),
-                key: FirstFlightKey::from_kem_secret(pq.shared_secret),
-                handshake_at,
+            Some(key) => key.clone(),
+            None => {
+                let shared = self
+                    .keys
+                    .decapsulate_named_kyber_prekey(
+                        handshake.kyber_prekey_id,
+                        handshake.kem_ciphertext,
+                    )?
+                    .ok_or_else(|| {
+                        format!(
+                            "FIRST_FLIGHT_KEY_UNAVAILABLE: Kyber prekey {} is not held",
+                            handshake.kyber_prekey_id
+                        )
+                    })?;
+                FirstFlightKey::from_kem_secret(shared.expose())
             }
-        });
-        Ok(())
+        };
+        first_flight::open(&key, self.keys.identity_secret_key().as_ref(), sealed)
+            .map_err(|e| e.to_string())
     }
 
-    pub(super) fn open_first_flight(
-        &self,
-        sealed: &[u8],
-    ) -> Result<crate::crypto::sealed_sender::first_flight::OpenedFirstFlight, String> {
-        self.client.open_first_flight(sealed)
+    /// Forget the first-flight key once the current state no longer needs it.
+    fn close_first_flights(&mut self, contact_id: &str) {
+        if let Some(session) = self.current.get(contact_id)
+            && !session.needs_first_flight_key()
+        {
+            self.envelopes.clear_first_flight(session.session_id());
+        }
     }
 
-    pub(super) fn active_contacts(&self) -> Vec<String> {
-        self.client.active_contacts()
+    // ── Encrypt ───────────────────────────────────────────────────────────────
+
+    /// Encrypt on the current state; with it, the handshake header that state still sends.
+    pub(super) fn encrypt_with_prekey_header(
+        &mut self,
+        contact_id: &str,
+        plaintext: &[u8],
+    ) -> Result<(EncryptedRatchetMessage, Option<PrekeyHeader>), String> {
+        let now = self.now_secs();
+        self.usable_session(contact_id)?
+            .encrypt_with_prekey_header(plaintext, now)
     }
 
     /// Retire an unanswered current state at or past the handshake age limit.
     pub(super) fn retire_stale_handshake(&mut self, contact_id: &str) -> bool {
         let now = self.now_secs();
-        if !self.client.has_stale_unanswered_handshake(contact_id, now) {
-            return false;
-        }
-        self.retire_current(contact_id)
+        let stale = self.current.get(contact_id).is_some_and(|session| {
+            session.is_sending_first_flights()
+                && self
+                    .envelopes
+                    .first_flight_of_session(session.session_id())
+                    .is_some_and(|filed| {
+                        now.saturating_sub(filed.handshake_at) >= MAX_UNANSWERED_HANDSHAKE_AGE_SECS
+                    })
+        });
+        stale && self.retire_current(contact_id)
     }
 
     // ── Previous states ───────────────────────────────────────────────────────
@@ -493,20 +435,17 @@ impl SessionLifecycleManager {
         let now = self.now_secs();
 
         let mut current_error = None;
-        let current_before = self.client.get_session_health(contact_id);
+        let current_before = self.active_session_health(contact_id);
         if let Some(before) = &current_before {
-            match self.client.decrypt_message_with_identity_secret(
-                contact_id,
-                msg,
-                identity_secret,
-                now,
-            ) {
-                Ok(plaintext) => {
-                    if let Some(after) = self.client.get_session_health(contact_id) {
-                        self.reorder_stats
-                            .record_decrypted(before, &after, msg.pq_message_epoch);
-                    }
-                    self.client.close_first_flights(contact_id);
+            let read = self.usable_session(contact_id).and_then(|session| {
+                let plaintext = session.decrypt_with_identity_secret(msg, identity_secret, now)?;
+                Ok((plaintext, session.health_snapshot()))
+            });
+            match read {
+                Ok((plaintext, after)) => {
+                    self.reorder_stats
+                        .record_decrypted(before, &after, msg.pq_message_epoch);
+                    self.close_first_flights(contact_id);
                     return Ok(plaintext);
                 }
                 Err(e) if e.starts_with(MESSAGE_KEY_CONSUMED) => return Err(e),
@@ -558,11 +497,11 @@ impl SessionLifecycleManager {
         tracing::warn!(
             target: "crypto::lifecycle",
             contact_id = %contact_id,
-            session_id = %crate::utils::diagnostics::id_prefix(promoted.session.session_id()),
+            session_id = %id_prefix(promoted.session.session_id()),
             "a previous state decrypted — promoted to current"
         );
         self.install_current(contact_id, promoted.session);
-        self.client.close_first_flights(contact_id);
+        self.close_first_flights(contact_id);
         Ok(plaintext)
     }
 
@@ -587,38 +526,14 @@ impl SessionLifecycleManager {
 
     /// Make `session` the current state with `contact_id`; the state it replaces, if any, becomes
     /// the newest previous one.
-    ///
-    /// Use this when the replacement is already built, such as when promoting a previous state.
-    /// Use `reopen_with` when constructing the replacement needs the current slot to be empty.
-    pub(crate) fn install_current(&mut self, contact_id: &str, session: HeldSession) {
-        let replaced = self.client.take_session(contact_id);
+    fn install_current(&mut self, contact_id: &str, session: HeldSession) {
         // Current first: `retire` keeps the envelope pairs of the states held at that moment.
-        self.client.put_back_session(contact_id, session);
-        if let Some(replaced) = replaced {
+        if let Some(replaced) = self.current.insert(contact_id.to_string(), session) {
             self.retire(contact_id, replaced);
         }
     }
 
-    /// Set the current state aside while `open` installs its replacement. A successful open
-    /// keeps the old state as previous; an error puts it back as current.
-    pub(super) fn reopen_with<T, E>(
-        &mut self,
-        contact_id: &str,
-        open: impl FnOnce(&mut Self) -> Result<T, E>,
-    ) -> Result<T, E> {
-        let held = self.client.take_session(contact_id);
-        let opened = open(self);
-        if let Some(session) = held {
-            if opened.is_ok() {
-                self.retire(contact_id, session);
-            } else {
-                self.client.put_back_session(contact_id, session);
-            }
-        }
-        opened
-    }
-
-    /// Keep `session` — taken out of the client, no longer current — as the newest previous state.
+    /// Keep `session`, no longer current, as the newest previous state.
     fn retire(&mut self, contact_id: &str, session: HeldSession) {
         let retired_at = self.clock.now_secs();
         self.previous
@@ -638,8 +553,12 @@ impl SessionLifecycleManager {
     /// Drop only the current ratchet, without archiving it. Its retired envelope pair and
     /// all other contact state stay in place.
     pub(super) fn remove_current(&mut self, contact_id: &str) -> bool {
-        self.client
-            .remove_session(contact_id, self.clock.now_secs())
+        let Some(session) = self.current.remove(contact_id) else {
+            return false;
+        };
+        let now = self.now_secs();
+        self.envelopes.retire_session(session.session_id(), now);
+        true
     }
 
     /// Retire the current state because the peer could not read it: it becomes the newest
@@ -650,7 +569,7 @@ impl SessionLifecycleManager {
     /// state promotes it back, and the next reply goes out on the state the peer just said it
     /// cannot read.
     pub fn retire_current(&mut self, contact_id: &str) -> bool {
-        let Some(session) = self.client.take_session(contact_id) else {
+        let Some(session) = self.current.remove(contact_id) else {
             return false;
         };
         self.retire(contact_id, session);
@@ -666,7 +585,7 @@ impl SessionLifecycleManager {
 
     /// Whose sending key `key` is among the states held with `contact_id`.
     pub fn ratchet_key_owner(&self, contact_id: &str, key: &[u8]) -> RatchetKeyOwner {
-        if let Some(current) = self.client.get_session(contact_id)
+        if let Some(current) = self.current.get(contact_id)
             && current.sending_ratchet_key() == key
         {
             return RatchetKeyOwner::Current;
@@ -699,18 +618,17 @@ impl SessionLifecycleManager {
             self.previous.remove(contact_id);
         }
         // A state pruned here takes its ratchet; its envelope pair is retired, not removed.
-        if let Some(current) = self.client.get_session(contact_id) {
+        if let Some(current) = self.current.get(contact_id) {
             held.push(current.session_id().to_string());
         }
-        self.client.retire_unheld_envelopes(contact_id, &held, now);
+        self.envelopes.retire_device_except(contact_id, &held, now);
+        self.envelopes.prune(now);
     }
 
     /// How many previous states the record with `contact_id` holds.
     pub fn previous_state_count(&self, contact_id: &str) -> usize {
         self.previous.get(contact_id).map_or(0, Vec::len)
     }
-
-    // ── PQ contribution helpers ───────────────────────────────────────────────
 
     // ── State persistence ─────────────────────────────────────────────────────
 
@@ -746,7 +664,7 @@ impl SessionLifecycleManager {
                     fingerprint: serde_bytes::ByteBuf::from(fp.to_vec()),
                 })
                 .collect(),
-            envelope_book: self.client.snapshot_envelope_book(),
+            envelope_book: self.envelopes.to_cfe(),
             spk_epochs: self
                 .spk_epochs
                 .iter()
@@ -797,8 +715,9 @@ impl SessionLifecycleManager {
             .filter(|e| e.epoch > 0)
             .map(|e| (e.device_id, e.epoch))
             .collect();
-        self.client
-            .restore_envelope_book(&state.envelope_book, self.clock.now_secs());
+        // Replaced whole by the saved entries still usable now.
+        self.envelopes = EnvelopeBook::from_cfe(&state.envelope_book);
+        self.envelopes.prune(self.clock.now_secs());
 
         Ok(())
     }
@@ -811,7 +730,7 @@ impl SessionLifecycleManager {
         let previous: &[PreviousState] = self.previous.get(contact_id).map_or(&[], Vec::as_slice);
         // No current state: the newest previous one stands at the top of the record, marked
         // retired, so a record the peer's decryption error emptied survives a restart.
-        let (mut cfe_state, rest) = match self.client.get_session(contact_id) {
+        let (mut cfe_state, rest) = match self.current.get(contact_id) {
             Some(session) => (session.to_record()?, previous),
             None => {
                 let (newest, rest) = previous
@@ -848,8 +767,7 @@ impl SessionLifecycleManager {
 
         // Check the names in every restored state before installing any of them. Otherwise a
         // record loaded under the wrong name fails later as a permanent AEAD error.
-        self.client
-            .verify_session_record_identity(contact_id, &record)?;
+        verify_record_identity(&record, contact_id, &self.my_user_id)?;
         let mut states = Vec::with_capacity(previous.len());
         for entry in previous {
             // A previous state of the retired epoch-granular PQ ratchet reads nothing a peer on
@@ -862,15 +780,14 @@ impl SessionLifecycleManager {
                 );
                 continue;
             }
-            self.client
-                .verify_session_record_identity(contact_id, &entry.state)?;
+            verify_record_identity(&entry.state, contact_id, &self.my_user_id)?;
             let ratchet =
                 DoubleRatchetSession::<ClassicSuiteProvider>::from_record(entry.state, now)
                     .map_err(|e| format!("from_record (previous): {}", e))?;
             // Made by a core older than the envelope: nothing can be sealed on it, and what the
             // peer writes on it arrives as an envelope it cannot be found by. Dropped, as a
             // retired suite's states are.
-            if !self.client.has_session_envelope_pair(ratchet.session_id()) {
+            if !self.envelopes.has_session(ratchet.session_id()) {
                 tracing::warn!(
                     target: "crypto::session",
                     contact_id = %contact_id,
@@ -888,24 +805,26 @@ impl SessionLifecycleManager {
         let ratchet = DoubleRatchetSession::<ClassicSuiteProvider>::from_record(record, now)
             .map_err(|e| format!("from_record: {}", e))?;
         // Refuse an unusable top state (current or retired): the platform will open a new one.
-        self.client
-            .verify_restored_session_envelope(&ratchet)
-            .map_err(|missing| {
-                let reason = match missing {
-                    MissingSessionEnvelope::Pair => "has no envelope keys",
-                    MissingSessionEnvelope::FirstFlightKey => {
-                        "is in its first flights and has no first-flight key"
-                    }
-                };
-                format!(
-                    "{SESSION_PREDATES_ENVELOPE}: session {} {reason}",
-                    crate::utils::diagnostics::id_prefix(ratchet.session_id())
-                )
-            })?;
+        let session_id = ratchet.session_id();
+        let missing = if !self.envelopes.has_session(session_id) {
+            Some("has no envelope keys")
+        } else if ratchet.needs_first_flight_key()
+            && self.envelopes.first_flight_of_session(session_id).is_none()
+        {
+            Some("is in its first flights and has no first-flight key")
+        } else {
+            None
+        };
+        if let Some(reason) = missing {
+            return Err(format!(
+                "{SESSION_PREDATES_ENVELOPE}: session {} {reason}",
+                id_prefix(session_id)
+            ));
+        }
         match retired {
             // The top of the record is a retired state, not a current one.
             Some(mark) => {
-                let _ = self.client.take_session(contact_id);
+                self.current.remove(contact_id);
                 states.insert(
                     0,
                     PreviousState {
@@ -916,7 +835,7 @@ impl SessionLifecycleManager {
                 );
             }
             None => {
-                self.client.import_session(contact_id, ratchet);
+                self.current.insert(contact_id.to_string(), ratchet);
             }
         }
         if states.is_empty() {
@@ -929,14 +848,37 @@ impl SessionLifecycleManager {
     }
 }
 
-// ── Key helpers ───────────────────────────────────────────────────────────────
-
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+/// What the orchestrator's tests look at and set up directly.
+#[cfg(test)]
+impl SessionLifecycleManager {
+    pub(super) fn current_session(&self, contact_id: &str) -> &HeldSession {
+        &self.current[contact_id]
+    }
+
+    pub(super) fn set_current_session(&mut self, contact_id: &str, session: HeldSession) {
+        self.current.insert(contact_id.to_string(), session);
+    }
+
+    /// The highest SPK rotation epoch admitted from `device_id`, if any.
+    pub(super) fn known_spk_epoch(&self, device_id: &str) -> Option<u32> {
+        self.spk_epochs.get(device_id).copied()
+    }
+
+    pub(super) fn envelopes(&self) -> &EnvelopeBook {
+        &self.envelopes
+    }
+
+    pub(super) fn envelopes_mut(&mut self) -> &mut EnvelopeBook {
+        &mut self.envelopes
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::client_api::ClassicClient;
+    use crate::crypto::keys::ClassicKeys;
     use crate::utils::time::now;
 
     /// What the platform does before restoring any session: load the orchestrator state, which
@@ -947,18 +889,27 @@ mod tests {
         to.import_orchestrator_state_cfe(&blob).unwrap();
     }
 
+    /// A message to `peer` on the current state.
+    fn write(
+        sender: &mut SessionLifecycleManager,
+        peer: &str,
+        text: &[u8],
+    ) -> EncryptedRatchetMessage {
+        sender.encrypt_with_prekey_header(peer, text).unwrap().0
+    }
+
     #[test]
     fn test_new_manager_has_no_sessions() {
-        let client = ClassicClient::new(now()).unwrap();
-        let mgr = SessionLifecycleManager::new(client, "alice".to_string());
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mgr = SessionLifecycleManager::new(keys, "alice".to_string());
         assert!(!mgr.has_active_session("bob"));
         assert_eq!(mgr.my_user_id(), "alice");
     }
 
     #[test]
     fn forget_contact_state_clears_pq_state() {
-        let client = ClassicClient::new(now()).unwrap();
-        let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut mgr = SessionLifecycleManager::new(keys, "alice".to_string());
         mgr.pin_hybrid_identity("bob", [7; 32]);
 
         mgr.forget_contact_state("bob");
@@ -976,45 +927,14 @@ mod tests {
     ) {
         use crate::device_id::derive_device_id;
 
-        let alice_client = ClassicClient::new(now()).unwrap();
-        let mut alice = SessionLifecycleManager::new(alice_client, "alice".to_string());
-
-        let bob_client = ClassicClient::new(now()).unwrap();
-        let mut bob = SessionLifecycleManager::new(bob_client, "bob".to_string());
-
-        // Exchange registration bundles.
-        let bob_bundle = bob.keys().registration_bundle();
-        let bob_device_id = derive_device_id(&bob_bundle.identity_public);
-
-        let alice_bundle = alice.keys().registration_bundle();
-        let alice_device_id = derive_device_id(&alice_bundle.identity_public);
-
-        alice.set_my_user_id(alice_device_id.clone());
-        bob.set_my_user_id(bob_device_id.clone());
-
-        // Alice → Bob: X3DH init.
-        alice
-            .client
-            .init_session(&bob_device_id, &bob_bundle, 0, now())
-            .unwrap();
-
-        // Alice encrypts first message.
-        let first_msg = alice
-            .client
-            .encrypt_message(&bob_device_id, b"hello", now())
-            .unwrap();
-
-        // Bob initialises receiving session.
-        bob.client
-            .init_receiving_session(
-                &alice_device_id,
-                &alice_bundle.identity_public,
-                &first_msg,
-                0,
-                None,
-                now(),
-            )
-            .unwrap();
+        let device = || {
+            let keys = ClassicKeys::generate(now()).unwrap();
+            let id = derive_device_id(&keys.registration_bundle().identity_public);
+            (SessionLifecycleManager::new(keys, id.clone()), id)
+        };
+        let (mut alice, alice_device_id) = device();
+        let (mut bob, bob_device_id) = device();
+        reopen(&mut alice, &mut bob, &alice_device_id, &bob_device_id);
 
         (alice, bob, alice_device_id, bob_device_id)
     }
@@ -1025,39 +945,20 @@ mod tests {
     // below builds real ratchets: a state that "decrypts" only because nothing checked it is the
     // vacuous pass this file has been bitten by before.
 
-    /// Alice opens a new state over the one she holds, and Bob opens it from her first message,
-    /// each keeping the replaced state as a previous one — what the orchestrator does on a reopen
-    /// and on a receiving open. The new state's first message is consumed by Bob's open.
+    /// Alice opens a state, over the one she holds if any, and Bob opens it from her first
+    /// message, each keeping the replaced state as a previous one. The new state's first message
+    /// is consumed by Bob's open.
     fn reopen(
         alice: &mut SessionLifecycleManager,
         bob: &mut SessionLifecycleManager,
         alice_id: &str,
         bob_id: &str,
     ) {
-        let bob_bundle = bob.keys().registration_bundle();
-        let alice_bundle = alice.keys().registration_bundle();
-        let old = alice.client.take_session(bob_id).unwrap();
-        alice.retire(bob_id, old);
-        alice
-            .client
-            .init_session(bob_id, &bob_bundle, 0, now())
-            .unwrap();
-        let first = alice
-            .client
-            .encrypt_message(bob_id, b"new state", now())
-            .unwrap();
-        let old = bob.client.take_session(alice_id).unwrap();
-        bob.client
-            .init_receiving_session(
-                alice_id,
-                &alice_bundle.identity_public,
-                &first,
-                0,
-                None,
-                now(),
-            )
-            .unwrap();
-        bob.retire(alice_id, old);
+        alice.open_classical(bob_id, &bob.keys().registration_bundle());
+        let first = write(alice, bob_id, b"new state");
+        let alice_identity = alice.keys().registration_bundle().identity_public;
+        let read = bob.open_classical_from_first_message(alice_id, &alice_identity, &first);
+        assert_eq!(read, b"new state");
     }
 
     fn lifecycle_pair_with_clock(
@@ -1085,10 +986,7 @@ mod tests {
     #[test]
     fn a_message_on_a_replaced_state_decrypts_and_promotes_it() {
         let (mut alice, mut bob, alice_id, bob_id) = make_session_pair();
-        let on_old = alice
-            .client
-            .encrypt_message(&bob_id, b"old", now())
-            .unwrap();
+        let on_old = write(&mut alice, &bob_id, b"old");
         let old_state = bob.active_session_id(&alice_id).unwrap();
 
         reopen(&mut alice, &mut bob, &alice_id, &bob_id);
@@ -1120,7 +1018,7 @@ mod tests {
         let mut last_of_epoch = None; // the last message Alice sent on its epoch
         let mut pending: Option<EncryptedRatchetMessage> = None;
         for round in 0..400 {
-            let next = alice.client.encrypt_message(&bob_id, b"a", now()).unwrap();
+            let next = write(&mut alice, &bob_id, b"a");
             if let Some(held) = pending.take() {
                 let target = mid_epoch.as_ref().map(|(e, _)| *e);
                 if mid_epoch.is_none() && epoch_of(&held) >= 1 && epoch_of(&next) == epoch_of(&held)
@@ -1138,14 +1036,13 @@ mod tests {
             pending = Some(next);
 
             let oldest = bob
-                .client
-                .get_session_health(&alice_id)
+                .active_session_health(&alice_id)
                 .and_then(|s| s.pq_oldest_chain_epoch);
             let target = mid_epoch.as_ref().map(|(e, _)| *e);
             if last_of_epoch.is_some() && oldest.zip(target).is_some_and(|(o, e)| o > e) {
                 break;
             }
-            let reply = bob.client.encrypt_message(&alice_id, b"b", now()).unwrap();
+            let reply = write(&mut bob, &alice_id, b"b");
             alice.decrypt_ratchet_message(&bob_id, &reply).unwrap();
             assert!(round < 399, "Bob never moved two epochs past the held ones");
         }
@@ -1169,10 +1066,7 @@ mod tests {
     #[test]
     fn a_key_used_in_a_previous_state_is_a_duplicate_and_promotes_nothing() {
         let (mut alice, mut bob, alice_id, bob_id) = make_session_pair();
-        let on_old = alice
-            .client
-            .encrypt_message(&bob_id, b"old", now())
-            .unwrap();
+        let on_old = write(&mut alice, &bob_id, b"old");
         bob.decrypt_ratchet_message(&alice_id, &on_old).unwrap();
 
         reopen(&mut alice, &mut bob, &alice_id, &bob_id);
@@ -1192,20 +1086,11 @@ mod tests {
     #[test]
     fn a_repeat_from_a_left_chain_is_a_duplicate_on_the_record() {
         let (mut alice, mut bob, alice_id, bob_id) = make_session_pair();
-        let first = alice
-            .client
-            .encrypt_message(&bob_id, b"first", now())
-            .unwrap();
+        let first = write(&mut alice, &bob_id, b"first");
         bob.decrypt_ratchet_message(&alice_id, &first).unwrap();
-        let answer = bob
-            .client
-            .encrypt_message(&alice_id, b"answer", now())
-            .unwrap();
+        let answer = write(&mut bob, &alice_id, b"answer");
         alice.decrypt_ratchet_message(&bob_id, &answer).unwrap();
-        let next = alice
-            .client
-            .encrypt_message(&bob_id, b"next", now())
-            .unwrap();
+        let next = write(&mut alice, &bob_id, b"next");
         bob.decrypt_ratchet_message(&alice_id, &next).unwrap();
 
         let err = bob.decrypt_ratchet_message(&alice_id, &first).unwrap_err();
@@ -1221,15 +1106,12 @@ mod tests {
     #[test]
     fn previous_states_survive_a_save_and_load() {
         let (mut alice, mut bob, alice_id, bob_id) = make_session_pair();
-        let on_old = alice
-            .client
-            .encrypt_message(&bob_id, b"old", now())
-            .unwrap();
+        let on_old = write(&mut alice, &bob_id, b"old");
         reopen(&mut alice, &mut bob, &alice_id, &bob_id);
 
         let saved = bob.export_session_bytes_for(&alice_id).unwrap();
-        let client = ClassicClient::new(now()).unwrap();
-        let mut restored = SessionLifecycleManager::new(client, bob_id.clone());
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut restored = SessionLifecycleManager::new(keys, bob_id.clone());
         carry_orchestrator_state(&bob, &mut restored);
         restored.import_session_bytes(&alice_id, &saved).unwrap();
 
@@ -1251,10 +1133,7 @@ mod tests {
         let old_id = bob.active_session_id(&alice_id).unwrap();
         reopen(&mut alice, &mut bob, &alice_id, &bob_id);
         let current_id = bob.active_session_id(&alice_id).unwrap();
-        let message = alice
-            .client
-            .encrypt_message(&bob_id, b"on the current session", now())
-            .unwrap();
+        let message = write(&mut alice, &bob_id, b"on the current session");
         let saved = Zeroizing::new(bob.export_session_bytes_for(&alice_id).unwrap());
         let coordination = Zeroizing::new(bob.export_orchestrator_state_cfe().unwrap());
         let mut record = decode_orchestrator_state(&coordination);
@@ -1266,8 +1145,8 @@ mod tests {
         let coordination =
             Zeroizing::new(encode(CfeMessageType::OrchestratorState, &record).unwrap());
 
-        let client = ClassicClient::new(now()).unwrap();
-        let mut restored = SessionLifecycleManager::new(client, bob_id);
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut restored = SessionLifecycleManager::new(keys, bob_id);
         restored
             .import_orchestrator_state_cfe(&coordination)
             .unwrap();
@@ -1289,10 +1168,7 @@ mod tests {
     fn a_replaced_state_is_dropped_after_its_ttl() {
         let clock = Arc::new(crate::orchestration::clock::MockClock::new(1_000_000_000));
         let (mut alice, mut bob, alice_id, bob_id) = lifecycle_pair_with_clock(clock.clone());
-        let late = alice
-            .client
-            .encrypt_message(&bob_id, b"late", now())
-            .unwrap();
+        let late = write(&mut alice, &bob_id, b"late");
         reopen(&mut alice, &mut bob, &alice_id, &bob_id);
 
         clock.advance_ms(PREVIOUS_STATE_TTL_SECONDS * 1000 + 1000);
@@ -1316,8 +1192,7 @@ mod tests {
         let seal = |sender: &SessionLifecycleManager, body: &[u8]| {
             let id = sender.active_session_id(&bob_id).unwrap();
             sender
-                .client
-                .envelopes()
+                .envelopes
                 .seal(&id, EnvelopeKind::Ratchet, body)
                 .unwrap()
         };
@@ -1372,16 +1247,12 @@ mod tests {
         let session = alice.active_session_id(&bob_id).unwrap();
         let on_it = |body: &[u8]| {
             alice
-                .client
-                .envelopes()
+                .envelopes
                 .seal(&session, EnvelopeKind::Ratchet, body)
                 .unwrap()
         };
         let (soon, a_week_later) = (on_it(b"soon"), on_it(b"a week later"));
-        let late = alice
-            .client
-            .encrypt_message(&bob_id, b"late", clock.now_secs())
-            .unwrap();
+        let late = write(&mut alice, &bob_id, b"late");
         reopen(&mut alice, &mut bob, &alice_id, &bob_id);
         assert_ne!(bob.active_session_id(&alice_id), Some(session.clone()));
 
@@ -1391,9 +1262,9 @@ mod tests {
 
         clock.advance_ms(RETIRED_RETENTION_SECS * 1000);
         let record = bob.export_session_bytes_for(&alice_id).unwrap();
-        let client = ClassicClient::new(clock.now_secs()).unwrap();
+        let keys = ClassicKeys::generate(clock.now_secs()).unwrap();
         let mut restarted =
-            SessionLifecycleManager::new_with_clock(client, bob_id.clone(), clock.clone());
+            SessionLifecycleManager::new_with_clock(keys, bob_id.clone(), clock.clone());
         carry_orchestrator_state(&bob, &mut restarted);
         restarted.import_session_bytes(&alice_id, &record).unwrap();
         let opened = restarted
@@ -1415,21 +1286,19 @@ mod tests {
         let (mut alice, mut bob, alice_id, bob_id) = lifecycle_pair_with_clock(clock.clone());
         reopen(&mut alice, &mut bob, &alice_id, &bob_id);
         let session = bob.active_session_id(&alice_id).unwrap();
-        bob.client
-            .envelopes_mut()
-            .retire_session(&session, clock.now_secs());
+        bob.envelopes.retire_session(&session, clock.now_secs());
 
         clock.advance_ms((RETIRED_RETENTION_SECS - 1) * 1000);
-        let client = ClassicClient::new(clock.now_secs()).unwrap();
+        let keys = ClassicKeys::generate(clock.now_secs()).unwrap();
         let mut restarted =
-            SessionLifecycleManager::new_with_clock(client, bob_id.clone(), clock.clone());
+            SessionLifecycleManager::new_with_clock(keys, bob_id.clone(), clock.clone());
         carry_orchestrator_state(&bob, &mut restarted);
         let record = bob.export_session_bytes_for(&alice_id).unwrap();
         restarted.import_session_bytes(&alice_id, &record).unwrap();
 
         clock.advance_ms(RETIRED_RETENTION_SECS * 1000);
         restarted.forget_contact_state("another-device");
-        assert!(restarted.client.has_session_envelope_pair(&session));
+        assert!(restarted.envelopes.has_session(&session));
     }
 
     /// A wire payload whose sealed box cannot hold the 12-byte nonce is refused as such, not
@@ -1444,8 +1313,8 @@ mod tests {
             sealed_box: vec![0; len],
             ..Default::default()
         };
-        let client = ClassicClient::new(now()).unwrap();
-        let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut mgr = SessionLifecycleManager::new(keys, "alice".to_string());
 
         let err = mgr.decrypt_message("bob", &wire(11)).unwrap_err();
         assert!(err.starts_with("sealed_box too short"), "{err}");
@@ -1460,14 +1329,14 @@ mod tests {
     /// reddens.
     #[test]
     fn a_stored_spk_epoch_of_zero_is_not_loaded() {
-        let client = ClassicClient::new(now()).unwrap();
-        let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut mgr = SessionLifecycleManager::new(keys, "alice".to_string());
         mgr.spk_epochs.insert("bob".to_string(), 0);
         mgr.spk_epochs.insert("carol".to_string(), 4);
         let bytes = mgr.export_orchestrator_state_cfe().unwrap();
 
-        let client = ClassicClient::new(now()).unwrap();
-        let mut restored = SessionLifecycleManager::new(client, "alice".to_string());
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut restored = SessionLifecycleManager::new(keys, "alice".to_string());
         restored.import_orchestrator_state_cfe(&bytes).unwrap();
         assert_eq!(restored.known_spk_epoch("bob"), None);
         assert_eq!(restored.known_spk_epoch("carol"), Some(4));
@@ -1479,10 +1348,7 @@ mod tests {
     #[test]
     fn no_more_than_the_cap_of_previous_states_is_kept() {
         let (mut alice, mut bob, alice_id, bob_id) = make_session_pair();
-        let on_first = alice
-            .client
-            .encrypt_message(&bob_id, b"first", now())
-            .unwrap();
+        let on_first = write(&mut alice, &bob_id, b"first");
         for _ in 0..=MAX_PREVIOUS_STATES {
             reopen(&mut alice, &mut bob, &alice_id, &bob_id);
         }
@@ -1496,11 +1362,7 @@ mod tests {
     // ── Retiring on the peer's decryption error (variant B) ──────────────────
 
     fn sending_key(mgr: &SessionLifecycleManager, peer: &str) -> Vec<u8> {
-        mgr.client
-            .get_session(peer)
-            .unwrap()
-            .sending_ratchet_key()
-            .to_vec()
+        mgr.current[peer].sending_ratchet_key().to_vec()
     }
 
     /// A decryption error is acted on only when its key is the current state's. Mutation: answer
@@ -1535,10 +1397,7 @@ mod tests {
     #[test]
     fn a_retired_state_reads_but_is_not_made_current_again() {
         let (mut alice, mut bob, alice_id, bob_id) = make_session_pair();
-        let late = bob
-            .client
-            .encrypt_message(&alice_id, b"late", now())
-            .unwrap();
+        let late = write(&mut bob, &alice_id, b"late");
         alice.retire_current(&bob_id);
 
         assert_eq!(
@@ -1554,10 +1413,7 @@ mod tests {
     #[test]
     fn a_record_with_no_current_state_survives_save_and_load() {
         let (mut alice, mut bob, alice_id, bob_id) = make_session_pair();
-        let late = bob
-            .client
-            .encrypt_message(&alice_id, b"late", now())
-            .unwrap();
+        let late = write(&mut bob, &alice_id, b"late");
         alice.retire_current(&bob_id);
 
         let saved = alice.export_session_bytes_for(&bob_id).unwrap();
@@ -1598,12 +1454,12 @@ mod tests {
         // test restored into a manager whose local id was the literal `"alice"` rather than
         // Alice's device id, and passed: it asserted the session was *present*, and presence is
         // not usability — the restored session would have built its AD with the wrong name and
-        // failed every decrypt. `verify_identity` is what turns that into a visible failure.
+        // failed every decrypt. `verify_record_identity` is what turns that into a visible failure.
         let (alice, _bob, alice_id, bob_device_id) = make_session_pair();
         let bytes = alice.export_session_bytes_for(&bob_device_id).unwrap();
 
-        let alice_client = ClassicClient::new(now()).unwrap();
-        let mut restored = SessionLifecycleManager::new(alice_client, alice_id);
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut restored = SessionLifecycleManager::new(keys, alice_id);
         carry_orchestrator_state(&alice, &mut restored);
         restored
             .import_session_bytes(&bob_device_id, &bytes)
@@ -1615,13 +1471,13 @@ mod tests {
     /// envelope, or restored without the orchestrator state — is refused: nothing can be sealed
     /// on it, and the platform treats it as absent so the next send opens one.
     ///
-    /// Mutation: skip the pair check in `Client::verify_restored_session_envelope`.
+    /// Mutation: skip the pair check in `import_session_bytes`.
     #[test]
     fn a_session_with_no_envelope_keys_is_refused() {
         let (alice, _bob, alice_id, bob_device_id) = make_session_pair();
         let bytes = alice.export_session_bytes_for(&bob_device_id).unwrap();
-        let client = ClassicClient::new(now()).unwrap();
-        let mut restored = SessionLifecycleManager::new(client, alice_id);
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut restored = SessionLifecycleManager::new(keys, alice_id);
         let err = restored
             .import_session_bytes(&bob_device_id, &bytes)
             .unwrap_err();
@@ -1643,8 +1499,8 @@ mod tests {
         let (alice, _bob, alice_id, bob_device_id) = make_session_pair();
         let bytes = alice.export_session_bytes_for(&bob_device_id).unwrap();
 
-        let client = ClassicClient::new(now()).unwrap();
-        let mut restored = SessionLifecycleManager::new(client, alice_id);
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut restored = SessionLifecycleManager::new(keys, alice_id);
         let stranger = "0".repeat(32);
 
         let err = restored
@@ -1667,8 +1523,8 @@ mod tests {
         let (alice, _bob, _alice_id, bob_device_id) = make_session_pair();
         let bytes = alice.export_session_bytes_for(&bob_device_id).unwrap();
 
-        let client = ClassicClient::new(now()).unwrap();
-        let mut restored = SessionLifecycleManager::new(client, "1".repeat(32));
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut restored = SessionLifecycleManager::new(keys, "1".repeat(32));
 
         let err = restored
             .import_session_bytes(&bob_device_id, &bytes)
@@ -1683,10 +1539,7 @@ mod tests {
         use zeroize::Zeroizing;
 
         let (mut alice, mut bob, alice_id, bob_id) = make_session_pair();
-        let late = alice
-            .client
-            .encrypt_message(&bob_id, b"late on the old state", now())
-            .unwrap();
+        let late = write(&mut alice, &bob_id, b"late on the old state");
         reopen(&mut alice, &mut bob, &alice_id, &bob_id);
         let saved = Zeroizing::new(bob.export_session_bytes_for(&alice_id).unwrap());
         let mut record =
@@ -1720,8 +1573,8 @@ mod tests {
         let (alice, _bob, alice_id, bob_device_id) = make_session_pair();
         let bytes = alice.export_session_bytes_for(&bob_device_id).unwrap();
 
-        let client = ClassicClient::new(now()).unwrap();
-        let mut restored = SessionLifecycleManager::new(client, alice_id.clone());
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut restored = SessionLifecycleManager::new(keys, alice_id.clone());
         let err = restored
             .import_session_bytes(&"0".repeat(32), &bytes)
             .unwrap_err();
@@ -1738,7 +1591,7 @@ mod tests {
 
     /// Mutation: reject instead of skipping when a side is empty — this reddens.
     ///
-    /// The core's own id is empty until `set_local_user_id` runs, and startup imports sessions.
+    /// The core's own id is empty until `set_my_user_id` runs, and startup imports sessions.
     /// Refusing them would discard live ratchet state to enforce a comparison that cannot
     /// conclude anything.
     #[test]
@@ -1746,8 +1599,8 @@ mod tests {
         let (alice, _bob, _alice_id, bob_device_id) = make_session_pair();
         let bytes = alice.export_session_bytes_for(&bob_device_id).unwrap();
 
-        let client = ClassicClient::new(now()).unwrap();
-        let mut restored = SessionLifecycleManager::new(client, String::new());
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut restored = SessionLifecycleManager::new(keys, String::new());
         carry_orchestrator_state(&alice, &mut restored);
 
         restored
@@ -1756,7 +1609,7 @@ mod tests {
         assert!(restored.has_active_session(&bob_device_id));
     }
 
-    /// A session made before `set_local_user_id` ran has no local id in its record. Empty means
+    /// A session made before `set_my_user_id` ran has no local id in its record. Empty means
     /// "not known then", not "this belongs to someone else".
     ///
     /// Mutation: reject a record with an empty `local_uid` — this reddens.
@@ -1770,8 +1623,8 @@ mod tests {
         record.local_uid.clear();
         let bytes = encode(CfeMessageType::SessionState, &record).unwrap();
 
-        let client = ClassicClient::new(now()).unwrap();
-        let mut restored = SessionLifecycleManager::new(client, alice_id);
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut restored = SessionLifecycleManager::new(keys, alice_id);
         carry_orchestrator_state(&alice, &mut restored);
         restored
             .import_session_bytes(&bob_device_id, &bytes)
@@ -1798,13 +1651,13 @@ mod tests {
         let clock = Arc::new(MockClock::new(now * 1_000));
         let fresh = || {
             SessionLifecycleManager::new_with_clock(
-                ClassicClient::new(now).unwrap(),
+                ClassicKeys::generate(now).unwrap(),
                 "alice".to_owned(),
                 clock.clone(),
             )
         };
         let mut source = fresh();
-        let book = source.client.envelopes_mut();
+        let book = &mut source.envelopes;
         for (root, id) in [(1, "expired"), (2, "late"), (3, "active")] {
             book.register("bob", id, EnvelopePair::derive(&[root; 32], "alice", "bob"));
         }
@@ -1814,7 +1667,7 @@ mod tests {
         assert_eq!(decode_orchestrator_state(&saved).envelope_book.len(), 3);
 
         let mut restored = fresh();
-        restored.client.envelopes_mut().register(
+        restored.envelopes.register(
             "carol",
             "local-only",
             EnvelopePair::derive(&[4; 32], "alice", "carol"),
@@ -1877,24 +1730,18 @@ mod tests {
         assert_eq!(decode_orchestrator_state(&restored).my_user_id, alice_id);
 
         reopen(&mut alice, &mut bob, &alice_id, &bob_id);
-        let message = alice
-            .client
-            .encrypt_message(&bob_id, b"on the same identity", now())
-            .unwrap();
+        let message = write(&mut alice, &bob_id, b"on the same identity");
         assert_eq!(
             bob.decrypt_ratchet_message(&alice_id, &message).unwrap(),
             b"on the same identity"
         );
     }
 
-    /// A blob written before 2026-10-20 carries the prekey tracker under `ptk` (and, in
-    /// general, keys this build no longer knows); the named-map codec ignores them and the rest
-    /// of the state is restored (TODO 199).
     #[test]
     fn an_orchestrator_state_blob_of_a_later_version_is_refused_not_misread() {
         use crate::cfe::{CfeMessageType, CfeOrchestratorStateV1};
-        let client = ClassicClient::new(now()).unwrap();
-        let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut mgr = SessionLifecycleManager::new(keys, "alice".to_string());
         let bytes = mgr.export_orchestrator_state_cfe().unwrap();
         let mut state = crate::cfe::decode_as::<CfeOrchestratorStateV1>(
             &bytes,
@@ -1908,6 +1755,9 @@ mod tests {
         assert!(err.contains("version 2"), "{err}");
     }
 
+    /// A blob written before 2026-10-20 carries the prekey tracker under `ptk` (and, in
+    /// general, keys this build no longer knows); the named-map codec ignores them and the rest
+    /// of the state is restored (TODO 199).
     #[test]
     fn an_orchestrator_state_blob_with_the_retired_ptk_key_still_imports() {
         use crate::cfe::{CfeAckRecordV1, CfeMessageType};
@@ -1935,8 +1785,8 @@ mod tests {
             }],
         };
         let bytes = crate::cfe::encode(CfeMessageType::OrchestratorState, &old).unwrap();
-        let client = ClassicClient::new(now()).unwrap();
-        let mut mgr = SessionLifecycleManager::new(client, "alice".to_string());
+        let keys = ClassicKeys::generate(now()).unwrap();
+        let mut mgr = SessionLifecycleManager::new(keys, "alice".to_string());
         mgr.import_orchestrator_state_cfe(&bytes).unwrap();
         assert_eq!(mgr.known_spk_epoch("bob"), Some(3));
     }

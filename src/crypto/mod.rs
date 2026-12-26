@@ -4,8 +4,9 @@
 //! - [`handshake`]: X3DH and PQXDH v2, the root key;
 //! - [`messaging`]: the Double Ratchet and the sparse ML-KEM ratchet beside it;
 //! - `session_api`: a handshake and the ratchet's first step as one operation;
-//! - [`keys`]: this device's long-term keys;
-//! - [`client_api`]: those keys and one current session per peer device.
+//! - [`keys`]: this device's long-term keys.
+//!
+//! The sessions themselves are held by `orchestration::session_lifecycle`.
 
 // ============================================================================
 // Core Traits
@@ -36,9 +37,6 @@ pub mod suites;
 
 /// Opening a session: the handshake and the ratchet together
 pub(crate) mod session_api;
-
-/// Client API - управляет ключами + множественными сессиями
-pub mod client_api;
 
 // ============================================================================
 // Utilities

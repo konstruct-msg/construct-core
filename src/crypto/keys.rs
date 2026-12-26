@@ -16,6 +16,7 @@ use crate::crypto::handshake::signing::build_x3dh_sign_message;
 use crate::crypto::kyber_prekeys::{
     KYBER_OTPK_ID_START, KyberPrekey, KyberPrekeyStore, KyberPrekeyUpload,
 };
+use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::crypto::{Error, Result, SecretBytes, SuiteID};
 use serde_bytes::ByteBuf;
 use std::collections::HashMap;
@@ -120,6 +121,9 @@ pub struct SpkRotation {
     pub kyber: KyberPrekeyUpload,
 }
 
+/// The keys of this device: X25519 and Ed25519, beside their post-quantum counterparts.
+pub type ClassicKeys = KeyManager<ClassicSuiteProvider>;
+
 pub struct KeyManager<P: CryptoProvider> {
     identity_key: KemKeyPair<P>,
 
@@ -188,7 +192,7 @@ impl<P: CryptoProvider> KeyManager<P> {
 
     /// The device a record describes. A rotated-out signed prekey past its retention at `now` is
     /// dropped.
-    pub(crate) fn from_record(record: CfePrivateKeysV1, now: u64) -> Result<Self> {
+    pub fn from_record(record: CfePrivateKeysV1, now: u64) -> Result<Self> {
         let signing_private = P::signature_private_key_from_bytes(record.sk_priv.into_vec());
         let signing_public = P::from_signature_private_to_public(&signing_private)?;
         let signed_prekey = PrekeyStore::from_record(CfeStoredSpkV1 {
@@ -807,6 +811,24 @@ mod tests {
 
     fn holds_spk(km: &Km, id: u32) -> bool {
         km.signed_prekeys().any(|prekey| prekey.key_id == id)
+    }
+
+    /// The private-key record restores what it recorded — the pre-rotation signed prekeys
+    /// included. Two of the three restores built on it used to pass an empty history.
+    #[test]
+    fn the_key_record_restores_what_it_recorded() {
+        let mut keys = generated();
+        keys.rotate_signed_prekey(NOW).unwrap();
+        keys.rotate_signed_prekey(NOW).unwrap();
+
+        let record = keys.to_record();
+        assert_eq!(record.old_spks.len(), 2, "both rotations leave history");
+        assert!(
+            record.old_spks.iter().all(|e| e.retired_at.is_some()),
+            "a rotated-out SPK records when it retired: retention counts from there"
+        );
+        let again = Km::from_record(record.clone(), NOW).unwrap().to_record();
+        assert_eq!(again, record, "restore → export is the identity");
     }
 
     mod spk_retention {

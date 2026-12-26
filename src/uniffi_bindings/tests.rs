@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::crypto::SuiteID;
-use crate::crypto::client_api::ClassicClient;
+use crate::crypto::keys::ClassicKeys;
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::utils::time::now;
@@ -1377,9 +1377,8 @@ fn test_responder_refuses_before_the_server_keys_are_set() {
 /// payload. The responder rebuilds the exact
 /// AEAD associated data from the suite and the PQ-ratchet tags on the wire; before task #12 it
 /// defaulted the suite to the bundle's crypto suite and failed with
-/// `"All 1 prekey(s) failed. AEAD decryption failed"`. The pure-core
-/// `test_client_negotiates_pq_ratchet_from_bundle_capability` cannot catch this: it hands the
-/// full struct straight across, bypassing this boundary (which is why the bug shipped).
+/// `"All 1 prekey(s) failed. AEAD decryption failed"`. A test that hands the ratchet message
+/// straight across bypasses this boundary, which is why the bug shipped.
 #[test]
 fn test_pq_ratchet_first_message_survives_uniffi_wire() {
     use crate::crypto::SuiteID;
@@ -1424,59 +1423,6 @@ fn test_encrypt_without_session_fails() {
         Err(CryptoError::EncryptionFailed { .. }) => {} // Expected
         _ => panic!("Should return EncryptionFailed error"),
     }
-}
-
-/// Simple test using Client API directly (bypassing UniFFI)
-#[test]
-fn test_direct_client_api_e2e() {
-    // Create Alice and Bob
-    let mut alice = ClassicClient::new(now()).unwrap();
-    let mut bob = ClassicClient::new(now()).unwrap();
-    alice.set_local_user_id("alice".to_string());
-    bob.set_local_user_id("bob".to_string());
-
-    eprintln!("\n[DIRECT TEST] Creating clients...");
-
-    // Get bundles
-    let alice_bundle = alice.keys().registration_bundle();
-    let bob_bundle = bob.keys().registration_bundle();
-
-    eprintln!(
-        "[DIRECT TEST] Alice identity: {}",
-        hex::encode(&alice_bundle.identity_public)
-    );
-    eprintln!(
-        "[DIRECT TEST] Bob identity: {}",
-        hex::encode(&bob_bundle.identity_public)
-    );
-
-    // Alice creates session with Bob
-    alice.init_session("bob", &bob_bundle, 0, now()).unwrap();
-    eprintln!("[DIRECT TEST] Alice created session with Bob");
-
-    // Alice encrypts message
-    let plaintext1 = b"Hello Bob!";
-    let encrypted1 = alice.encrypt_message("bob", plaintext1, now()).unwrap();
-    eprintln!(
-        "[DIRECT TEST] Alice encrypted message, dh_key: {}",
-        hex::encode(encrypted1.dh_public_key)
-    );
-
-    // Bob creates receiving session
-    let (_session_id, decrypted1) = bob
-        .init_receiving_session(
-            "alice",
-            &alice_bundle.identity_public,
-            &encrypted1,
-            0,
-            None,
-            now(),
-        )
-        .unwrap();
-
-    eprintln!("[DIRECT TEST] Bob received and decrypted!");
-    assert_eq!(decrypted1, plaintext1);
-    eprintln!("[DIRECT TEST] ✅ Direct Client API test PASSED!");
 }
 
 #[test]
@@ -1538,11 +1484,11 @@ fn generate_private_keys_makes_new_keys_and_bad_records_are_rejected() {
 /// Mutation: pass `vec![]` for `old_spks` in `KeyManager::to_record` — this reddens.
 #[test]
 fn restoring_from_the_key_record_keeps_old_spks() {
-    let mut client = ClassicClient::new(now()).unwrap();
-    client.keys_mut().ensure_hybrid_signature_key().unwrap();
-    client.keys_mut().rotate_signed_prekey(now()).unwrap();
-    client.keys_mut().rotate_signed_prekey(now()).unwrap();
-    let record = client.keys().to_record();
+    let mut keys = ClassicKeys::generate(now()).unwrap();
+    keys.ensure_hybrid_signature_key().unwrap();
+    keys.rotate_signed_prekey(now()).unwrap();
+    keys.rotate_signed_prekey(now()).unwrap();
+    let record = keys.to_record();
     assert_eq!(record.old_spks.len(), 2, "both rotations leave history");
     assert!(record.hybrid_sig_priv.is_some());
     let blob = crate::cfe::encode(crate::cfe::CfeMessageType::PrivateKeys, &record).unwrap();
@@ -1572,7 +1518,7 @@ const NOW: u64 = 2_000_000_000;
 /// and an upload time of 0 (a server that does not report it) is not "stale".
 #[test]
 fn a_peer_spk_is_stale_one_second_past_the_age_limit() {
-    use crate::crypto::client_api::SPK_MAX_AGE_SECS;
+    use crate::limits::SPK_MAX_AGE_SECS;
     assert!(
         check_bundle_freshness_at(&freshness_bundle(), NOW).is_ok(),
         "no timestamps"
@@ -1629,7 +1575,7 @@ fn a_pq_bundle_without_a_kyber_spk_epoch_is_refused() {
 /// from the stale arm of `parse_fetched_bundle`.
 #[test]
 fn a_fetched_bundle_carries_its_stale_age_to_the_orchestrator() {
-    use crate::crypto::client_api::SPK_MAX_AGE_SECS;
+    use crate::limits::SPK_MAX_AGE_SECS;
     let old = now() - SPK_MAX_AGE_SECS - 100;
 
     let fresh = parse_fetched_bundle(&freshness_bundle()).unwrap();

@@ -40,13 +40,13 @@ pub use actions::{Action, EnvelopeFacts, IncomingEvent, MessagePart, SecureStore
 pub use clock::{Clock, SystemClock, system_clock};
 pub use initiation_plan::{InitiationContext, InitiationDecision, plan_initiation};
 pub use message_router::{IncomingMessage, MessageRouter, RoutingDecision};
-pub use orchestrator::{OpenRefusal, Orchestrator, PeekVerdict, SealedOpen};
+pub use orchestrator::{Orchestrator, PeekVerdict, SealedOpen};
 pub use pq_prekey_plan::{
     KyberPrekeyOffer, PqxdhChoice, PqxdhContext, PqxdhOffer, PqxdhRefusal, plan_pqxdh,
 };
 pub use receiving_init_plan::{ReceivingInitKind, receiving_init_kind};
 pub use reorder_stats::ReorderStats;
 pub use send_plan::{DeliveryAudience, DeliveryTarget, plan_send};
-pub use session_lifecycle::{DecryptResult, SessionLifecycleManager};
+pub use session_lifecycle::{DecryptResult, OpenRefusal, SessionLifecycleManager};
 pub use session_lifecycle::{SPK_EPOCH_REGRESSED, SpkEpochRegressed};
 pub use stale_spk_plan::{StaleSpkPlan, plan_stale_spk};

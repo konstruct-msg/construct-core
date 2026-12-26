@@ -333,7 +333,7 @@ fn one_time_prekeys_survive_a_restart() {
     )
     .unwrap();
     let mut restored = Orchestrator::new(
-        ClassicClient::from_private_keys_cfe(decoded, now()).unwrap(),
+        ClassicKeys::from_record(decoded, now()).unwrap(),
         "alice".to_string(),
     );
     let fresh = restored.otpk_count();
@@ -477,7 +477,7 @@ fn a_history_transfer_names_the_kyber_prekey_served_now() {
 #[test]
 fn the_hybrid_key_signs_prekeys_and_an_imported_one_replaces_it() {
     use crate::crypto::hybrid_signature;
-    let mut o = Orchestrator::new(ClassicClient::new(now()).unwrap(), "alice".into());
+    let mut o = Orchestrator::new(ClassicKeys::generate(now()).unwrap(), "alice".into());
     assert!(o.hybrid_signature_public_key().is_none());
     let prekey = [0x5a; 32];
     let sig = o.sign_hybrid_prekey(0x01, &prekey).unwrap();
@@ -538,7 +538,7 @@ fn a_linked_device_is_vouched_for_by_the_device_that_linked_it() {
 
     let issued_at_ms = 1_700_000_123_456;
     let mut old = Orchestrator::new_with_clock(
-        ClassicClient::new(now()).unwrap(),
+        ClassicKeys::generate(now()).unwrap(),
         "old".into(),
         Arc::new(MockClock::new(issued_at_ms)),
     );

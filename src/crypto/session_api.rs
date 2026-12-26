@@ -92,7 +92,7 @@ pub(crate) fn open_as_responder<P: CryptoProvider>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::client_api::ClassicClient;
+    use crate::crypto::keys::ClassicKeys;
     use crate::crypto::sealed_sender::envelope::DirectionKeys;
     use crate::crypto::suites::classic::ClassicSuiteProvider;
     use crate::utils::time::NOW;
@@ -106,14 +106,14 @@ mod tests {
     fn each_side_seals_under_its_own_name_first() {
         type P = ClassicSuiteProvider;
         let (alice, bob) = (
-            ClassicClient::new(NOW).unwrap(),
-            ClassicClient::new(NOW).unwrap(),
+            ClassicKeys::generate(NOW).unwrap(),
+            ClassicKeys::generate(NOW).unwrap(),
         );
-        let alice_secret = alice.keys().identity_secret_key();
+        let alice_secret = alice.identity_secret_key();
         let alice_public = P::from_private_key_to_public_key(alice_secret).unwrap();
-        let bob_secret = bob.keys().identity_secret_key();
-        let bob_prekey = &bob.keys().signed_prekey().key_pair.0;
-        let bundle = bob.keys().registration_bundle();
+        let bob_secret = bob.identity_secret_key();
+        let bob_prekey = &bob.signed_prekey().key_pair.0;
+        let bundle = bob.registration_bundle();
 
         let mut a = open_as_initiator::<P>(
             alice_secret,

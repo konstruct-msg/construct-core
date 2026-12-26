@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::error::CryptoError;
-use super::keys::client_from_key_record;
+use super::keys::keys_from_record;
 
 mod delivery;
 mod device_keys;
@@ -33,9 +33,9 @@ pub fn create_orchestrator_core_from_keys(
     keys_data: Vec<u8>,
     my_user_id: String,
 ) -> Result<Arc<OrchestratorCore>, CryptoError> {
-    let client = client_from_key_record(&keys_data, "create_orchestrator_core_from_keys/decode")?;
+    let keys = keys_from_record(&keys_data, "create_orchestrator_core_from_keys/decode")?;
 
-    let orchestrator = crate::orchestration::Orchestrator::new(client, my_user_id);
+    let orchestrator = crate::orchestration::Orchestrator::new(keys, my_user_id);
     Ok(Arc::new(OrchestratorCore {
         inner: std::sync::Mutex::new(orchestrator),
         opened: std::sync::Mutex::default(),

@@ -148,7 +148,7 @@ fn a_changed_kem_identity_key_is_refused_and_the_held_session_kept() {
         .keys_mut()
         .set_hybrid_signature_private(another_hybrid_key())
         .unwrap();
-    alice.lifecycle.client.remove_session("bob", now());
+    alice.lifecycle.remove_current("bob");
     open(&mut alice, &mut bob, false);
     let renewal = alice.encrypt_text_for("bob", b"renewal").unwrap();
     let err = respond(&mut bob, &alice, "alice", &renewal).unwrap_err();
@@ -167,7 +167,7 @@ fn the_proof_survives_a_restart_on_both_sides() {
 
     let restart = |o: &mut Orchestrator, peer: &str| {
         let bytes = o.lifecycle.export_session_bytes_for(peer).unwrap();
-        o.lifecycle.client.remove_session(peer, now());
+        o.lifecycle.remove_current(peer);
         o.lifecycle.import_session_bytes(peer, &bytes).unwrap();
     };
     restart(&mut alice, "bob");
@@ -216,11 +216,11 @@ fn the_kem_identity_pin_survives_a_restart() {
 #[test]
 fn the_kem_identity_key_is_restored_with_the_private_keys() {
     let alice = device("alice");
-    let client = &alice.lifecycle.client;
-    let restored = ClassicClient::from_private_keys_cfe(client.keys().to_record(), now()).unwrap();
+    let keys = alice.lifecycle.keys();
+    let restored = ClassicKeys::from_record(keys.to_record(), now()).unwrap();
     assert_eq!(
-        restored.keys().kem_identity_public().unwrap(),
-        client.keys().kem_identity_public().unwrap()
+        restored.kem_identity_public().unwrap(),
+        keys.kem_identity_public().unwrap()
     );
 }
 
@@ -427,12 +427,145 @@ fn a_burned_one_time_key_cannot_open_a_second_session() {
     let msg0 = alice.encrypt_text_for("bob", b"once").unwrap();
     let key_id = crate::wire_payload::unpack(&msg0).unwrap().kyber_otpk_id;
     assert_eq!(respond(&mut bob, &alice, "alice", &msg0).unwrap(), b"once");
-    bob.lifecycle.client.remove_session("alice", now());
+    bob.lifecycle.remove_current("alice");
     let err = respond(&mut bob, &alice, "alice", &msg0).unwrap_err();
     assert_eq!(
         err,
         format!("PQXDH_KEY_UNAVAILABLE: Kyber prekey {key_id} is not held")
     );
+}
+
+/// An attempt is not a use: a first message tried against the wrong key leaves both one-time
+/// prekeys it names, the pins, the envelope book and the held session as they were. The right key
+/// then opens it and burns both.
+///
+/// The field failure this pins (2026-09-06, three devices on two accounts): the prekey was burned
+/// before the first attempt, so the wrong candidate consumed the key the right one needed and the
+/// message was unreadable from then on.
+///
+/// Mutations that redden it: burn either prekey before the handshake has closed; pin the KEM
+/// identity key before it; keep either prekey after a success.
+#[test]
+fn a_failed_open_changes_nothing_and_a_successful_one_burns_the_prekeys() {
+    let (mut alice, mut bob, mallory) = (device("alice"), device("bob"), device("mallory"));
+    let (mut x3dh, kyber) = bundle_of(&mut bob, true);
+    let (id, public) = bob
+        .lifecycle
+        .keys_mut()
+        .generate_one_time_prekeys(1)
+        .unwrap()
+        .remove(0);
+    x3dh.one_time_prekey_id = Some(id);
+    x3dh.one_time_prekey_public = Some(public);
+    alice
+        .init_session_with_bundle("bob", x3dh, kyber, false)
+        .unwrap();
+    let first = alice.encrypt_text_for("bob", b"hello").unwrap();
+    classical(&mut bob, &mut alice, "alice");
+    let one_time_prekeys = |o: &Orchestrator| {
+        let keys = o.lifecycle.keys();
+        (
+            keys.one_time_prekey_count(),
+            keys.kyber_one_time_prekey_count(),
+        )
+    };
+    let held = bob.lifecycle.active_session_id("alice");
+    let before = bob.export_orchestrator_state_cfe().unwrap();
+    assert_eq!(one_time_prekeys(&bob), (1, 1), "setup");
+
+    let refused = respond(&mut bob, &mallory, "alice", &first).unwrap_err();
+    assert!(refused.starts_with("All 1 prekey(s) failed"), "{refused}");
+    assert_eq!(one_time_prekeys(&bob), (1, 1));
+    assert_eq!(bob.lifecycle.active_session_id("alice"), held);
+    assert_eq!(bob.lifecycle.previous_state_count("alice"), 0);
+    assert!(
+        bob.export_orchestrator_state_cfe().unwrap() == before,
+        "no pin is made and no envelope pair filed"
+    );
+    assert!(bob.take_kyber_prekeys_to_persist().is_none());
+
+    assert_eq!(
+        respond(&mut bob, &alice, "alice", &first).unwrap(),
+        b"hello"
+    );
+    assert_eq!(one_time_prekeys(&bob), (0, 0));
+    assert!(bob.take_kyber_prekeys_to_persist().is_some());
+    assert_eq!(bob.lifecycle.previous_state_count("alice"), 1);
+}
+
+/// The open refuses a bundle whose classical or Kyber signed prekey is past its age, whatever the
+/// platform checked before, and `allow_stale` is what lets it through. A Kyber prekey is judged
+/// even when the server gave no time for the classical one.
+///
+/// Mutations that redden it: drop the age check in `open_from_bundle`; skip the Kyber time in
+/// `stale_prekey_age_secs`; ignore `allow_stale`.
+#[test]
+fn a_stale_bundle_opens_only_when_the_caller_allows_it() {
+    let mut bob = device("bob");
+    let old = now() - crate::limits::SPK_MAX_AGE_SECS - 100;
+    for (spk, kyber_spk) in [(old, 0), (0, old)] {
+        let (mut x3dh, kyber) = bundle_of(&mut bob, false);
+        x3dh.spk_uploaded_at = spk;
+        x3dh.kyber_spk_uploaded_at = kyber_spk;
+
+        let mut alice = device("alice");
+        let refused = alice
+            .init_session_with_bundle("bob", x3dh.clone(), kyber.clone(), false)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("stale"), "{refused}");
+        assert!(!alice.has_active_session("bob"));
+
+        alice
+            .init_session_with_bundle("bob", x3dh, kyber, true)
+            .unwrap();
+        assert!(alice.has_active_session("bob"));
+    }
+}
+
+/// `init_session_with_bundle` does not replace a held session; `reopen_session_with_bundle` does.
+///
+/// Mutation: drop the check in `init_session_with_bundle` — this reddens.
+#[test]
+fn a_first_open_does_not_replace_a_held_session() {
+    let (mut alice, mut bob) = (device("alice"), device("bob"));
+    open(&mut alice, &mut bob, false);
+    let held = alice.lifecycle.active_session_id("bob");
+    let (x3dh, kyber) = bundle_of(&mut bob, false);
+
+    let refused = alice
+        .init_session_with_bundle("bob", x3dh, kyber, false)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("already exists"), "{refused}");
+    assert_eq!(alice.lifecycle.active_session_id("bob"), held);
+}
+
+/// Nothing opens before the platform has named this device: the id goes into every message's
+/// associated data. A session restored before that is not written on either.
+///
+/// Mutation: drop the check in `open_from_bundle`, `open_from_first_message` or
+/// `usable_session` — this reddens.
+#[test]
+fn a_device_without_an_id_opens_and_writes_nothing() {
+    let (mut alice, mut bob) = (device("alice"), device("bob"));
+    let (x3dh, kyber) = bundle_of(&mut bob, false);
+    let mut unnamed = device("");
+    let refused = unnamed
+        .init_session_with_bundle("bob", x3dh, kyber, false)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("id is not set"), "{refused}");
+
+    open(&mut alice, &mut bob, false);
+    let first = alice.encrypt_text_for("bob", b"hello").unwrap();
+    bob.set_my_user_id(String::new());
+    let refused = respond(&mut bob, &alice, "alice", &first).unwrap_err();
+    assert!(refused.contains("id is not set"), "{refused}");
+
+    alice.set_my_user_id(String::new());
+    let refused = alice.encrypt_text_for("bob", b"again").unwrap_err();
+    assert!(refused.contains("id is not set"), "{refused}");
 }
 
 /// A first message without the v2 handshake — what a pre-cutover build sends — is refused.
@@ -492,7 +625,7 @@ fn a_session_in_its_first_flights_without_their_key_is_refused() {
     respond(&mut bob, &alice, "alice", &msg0).unwrap();
 
     for (o, peer, initiator) in [(&mut alice, "bob", true), (&mut bob, "alice", false)] {
-        let ratchet = o.lifecycle.client.get_session(peer).unwrap();
+        let ratchet = o.lifecycle.current_session(peer);
         assert_eq!(ratchet.prekey_header().is_some(), initiator);
         assert_eq!(
             ratchet.pq_authentication() == PqAuthentication::Received,
@@ -500,11 +633,8 @@ fn a_session_in_its_first_flights_without_their_key_is_refused() {
         );
         let bytes = o.lifecycle.export_session_bytes_for(peer).unwrap();
         let session_id = o.lifecycle.active_session_id(peer).unwrap();
-        o.lifecycle.client.remove_session(peer, now());
-        o.lifecycle
-            .client
-            .envelopes_mut()
-            .clear_first_flight(&session_id);
+        o.lifecycle.remove_current(peer);
+        o.lifecycle.envelopes_mut().clear_first_flight(&session_id);
 
         let err = o.lifecycle.import_session_bytes(peer, &bytes).unwrap_err();
         assert!(
@@ -522,7 +652,7 @@ fn the_header_survives_a_session_restore() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
     open(&mut alice, &mut bob, false);
     let saved = alice.lifecycle.export_session_bytes_for("bob").unwrap();
-    alice.lifecycle.client.remove_session("bob", now());
+    alice.lifecycle.remove_current("bob");
     alice.lifecycle.import_session_bytes("bob", &saved).unwrap();
     let msg0 = alice.encrypt_text_for("bob", b"after restart").unwrap();
     assert!(
@@ -544,10 +674,7 @@ fn the_header_survives_a_session_restore() {
 /// A session as a pre-cutover build left it: classical X3DH, no ML-KEM ever applied.
 fn classical(me: &mut Orchestrator, peer: &mut Orchestrator, contact_id: &str) {
     let (x3dh, _) = bundle_of(peer, false);
-    me.lifecycle
-        .client
-        .init_session_with_pq(contact_id, &x3dh, 0, false, None, now())
-        .unwrap();
+    me.lifecycle.open_classical(contact_id, &x3dh);
     assert_eq!(
         me.get_session_health(contact_id).unwrap().pq_handshake,
         PqHandshake::None
@@ -568,14 +695,12 @@ fn diagnostics_report_only_the_active_session() {
     classical(&mut alice, &mut carol, "carol");
     let mut legacy = alice
         .lifecycle
-        .client
-        .get_session("carol")
-        .unwrap()
+        .current_session("carol")
         .to_record()
         .unwrap();
     legacy.suite_id = SuiteID::CLASSIC.as_u16() as u8;
     let legacy = DoubleRatchetSession::from_record(legacy, now()).unwrap();
-    alice.lifecycle.client.import_session("carol", legacy);
+    alice.lifecycle.set_current_session("carol", legacy);
 
     open(&mut alice, &mut bob, false);
     let sent_before = alice.get_session_health("bob").unwrap().messages_sent;
@@ -612,15 +737,13 @@ fn deferred_v1(me: &mut Orchestrator, peer: &mut Orchestrator, contact_id: &str)
     classical(me, peer, contact_id);
     let mut record = me
         .lifecycle
-        .client
-        .get_session(contact_id)
-        .unwrap()
+        .current_session(contact_id)
         .to_record()
         .unwrap();
     record.pq_handshake = Some(PqHandshake::DeferredV1.as_u8());
     let session = DoubleRatchetSession::from_record(record, now()).unwrap();
-    me.lifecycle.client.remove_session(contact_id, now());
-    me.lifecycle.client.import_session(contact_id, session);
+    me.lifecycle.remove_current(contact_id);
+    me.lifecycle.set_current_session(contact_id, session);
     assert_eq!(
         me.get_session_health(contact_id).unwrap().pq_handshake,
         PqHandshake::DeferredV1
@@ -731,7 +854,7 @@ fn the_upgrade_sweep_goes_in_batches() {
 /// The case the upgrade meets while the peer is still on an old build: its bundle has no
 /// Kyber-1024 key. The working session must survive the refusal.
 ///
-/// Mutation: drop `put_back_session` from `SessionLifecycleManager::reopen_with`.
+/// Mutation: retire the current state in `open_from_bundle` before the new one is built.
 #[test]
 fn a_refused_reopen_keeps_the_session_held() {
     let (mut zed, mut bob) = (device("zed"), device("bob"));
@@ -1087,7 +1210,7 @@ fn nothing_waits_behind_an_open_the_last_run_left() {
 /// Mutations that redden it: open strictly whatever the age; drop `SessionOpenedAtRisk`.
 #[test]
 fn a_first_open_from_a_long_stale_bundle_opens_at_risk() {
-    use crate::crypto::client_api::SPK_MAX_AGE_SECS;
+    use crate::limits::SPK_MAX_AGE_SECS;
     use crate::orchestration::stale_spk_plan::SPK_ROTATION_GRACE_SECS;
     let (mut zed, mut bob) = (device("zed"), device("bob"));
     need(&mut zed, "bob");
@@ -1107,7 +1230,7 @@ fn a_first_open_from_a_long_stale_bundle_opens_at_risk() {
 /// Mutation: open at risk from the limit itself (skip `plan_stale_spk`) — this reddens.
 #[test]
 fn a_first_open_from_a_just_stale_bundle_is_refused() {
-    use crate::crypto::client_api::SPK_MAX_AGE_SECS;
+    use crate::limits::SPK_MAX_AGE_SECS;
     let (mut zed, mut bob) = (device("zed"), device("bob"));
     need(&mut zed, "bob");
 
@@ -1126,7 +1249,7 @@ fn a_first_open_from_a_just_stale_bundle_is_refused() {
 /// Mutation: drop the held check from `opens_stale_bundle` — this reddens.
 #[test]
 fn a_stale_bundle_never_replaces_a_held_session() {
-    use crate::crypto::client_api::SPK_MAX_AGE_SECS;
+    use crate::limits::SPK_MAX_AGE_SECS;
     use crate::orchestration::stale_spk_plan::SPK_ROTATION_GRACE_SECS;
     let (mut zed, mut bob) = (device("zed"), device("bob"));
     classical(&mut zed, &mut bob, "bob");

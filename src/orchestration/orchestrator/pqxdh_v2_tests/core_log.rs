@@ -41,7 +41,7 @@ fn a_healthy_conversation_writes_no_line() {
             );
         }
 
-        let health = bob.lifecycle.client.get_session_health(&alice_id).unwrap();
+        let health = bob.lifecycle.active_session_health(&alice_id).unwrap();
         assert!(health.pq_epoch > 0, "the PQ ratchet turned: {health:?}");
 
         let state = bob.export_orchestrator_state_cfe().unwrap();
@@ -103,7 +103,7 @@ fn a_message_the_peer_could_not_read_is_one_line_at_its_writer() {
     let ((mut alice, alice_id), (mut bob, bob_id)) = named_pair();
     let server = trusting_server(&mut bob);
     converged(&mut alice, &alice_id, &mut bob, &bob_id, &server);
-    bob.lifecycle.client.remove_session(&alice_id, now());
+    bob.lifecycle.remove_current(&alice_id);
     let lost = alice.encrypt_text_for(&bob_id, b"lost").unwrap();
     let told = receive(&mut bob, &alice, &alice_id, &server, "lost", lost);
     let payload = error_payload(&told, "lost");

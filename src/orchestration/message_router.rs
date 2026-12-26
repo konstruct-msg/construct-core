@@ -373,14 +373,14 @@ impl Default for MessageRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::client_api::ClassicClient;
+    use crate::crypto::keys::ClassicKeys;
     use crate::orchestration::clock::Clock;
     use crate::orchestration::session_lifecycle::SessionLifecycleManager;
     use crate::utils::time::now;
 
     fn make_lifecycle(user_id: &str) -> SessionLifecycleManager {
-        let client = ClassicClient::new(now()).unwrap();
-        SessionLifecycleManager::new(client, user_id.to_string())
+        let keys = ClassicKeys::generate(now()).unwrap();
+        SessionLifecycleManager::new(keys, user_id.to_string())
     }
 
     /// A message whose header carries the initiator's handshake (a KEM ciphertext) — one that can

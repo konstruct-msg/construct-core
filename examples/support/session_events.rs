@@ -4,7 +4,7 @@
 //! place when it builds the pinned older cores; the two must offer the same functions.
 
 use construct_core::cfe::CfePrivateKeysV1;
-use construct_core::crypto::client_api::ClassicClient;
+use construct_core::crypto::keys::ClassicKeys;
 use construct_core::crypto::sealed_sender::SenderCertificate;
 use construct_core::orchestration::{Action, IncomingEvent, Orchestrator};
 use construct_core::utils::time::now;
@@ -40,12 +40,12 @@ pub fn answered(_core: &mut Orchestrator, actions: Vec<Action>) -> Vec<Action> {
     actions
 }
 
-/// A client with new keys. The caller names the moment (418, after 0.120.1).
-pub fn new_client() -> ClassicClient {
-    ClassicClient::new(now()).unwrap()
+/// New device keys, as `Orchestrator::new` takes them.
+pub fn new_device() -> ClassicKeys {
+    ClassicKeys::generate(now()).unwrap()
 }
 
-/// The client a key record holds.
-pub fn client_from_record(record: CfePrivateKeysV1) -> ClassicClient {
-    ClassicClient::from_private_keys_cfe(record, now()).unwrap()
+/// The keys of a key record.
+pub fn device_from_record(record: CfePrivateKeysV1) -> ClassicKeys {
+    ClassicKeys::from_record(record, now()).unwrap()
 }

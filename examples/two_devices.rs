@@ -34,8 +34,8 @@
 
 use std::collections::HashMap;
 
-use construct_core::crypto::client_api::ClassicClient;
 use construct_core::crypto::handshake::x3dh::X3DHPublicKeyBundle;
+use construct_core::crypto::keys::ClassicKeys;
 use construct_core::crypto::sealed_sender::{SenderCertificate, build_cert_sign_payload};
 use construct_core::knst;
 use construct_core::orchestration::orchestrator::{KyberBundleKeys, Orchestrator, SessionBundle};
@@ -98,12 +98,11 @@ struct Device {
 impl Device {
     /// Регистрация устройства — то, что приложение делает один раз при первом запуске.
     fn new(label: &'static str) -> Self {
-        // `ClassicClient` — менеджер ключей и сессий на X25519 / Ed25519
-        // / ChaCha20-Poly1305. Постквантовая часть (ML-KEM, ML-DSA) добавляется поверх него
-        // ядром, а не заменой провайдера — см. AGENTS.md, «Crypto-Agility».
-        let client = ClassicClient::new(now()).expect("key generation");
+        // Ключи устройства: X25519 / Ed25519. Постквантовая часть (ML-KEM, ML-DSA) добавляется
+        // к ним ядром, а не заменой провайдера — см. AGENTS.md, «Crypto-Agility».
+        let keys = ClassicKeys::generate(now()).expect("key generation");
         // Имя пока неизвестно: id выводится из identity-ключа, который только что родился.
-        let mut core = Orchestrator::new(client, "pending".to_string());
+        let mut core = Orchestrator::new(keys, "pending".to_string());
 
         // Гибридный ключ подписи (Ed25519 + ML-DSA-65): им подписываются Kyber-преключи.
         core.ensure_hybrid_signature_key()
@@ -181,8 +180,8 @@ impl Device {
             construct_core::cfe::CfeMessageType::PrivateKeys,
         )
         .expect("key record");
-        let client = ClassicClient::from_private_keys_cfe(record, now()).expect("keys");
-        let mut core = Orchestrator::new(client, id.clone());
+        let keys = ClassicKeys::from_record(record, now()).expect("keys");
+        let mut core = Orchestrator::new(keys, id.clone());
         println!(
             "    {label}: ключи восстановлены, id тот же: {}",
             short(&id)

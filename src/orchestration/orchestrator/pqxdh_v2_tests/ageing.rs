@@ -44,8 +44,8 @@ fn restarted_on(clock: &Arc<MockClock>, device: &Orchestrator, id: &str) -> Orch
         crate::cfe::CfeMessageType::PrivateKeys,
     )
     .unwrap();
-    let client = ClassicClient::from_private_keys_cfe(record, clock.now_secs()).unwrap();
-    let mut o = Orchestrator::new_with_clock(client, id.to_string(), clock.clone());
+    let keys = ClassicKeys::from_record(record, clock.now_secs()).unwrap();
+    let mut o = Orchestrator::new_with_clock(keys, id.to_string(), clock.clone());
     o.import_kyber_prekeys_cfe(&device.export_kyber_prekeys_cfe().unwrap())
         .unwrap();
     o.import_orchestrator_state_cfe(&device.export_orchestrator_state_cfe().unwrap())
@@ -210,11 +210,7 @@ fn a_dropped_session_names_its_writer_for_exactly_the_queue_window() {
     let clock = clock();
     let ((mut alice, alice_id), (mut bob, bob_id)) = talking(&clock);
     let wire = alice.encrypt_text_for(&bob_id, b"to nobody").unwrap();
-    let envelope = alice
-        .lifecycle
-        .client
-        .seal_session_envelope(&bob_id, &wire)
-        .unwrap();
+    let envelope = alice.lifecycle.seal_envelope(&bob_id, &wire).unwrap();
     clock.advance_ms(24 * 3600 * 1_000);
     assert!(bob.remove_session_by_contact(&alice_id));
 

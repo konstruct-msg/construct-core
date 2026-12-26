@@ -56,12 +56,12 @@ pub fn answered(core: &mut Orchestrator, actions: Vec<Action>) -> Vec<Action> {
     answered_actions
 }
 
-/// A client with new keys. These cores read the clock themselves.
-pub fn new_client() -> ClassicClient<ClassicSuiteProvider> {
+/// New device keys, in the client these cores took them in. They read the clock themselves.
+pub fn new_device() -> ClassicClient<ClassicSuiteProvider> {
     ClassicClient::new().unwrap()
 }
 
-/// The client a key record holds.
-pub fn client_from_record(record: CfePrivateKeysV1) -> ClassicClient<ClassicSuiteProvider> {
+/// The keys of a key record.
+pub fn device_from_record(record: CfePrivateKeysV1) -> ClassicClient<ClassicSuiteProvider> {
     ClassicClient::from_private_keys_cfe(record).unwrap()
 }
