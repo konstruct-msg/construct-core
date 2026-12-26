@@ -5,7 +5,7 @@
 //! replaces becomes a previous one. A refused open leaves the record, the pins and the prekeys as
 //! they were.
 
-use super::{SessionLifecycleManager, SpkEpochRegressed};
+use super::SessionLifecycleManager;
 use crate::crypto::handshake::PqxdhInput;
 use crate::crypto::handshake::x3dh::{X3DHPublicKeyBundle, stale_prekey_age_secs};
 use crate::crypto::kyber_prekey_auth::PqAuthentication;
@@ -38,6 +38,29 @@ pub enum OpenRefusal {
 impl From<String> for OpenRefusal {
     fn from(message: String) -> Self {
         OpenRefusal::Other(message)
+    }
+}
+
+/// The error prefix a refused bundle's reason starts with on the event path
+/// (`OPEN_SESSION_REFUSED`), beside `PQ_REQUIRED`.
+pub const SPK_EPOCH_REGRESSED: &str = "SPK_EPOCH_REGRESSED";
+
+/// A bundle whose SPK rotation epoch is below the one already admitted from the same device —
+/// an old bundle served again (TODO 176).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpkEpochRegressed {
+    pub received: u32,
+    pub known: u32,
+}
+
+impl std::fmt::Display for SpkEpochRegressed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{SPK_EPOCH_REGRESSED}: the bundle's SPK rotation epoch {} is below the {} already \
+             admitted from this device",
+            self.received, self.known
+        )
     }
 }
 
