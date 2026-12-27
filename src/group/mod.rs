@@ -11,10 +11,13 @@
 //!   exported/imported as a whole; the Ed25519 signer stays outside the blob.
 //!
 //! Ciphersuite: MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519
+//! Consent:     an Add carries the added device's agreement to this very group (`consent`)
 //! Credential:  BasicCredential with Ed25519 device identity key
 
+mod consent;
 pub mod mls_error;
 pub mod mls_store;
 
+pub use consent::{InviteAcceptance, InvitedDevice};
 pub use mls_error::MlsError;
 pub use mls_store::{MemberAddition, MlsStore};

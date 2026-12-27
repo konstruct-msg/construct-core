@@ -519,6 +519,21 @@ pub struct CfeMlsStoreV1 {
     /// Storage entries, sorted by key for deterministic encoding.
     #[serde(rename = "entries")]
     pub entries: Vec<CfeMlsStoreEntryV1>,
+    /// This device's own commits the server has not answered yet, one a group at most. Absent in
+    /// a store written before 0.130.0.
+    #[serde(rename = "own", default, skip_serializing_if = "Vec::is_empty")]
+    pub own_commits: Vec<CfeMlsOwnCommitV1>,
+}
+
+/// Which bytes the pending commit of a group is: OpenMLS keeps the state it leads to, not the
+/// message. Part of `CfeMlsStoreV1`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CfeMlsOwnCommitV1 {
+    #[serde(rename = "g")]
+    pub group_id: ByteBuf,
+    /// SHA-256 of the commit as sent.
+    #[serde(rename = "h")]
+    pub commit_hash: ByteBuf,
 }
 
 // ── Orchestrator State CFE types (0x05) ───────────────────────────────────────

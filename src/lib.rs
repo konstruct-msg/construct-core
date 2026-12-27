@@ -70,6 +70,7 @@ pub mod share_draft;
 mod suite_id;
 pub mod traffic_protection;
 pub mod utils;
+mod uuid;
 pub mod wire_payload;
 
 // The lib test binary's allocator: finds secrets freed without being wiped.
@@ -85,7 +86,7 @@ mod proofs;
 pub mod group;
 
 #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
-pub use group::{MemberAddition, MlsError};
+pub use group::{InviteAcceptance, InvitedDevice, MemberAddition, MlsError};
 
 // UniFFI bindings module (types and implementations)
 #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
