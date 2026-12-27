@@ -11,6 +11,10 @@ pub enum CfeMessageType {
     OtpkBundle = 0x03,
     // 0x04 was a registration bundle nothing ever wrote. Do not reuse the number.
     OrchestratorState = 0x05,
+    /// The account's own key (`CfeAccountKeyV1`): secret, the same on every device of the account.
+    AccountKey = 0x06,
+    /// What a contact's account is believed by (`CfePeerAccountTrustV1`). Public values only.
+    PeerAccountTrust = 0x07,
 
     // Post-Quantum
     /// The core's ML-KEM-1024 prekeys (`CfeKyberPrekeysV1`). Reserved since the start and
@@ -62,6 +66,8 @@ impl CfeMessageType {
             0x02 => Self::SessionState,
             0x03 => Self::OtpkBundle,
             0x05 => Self::OrchestratorState,
+            0x06 => Self::AccountKey,
+            0x07 => Self::PeerAccountTrust,
             0x20 => Self::KyberPrivateKeys,
             0x44 => Self::MlsStore,
             0x60 => Self::MailboxGapNotice,
@@ -443,6 +449,45 @@ pub struct CfeOtpkBundleV1 {
     pub next_id: u32,
 }
 
+// ── The account key ───────────────────────────────────────────────────────────
+
+/// `crypto::account_key::AccountKey`. msg_type = `AccountKey` (0x06).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CfeAccountKeyV1 {
+    #[serde(rename = "gen")]
+    pub generation: u32,
+    /// Ed25519 seed (32) ‖ ML-DSA-65 seed (32).
+    #[serde(rename = "seeds")]
+    pub seeds: SecretBytes,
+}
+
+/// A device an account key signed, and the SHA-256 of its hybrid key.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CfeAccountMemberV1 {
+    #[serde(rename = "id")]
+    pub device_id: String,
+    #[serde(rename = "hs")]
+    pub hybrid: ByteBuf,
+}
+
+/// `crypto::account_key::trust::PeerTrust`. msg_type = `PeerAccountTrust` (0x07).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CfePeerAccountTrustV1 {
+    /// 0 with an empty `key`: no key held.
+    #[serde(rename = "gen")]
+    pub generation: u32,
+    /// The account key's fingerprint.
+    #[serde(rename = "key")]
+    pub key: ByteBuf,
+    #[serde(rename = "members")]
+    pub members: Vec<CfeAccountMemberV1>,
+    #[serde(rename = "warned")]
+    pub warned: Vec<String>,
+    /// Empty: none.
+    #[serde(rename = "warned_key")]
+    pub warned_key: ByteBuf,
+}
+
 // ── Kyber prekeys (ML-KEM-1024, PQXDH v2) ─────────────────────────────────────
 
 /// One Kyber prekey the core holds: the FIPS 203 seed is the whole secret, the public key is
@@ -656,6 +701,8 @@ mod tests {
             (0x02, SessionState),
             (0x03, OtpkBundle),
             (0x05, OrchestratorState),
+            (0x06, AccountKey),
+            (0x07, PeerAccountTrust),
             (0x20, KyberPrivateKeys),
             (0x44, MlsStore),
             (0x60, MailboxGapNotice),

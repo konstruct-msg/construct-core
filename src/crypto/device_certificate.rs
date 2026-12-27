@@ -233,7 +233,7 @@ fn link_proof_mac(secret: &[u8], identity_public: &[u8], hybrid_public: &[u8]) -
 }
 
 /// Check that a bundle's keys hold together and return the device id they make.
-fn check_keys(keys: &DeviceKeys<'_>) -> Result<[u8; DEVICE_ID_LEN], CertError> {
+pub(super) fn check_keys(keys: &DeviceKeys<'_>) -> Result<[u8; DEVICE_ID_LEN], CertError> {
     if keys.identity_public.len() != X25519_LEN
         || keys.verifying_key.len() != ED25519_LEN
         || keys.hybrid_public.len() != hybrid_signature::PUBLIC_KEY_LEN
@@ -245,6 +245,11 @@ fn check_keys(keys: &DeviceKeys<'_>) -> Result<[u8; DEVICE_ID_LEN], CertError> {
     ClassicSuiteProvider::verify(&vk, &bind, keys.hybrid_binding)
         .map_err(|_| CertError::BindingInvalid)?;
     Ok(derive_device_id_bytes(keys.identity_public))
+}
+
+/// Whether a listed device's keys hold together and make the id it is listed under.
+pub(super) fn holds(device: &OfferedDevice<'_>) -> bool {
+    check_keys(&device.keys).is_ok_and(|id| hex::encode(id) == device.device_id)
 }
 
 fn check_evidence(keys: &DeviceKeys<'_>, evidence: &LinkEvidence<'_>) -> Result<(), CertError> {
@@ -304,7 +309,8 @@ pub fn issue(
     .encode())
 }
 
-fn hybrid_pin(hybrid_public: &[u8]) -> [u8; 32] {
+/// What a device's hybrid key is pinned as.
+pub(super) fn hybrid_pin(hybrid_public: &[u8]) -> [u8; 32] {
     Sha256::digest(hybrid_public).into()
 }
 
@@ -319,9 +325,8 @@ pub fn judge(trusted: &[TrustedDevice], offered: &[OfferedDevice<'_>]) -> Vec<De
     let mut anchors: std::collections::BTreeMap<String, [u8; 32]> = Default::default();
 
     for (i, device) in offered.iter().enumerate() {
-        match check_keys(&device.keys) {
-            Ok(id) if hex::encode(id) == device.device_id => {}
-            _ => verdicts[i] = Some(DeviceVerdict::Invalid),
+        if !holds(device) {
+            verdicts[i] = Some(DeviceVerdict::Invalid);
         }
     }
 
@@ -407,23 +412,23 @@ fn vouching_signer(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::crypto::hybrid_signature;
     use ed25519_dalek::{Signer, SigningKey};
 
     /// A device with deterministic keys: X25519 identity, Ed25519 verifying key, hybrid key and
     /// the binding between the last two.
-    struct TestDevice {
-        identity: Vec<u8>,
-        verifying: Vec<u8>,
-        hybrid_public: Vec<u8>,
-        hybrid_private: crate::crypto::SecretBytes,
-        binding: Vec<u8>,
+    pub(in crate::crypto) struct TestDevice {
+        pub identity: Vec<u8>,
+        pub verifying: Vec<u8>,
+        pub hybrid_public: Vec<u8>,
+        pub hybrid_private: crate::crypto::SecretBytes,
+        pub binding: Vec<u8>,
     }
 
     impl TestDevice {
-        fn new(seed: u8) -> Self {
+        pub fn new(seed: u8) -> Self {
             let x = x25519_dalek::StaticSecret::from([seed; 32]);
             let identity = x25519_dalek::PublicKey::from(&x).as_bytes().to_vec();
             let ed = SigningKey::from_bytes(&[seed.wrapping_add(100); 32]);
@@ -440,7 +445,7 @@ mod tests {
             }
         }
 
-        fn keys(&self) -> DeviceKeys<'_> {
+        pub fn keys(&self) -> DeviceKeys<'_> {
             DeviceKeys {
                 identity_public: &self.identity,
                 verifying_key: &self.verifying,
@@ -449,15 +454,15 @@ mod tests {
             }
         }
 
-        fn id(&self) -> String {
+        pub fn id(&self) -> String {
             hex::encode(derive_device_id_bytes(&self.identity))
         }
 
-        fn fingerprint(&self) -> [u8; 32] {
+        pub fn fingerprint(&self) -> [u8; 32] {
             qr_fingerprint(&self.identity, &self.hybrid_public)
         }
 
-        fn vouch(&self, subject: &TestDevice) -> Vec<u8> {
+        pub fn vouch(&self, subject: &TestDevice) -> Vec<u8> {
             let fp = subject.fingerprint();
             issue(
                 &self.identity,
@@ -470,7 +475,7 @@ mod tests {
             .unwrap()
         }
 
-        fn trusted(&self) -> TrustedDevice {
+        pub fn trusted(&self) -> TrustedDevice {
             TrustedDevice {
                 device_id: self.id(),
                 hybrid_pin: Some(hybrid_pin(&self.hybrid_public)),
