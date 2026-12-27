@@ -64,7 +64,7 @@ fn kind(action: &Action) -> String {
 /// Until 0.108 two points lost it: the session with the spent key was saved and the row was not, so
 /// the redelivery was `DuplicateDropped` (todo 428).
 ///
-/// Mutation: in `decide_actions`, push `KeepOpened` after the router's actions — the first is the
+/// Mutation: in `read_message`, push `KeepOpened` after the router's actions — the first is the
 /// session's save, and it is lost after it.
 #[test]
 fn a_message_survives_the_app_dying_at_any_point() {

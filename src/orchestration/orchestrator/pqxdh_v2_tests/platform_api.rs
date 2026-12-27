@@ -120,7 +120,7 @@ fn sends(actions: &[Action]) -> Vec<(&str, &str, &[u8], u8)> {
 }
 
 /// The send path of every client: the advanced state is saved, then the message goes, and it
-/// reads on the other side. Mutation: `handle_outgoing_message` or `save_then_send` answers
+/// reads on the other side. Mutation: `encrypt_and_send` answers
 /// with nothing, or the save goes after the send.
 #[test]
 fn an_outgoing_message_is_saved_then_sent_and_reads() {
@@ -154,8 +154,8 @@ fn an_outgoing_message_is_saved_then_sent_and_reads() {
     );
 }
 
-/// A call signal goes the same way, named as one. Mutation: `handle_outgoing_call_signal`
-/// answers with nothing.
+/// A call signal goes the same way, named as one. Mutation: another content type, or
+/// no save.
 #[test]
 fn an_outgoing_call_signal_is_saved_then_sent_as_a_call_signal() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
@@ -180,9 +180,9 @@ fn an_outgoing_call_signal_is_saved_then_sent_as_a_call_signal() {
 /// then the rest; the coordination state is saved too. The same payload again is a duplicate with
 /// no record of what it opened: recorded now, and nothing is saved.
 ///
-/// Mutations: drop `mark_processed` from either arm of `route_message`;
-/// `decision_mutates_coordination_state` answers always or never; `orchestrator_state_action`
-/// builds no save.
+/// Mutations: drop `mark_processed` from `read_message` or from the `Duplicate` arm of
+/// `decision_to_actions`; `read` in `handle_message_received` is always true or always false;
+/// `orchestrator_state_save` builds no save.
 #[test]
 fn a_read_message_is_recorded_and_its_key_spent_once() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
@@ -227,7 +227,7 @@ fn a_read_message_is_recorded_and_its_key_spent_once() {
 
 /// A message that opens nothing yet and one nobody here can read change nothing of the
 /// coordination state, so neither asks for a save of it: a save costs a keychain write per
-/// message. Mutation: `decision_mutates_coordination_state` answers always; the open in flight
+/// message. Mutation: `read` in `handle_message_received` is always true; the open in flight
 /// goes back into the state.
 #[test]
 fn a_message_not_read_here_does_not_save_the_coordination_state() {
@@ -299,7 +299,7 @@ fn retiring_a_session_saves_its_record() {
 
 /// The sweep forgets what was processed more than thirty days ago, and not later: the server may
 /// still redeliver a message of twenty-nine. Mutation: any change to the age; leave it out of the
-/// sweep.
+/// sweep; do not ask for the next sweep.
 #[test]
 fn the_sweep_forgets_what_was_processed_thirty_days_ago() {
     let now = system_clock().now_secs();
@@ -313,6 +313,13 @@ fn the_sweep_forgets_what_was_processed_thirty_days_ago() {
             _ => None,
         })
         .expect("a cutoff");
+    assert!(
+        sweep
+            .iter()
+            .any(|a| matches!(a, Action::ScheduleTimer { timer_id, delay_ms }
+            if timer_id == "gc_sweep" && *delay_ms == GC_SWEEP_INTERVAL_MS)),
+        "the sweep asks for the next one: {sweep:?}"
+    );
     let age = now - cutoff;
     assert!((2_591_990..=2_592_000).contains(&age), "{age}");
 }

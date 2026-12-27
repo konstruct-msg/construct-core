@@ -15,16 +15,13 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::crypto::keys::ClassicKeys;
-use crate::orchestration::actions::{Action, SecureStoreSlot};
+use crate::orchestration::actions::Action;
 #[cfg(test)]
-use crate::orchestration::actions::{IncomingEvent, MessagePart};
+use crate::orchestration::actions::{IncomingEvent, MessagePart, SecureStoreSlot};
 use crate::orchestration::clock::{Clock, system_clock};
 #[cfg(test)]
-use crate::orchestration::decryption_error::DecryptionError;
-use crate::orchestration::decryption_error::DecryptionErrorHint;
-use crate::orchestration::message_router::{
-    IncomingMessage, MessageRouter, RoutingDecision, mark_processed,
-};
+use crate::orchestration::decryption_error::{DecryptionError, DecryptionErrorHint};
+use crate::orchestration::message_router::{IncomingMessage, MessageRouter, RoutingDecision};
 use crate::orchestration::opens_in_flight::OpensInFlight;
 use crate::orchestration::send_plan::plan_send;
 use crate::orchestration::session_lifecycle::SessionLifecycleManager;
@@ -35,11 +32,11 @@ mod session_opening;
 mod device_keys;
 mod events;
 
-#[cfg(test)]
-use events::GC_SWEEP_INTERVAL_MS;
 /// Read a kept message as the live path reads it (`Action::KeepOpened`).
 #[cfg(any(test, feature = "ios", feature = "mac", feature = "android"))]
 pub(crate) use events::decrypted_actions;
+#[cfg(test)]
+use events::{DECRYPT_FAILED, GC_SWEEP_INTERVAL_MS};
 
 // Keep the existing public Rust import paths for the event payload types.
 pub use super::session_bundle::{KyberBundleKeys, SessionBundle};
@@ -113,7 +110,7 @@ pub struct Orchestrator {
 }
 
 /// What `Orchestrator::open_receiving` did.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ReceivingOpen {
     /// The device the session opened with.
     pub opened_device: Option<String>,
@@ -244,13 +241,8 @@ impl Orchestrator {
     fn retire_stale_handshakes(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
         for contact_id in self.lifecycle.active_contacts() {
-            if self.lifecycle.retire_stale_handshake(&contact_id)
-                && let Ok(bytes) = self.lifecycle.export_session_bytes_for(&contact_id)
-            {
-                actions.push(Action::SaveToSecureStore {
-                    slot: SecureStoreSlot::Session { contact_id },
-                    data: bytes.into(),
-                });
+            if self.lifecycle.retire_stale_handshake(&contact_id) {
+                actions.extend(self.session_save(&contact_id));
             }
         }
         actions
@@ -260,12 +252,6 @@ impl Orchestrator {
         self.router.pending_count(contact_id)
     }
 
-    /// Remove all volatile local orchestration state for a contact the platform
-    /// deliberately forgot.
-    ///
-    /// This is not a protocol reset and does not emit END_SESSION. It exists so
-    /// local delete/re-add cannot reuse stale pending/control state and
-    /// force the next add down the RESPONDER path.
     /// The person reset the session with `contact_id`: retire the current state, as a peer's
     /// decryption error would, and let the next send open a new one. Nothing is sent — the peer
     /// opens the new state from its header beside the one it holds. What the peer still sends on
@@ -276,19 +262,12 @@ impl Orchestrator {
         if !self.lifecycle.retire_current(contact_id) {
             return Vec::new();
         }
-        self.lifecycle
-            .export_session_bytes_for(contact_id)
-            .map(|bytes| {
-                vec![Action::SaveToSecureStore {
-                    slot: SecureStoreSlot::Session {
-                        contact_id: contact_id.to_string(),
-                    },
-                    data: bytes.into(),
-                }]
-            })
-            .unwrap_or_default()
+        Vec::from_iter(self.session_save(contact_id))
     }
 
+    /// Forget a contact the person deleted: its queue, its session states and its pins. Local —
+    /// nothing is sent. A contact added again starts anew instead of meeting what waited for the
+    /// old one.
     pub fn forget_contact_state(&mut self, contact_id: &str) {
         self.router.forget_contact(contact_id);
         self.lifecycle.forget_contact_state(contact_id);
@@ -373,162 +352,6 @@ impl Orchestrator {
             )
         });
         (identity, hybrid)
-    }
-
-    /// Open a receiving session from what waits under `device`.
-    ///
-    /// Each carrier opens with the key its own sender certificate names, once that certificate
-    /// passes `SenderCertificate::identity_for_opening` against the server keys held now. One
-    /// attempt per carrier, in arrival order (only handshakes wait there): the key names the device, so there
-    /// is no set of bundles to search (`decisions/first-message-opens-without-the-server.md`).
-    /// Until 2026-09-27 the platform fetched the account's bundles and the core walked carriers ×
-    /// bundles, because nothing the recipient held said which device had written the message —
-    /// while the certificate beside it said so, signed.
-    ///
-    /// A failed attempt leaves nothing behind. One that opens replaces a session already held with
-    /// `device`, and the old one is kept as a previous state.
-    ///
-    /// A certificate that could not be checked because no server key is set yet is not a failure:
-    /// nothing is dropped and the answer says so (`awaiting_server_key`), so the platform retries
-    /// instead of telling the peer to start over.
-    pub fn open_receiving(&mut self, device: &str) -> ReceivingOpen {
-        use crate::crypto::sealed_sender::SenderRefusal;
-
-        let now = self.clock.now_secs() as i64;
-        let mut last_error = None;
-        let mut tried: Vec<String> = Vec::new();
-        let mut prekey_missing: HashSet<String> = HashSet::new();
-        let mut awaiting_server_key = false;
-        for carrier in self.router.pending_messages(device) {
-            let checked = carrier
-                .sender_certificate
-                .as_ref()
-                .map(|c| c.identity_for_opening(&self.server_trust, now));
-            let identity = match checked {
-                Some(Ok(key)) => key.to_vec(),
-                Some(Err(SenderRefusal::NoTrustedKey)) => {
-                    awaiting_server_key = true;
-                    continue;
-                }
-                Some(Err(refusal)) => {
-                    tried.push(carrier.message_id.clone());
-                    last_error = Some(format!("SENDER_CERTIFICATE_REFUSED: {refusal:?}"));
-                    continue;
-                }
-                None => {
-                    tried.push(carrier.message_id.clone());
-                    last_error = Some(
-                        "SENDER_CERTIFICATE_MISSING: an unsealed message cannot open a session"
-                            .to_string(),
-                    );
-                    continue;
-                }
-            };
-            tried.push(carrier.message_id.clone());
-            // The certificate is consistent (its key derives to the device it names); what is
-            // checked here is that the platform filed the message under that device.
-            let named = crate::device_id::derive_device_id(&identity);
-            if named != device {
-                last_error = Some(format!(
-                    "SENDER_DEVICE_MISMATCH: queued under {device}, the certificate names {named}"
-                ));
-                continue;
-            }
-
-            match self.reopen_responder_session(device, &identity, &carrier.wire) {
-                Ok(plaintext) => return self.receiving_opened(device, carrier, plaintext),
-                Err(e) => {
-                    if e.starts_with("OTPK id=") || e.starts_with("PQXDH_KEY_UNAVAILABLE") {
-                        prekey_missing.insert(carrier.message_id.clone());
-                    }
-                    last_error = Some(e);
-                }
-            }
-        }
-
-        // The opening the queue asked for ends either way; what differs is the queue.
-        self.opens.end(device);
-        if awaiting_server_key {
-            return ReceivingOpen {
-                opened_device: None,
-                opener_message_id: None,
-                actions: Vec::new(),
-                tried_message_ids: Vec::new(),
-                last_error,
-                awaiting_server_key: true,
-            };
-        }
-        // Nothing opened. What was tried is proven unopenable; the rest cannot open without a
-        // session either. The queue goes, and the writer is told about each message in it — by a
-        // decryption error it can act on, where it used to get a blind END_SESSION.
-        let given_up = self.router.take_pending(device);
-        let mut actions = Vec::new();
-        for message in &given_up {
-            let hint = if prekey_missing.contains(&message.message_id) {
-                DecryptionErrorHint::PrekeyUnavailable
-            } else {
-                DecryptionErrorHint::None
-            };
-            let route = self.reply_route(
-                message.envelope_session.as_deref(),
-                message.sender_certificate.as_ref(),
-                device,
-            );
-            actions.extend(self.decryption_error_for(
-                device,
-                &message.message_id,
-                message.wire.dh_public_key,
-                route,
-                hint,
-            ));
-            // Given up is answered: a redelivery is a duplicate, not a second open or error.
-            actions.push(mark_processed(&message.message_id));
-        }
-        ReceivingOpen {
-            opened_device: None,
-            opener_message_id: None,
-            actions,
-            tried_message_ids: tried,
-            last_error,
-            awaiting_server_key: false,
-        }
-    }
-
-    /// The success half of `open_receiving`.
-    fn receiving_opened(
-        &mut self,
-        device: &str,
-        opener: IncomingMessage,
-        plaintext: Vec<u8>,
-    ) -> ReceivingOpen {
-        let mut actions = Vec::new();
-        self.router.remove_pending(device, &opener.message_id);
-
-        // The opener is a message like any other from here on: recorded as processed, and
-        // answered with what a live decrypt of it would be answered with.
-        let processed = vec![mark_processed(&opener.message_id)];
-        actions.extend(self.decide_actions(
-            RoutingDecision::Decrypted {
-                contact_id: device.to_string(),
-                message_id: opener.message_id.clone(),
-                plaintext,
-                envelope: opener.envelope,
-                actions: processed,
-            },
-            device,
-        ));
-
-        self.opens.end(device);
-        actions.extend(self.after_session_opened(device));
-
-        ReceivingOpen {
-            opened_device: Some(device.to_string()),
-            opener_message_id: Some(opener.message_id),
-            actions,
-            tried_message_ids: Vec::new(),
-            last_error: None,
-            awaiting_server_key: false,
-        }
     }
 
     /// Drop the current ratchet locally, leaving its retired envelope pair and other state.
@@ -835,9 +658,6 @@ impl Orchestrator {
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
-
-/// `NotifyError` code for a decrypt the ratchet refused. The message is the ratchet's own error.
-pub const DECRYPT_FAILED: &str = "decrypt_failed";
 
 #[cfg(test)]
 mod tests;

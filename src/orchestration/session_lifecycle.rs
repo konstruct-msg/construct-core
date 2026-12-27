@@ -1,10 +1,11 @@
 //! The sessions this device holds with each peer device: the current state, the previous ones, and
 //! the envelope keys of both — together with the long-term keys that open new ones.
 //!
-//! It does no I/O: what must be saved is exported, or returned as an [`Action`].
+//! It does no I/O: what must be saved is exported.
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use crate::crypto::SecretBytes;
 use crate::crypto::keys::ClassicKeys;
 use crate::crypto::messaging::double_ratchet::{
     DoubleRatchetSession, DrHealthSnapshot, EncryptedRatchetMessage, PrekeyHeader,
@@ -12,7 +13,6 @@ use crate::crypto::messaging::double_ratchet::{
 use crate::crypto::sealed_sender::book::EnvelopeBook;
 use crate::crypto::suites::classic::ClassicSuiteProvider;
 use crate::limits::MAX_UNANSWERED_HANDSHAKE_AGE_SECS;
-use crate::orchestration::actions::{Action, SecureStoreSlot};
 use crate::orchestration::clock::{Clock, system_clock};
 use crate::utils::diagnostics::id_prefix;
 use crate::wire_payload::WireMessage;
@@ -75,8 +75,8 @@ pub enum RatchetKeyOwner {
 #[derive(Debug, Clone)]
 pub struct DecryptResult {
     pub plaintext: Vec<u8>,
-    /// Actions the platform must execute after successful decryption.
-    pub actions: Vec<Action>,
+    /// The session's record after it, to be saved.
+    pub session: SecretBytes,
 }
 
 // ── SessionLifecycleManager ───────────────────────────────────────────────────
@@ -249,23 +249,16 @@ impl SessionLifecycleManager {
         self.decrypt_ratchet_message(contact_id, &message)
     }
 
-    /// `open_message`, and the save of the advanced session the platform executes.
+    /// `open_message`, and the record of the advanced session.
     pub fn decrypt_message(
         &mut self,
         contact_id: &str,
         wire: &WireMessage,
     ) -> Result<DecryptResult, String> {
-        let plaintext = self.open_message(contact_id, wire)?;
-
-        let session_bytes = self.export_session_bytes_for(contact_id)?;
-        let actions = vec![Action::SaveToSecureStore {
-            slot: SecureStoreSlot::Session {
-                contact_id: contact_id.to_string(),
-            },
-            data: session_bytes.into(),
-        }];
-
-        Ok(DecryptResult { plaintext, actions })
+        Ok(DecryptResult {
+            plaintext: self.open_message(contact_id, wire)?,
+            session: self.export_session_bytes_for(contact_id)?.into(),
+        })
     }
 
     // ── Encrypt ───────────────────────────────────────────────────────────────

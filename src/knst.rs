@@ -68,7 +68,7 @@ impl ContentType {
 
 /// A silent frame other than a call signal, as the platform gets it (`ControlFrameDecrypted`): the
 /// client switches over this instead of keeping its own list of numbers (todo 427).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlType {
     Heartbeat,
     DeliveryReceipt,

@@ -4,7 +4,7 @@
 /// server served it. PQXDH v2 decides from it whether a session may be opened at all
 /// (`pq_prekey_plan`): every Kyber prekey is signed, Ed25519 and hybrid, over
 /// `"KonstruktX3DH-v1" || 0x00 0x11 || created_at (u64 BE) || public`.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct KyberBundleKeys {
     /// Kyber signed prekey (ML-KEM-1024), its id (from 1), signed creation time, signatures.
     pub pre_key_id: Option<u32>,
@@ -25,13 +25,12 @@ pub struct KyberBundleKeys {
 }
 
 /// A peer device's bundle, parsed: what `IncomingEvent::SessionBundleFetched` carries.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone)]
 pub struct SessionBundle {
     pub x3dh: crate::crypto::handshake::x3dh::X3DHPublicKeyBundle,
     pub kyber: KyberBundleKeys,
     /// Set when the bundle's signed prekey is past the age limit: its age, in seconds. The
     /// answer to `OpenSession` decides from it whether to open at risk or refuse
     /// (`handle_session_bundle_fetched`); `None` is a fresh bundle.
-    #[serde(default)]
     pub stale_age_secs: Option<u64>,
 }

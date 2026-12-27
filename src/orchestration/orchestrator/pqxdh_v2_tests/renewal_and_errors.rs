@@ -122,8 +122,8 @@ fn an_unread_message_is_answered_only_to_a_writer_the_server_vouches_for() {
 /// wrote with; she retires the state and resends, and the resend opens a new one Bob reads.
 /// What END_SESSION did, with the state named instead of guessed.
 ///
-/// Mutation: skip `retire_current` in `handle_decryption_error_received` — the resend goes out
-/// on the state Bob cannot read, and this reddens.
+/// Mutations: skip `retire_current` in `answer_decryption_error` — the resend goes out on the state
+/// Bob cannot read; do not save what it retired.
 #[test]
 fn an_unread_message_retires_the_writers_state_and_the_resend_opens_a_new_one() {
     let ((mut alice, alice_id), (mut bob, bob_id)) = named_pair();
@@ -152,6 +152,8 @@ fn an_unread_message_retires_the_writers_state_and_the_resend_opens_a_new_one() 
         "{retired:?}"
     );
     assert!(!alice.has_active_session(&bob_id));
+    // In memory alone, the retired state would be the current one again after a restart.
+    assert!(saves_the_record(&retired, &bob_id), "{retired:?}");
 
     // What the platform does with `ResendMessage` and no session: open by sending.
     if !alice.has_active_session(&bob_id) {

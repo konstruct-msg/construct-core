@@ -14,11 +14,10 @@ use super::PqxdhInput;
 use super::signing::build_prologue;
 use crate::crypto::provider::CryptoProvider;
 use crate::crypto::{SecretBytes, SuiteID};
-use serde::{Deserialize, Serialize};
 
 /// The X25519 half of the keys the initiator fetches for the peer's device. The ML-KEM half is
 /// `orchestration::session_bundle::KyberBundleKeys`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct X3DHPublicKeyBundle {
     /// Identity key, `IK_B`.
     pub identity_public: Vec<u8>,
@@ -36,36 +35,30 @@ pub struct X3DHPublicKeyBundle {
     pub suite_id: SuiteID,
 
     /// One-time prekey, `OPK_B`; absent when the server has none left.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub one_time_prekey_public: Option<Vec<u8>>,
 
     /// Its id, which the first message carries so that the responder can find the key.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub one_time_prekey_id: Option<u32>,
 
     // ---- SPK freshness fields (populated from server bundle, validated before X3DH) ----
     /// Unix timestamp (seconds) when the SPK was uploaded to the server.
     /// 0 = server did not provide this field (legacy); validation is skipped.
-    #[serde(default)]
     pub spk_uploaded_at: u64,
 
     /// Monotonically increasing counter incremented on every RotateSignedPreKey for this device.
     /// Stored locally per contact to detect SPK replay attacks.
     /// 0 = not provided by server (legacy).
-    #[serde(default)]
     pub spk_rotation_epoch: u32,
 
     /// Unix timestamp (seconds) when the Kyber SPK was uploaded.
     /// 0 = not provided or no Kyber keys.
-    #[serde(default)]
     pub kyber_spk_uploaded_at: u64,
 
     /// Monotonically increasing counter for Kyber SPK rotations.
     /// 0 = not provided.
-    #[serde(default)]
     pub kyber_spk_rotation_epoch: u32,
     // `supports_pq_ratchet` was here: the PQ-ratchet suite is mandatory now, and an unsigned flag the server
-    // could drop was the downgrade. Serialized bundles that still carry it are read as before.
+    // could drop was the downgrade.
 }
 
 /// The age of the older-than-allowed signed prekey of a bundle, classical first, or `None` when

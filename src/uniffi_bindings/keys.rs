@@ -1,12 +1,10 @@
-use serde::{Deserialize, Serialize};
-
 use crate::crypto::keys::ClassicKeys;
 
 use super::error::{CryptoError, operation_failed, serialization_failed};
 
 // Registration bundle fields exposed across the UniFFI boundary as raw bytes.
 // Mirrors the UDL `RegistrationBundleFields` dictionary — no base64, no JSON.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct RegistrationBundleFields {
     pub identity_public: Vec<u8>,
     pub signed_prekey_public: Vec<u8>,

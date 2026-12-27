@@ -501,6 +501,51 @@ fn test_session_init_completed_clears_lock() {
     );
 }
 
+/// A record that does not restore opened nothing: said so, and no session is announced.
+///
+/// Mutation: go on after a failed import — this reddens.
+#[test]
+fn a_session_that_does_not_import_is_not_announced() {
+    let mut o = make_orchestrator("alice");
+    let actions = o.handle_event(IncomingEvent::SessionInitCompleted {
+        contact_id: "bob".to_string(),
+        session_data: vec![1, 2, 3],
+    });
+    assert!(
+        matches!(&actions[..], [Action::NotifyError { code, .. }] if code == "session_import_failed"),
+        "{actions:?}"
+    );
+}
+
+/// A send with no session to write on is refused by name: the calls screen reads the code of a
+/// refused call signal.
+///
+/// Mutation: change either code — this reddens.
+#[test]
+fn a_send_that_cannot_be_encrypted_says_which() {
+    let mut o = make_orchestrator("alice");
+    let message = o.handle_event(IncomingEvent::OutgoingMessage {
+        contact_id: "bob".to_string(),
+        message_id: "m1".to_string(),
+        plaintext: vec![1],
+        content_type: 0,
+    });
+    let call = o.handle_event(IncomingEvent::OutgoingCallSignal {
+        contact_id: "bob".to_string(),
+        message_id: "c1".to_string(),
+        proto_bytes: vec![1],
+    });
+    for (actions, expected) in [
+        (message, "OUTGOING_MESSAGE_ENCRYPT_FAILED"),
+        (call, "CALL_SIGNAL_ENCRYPT_FAILED"),
+    ] {
+        assert!(
+            matches!(&actions[..], [Action::NotifyError { code, .. }] if code == expected),
+            "{actions:?}"
+        );
+    }
+}
+
 fn decryption_error_needed(cid: &str) -> RoutingDecision {
     RoutingDecision::DecryptionErrorNeeded {
         contact_id: cid.to_string(),
@@ -520,7 +565,7 @@ fn decryption_error_needed(cid: &str) -> RoutingDecision {
 #[test]
 fn an_unread_message_with_no_error_to_send_is_not_recorded() {
     let mut o = make_orchestrator("alice");
-    let actions = o.decision_to_actions(decryption_error_needed("bob"), "");
+    let actions = o.decision_to_actions(decryption_error_needed("bob"));
     assert!(
         !actions.iter().any(|a| matches!(
             a,
@@ -561,7 +606,7 @@ fn the_platform_restore_keeps_previous_states_and_the_retire() {
 #[test]
 fn a_refused_decrypt_reports_its_cause() {
     let mut o = make_orchestrator("alice");
-    let actions = o.decision_to_actions(decryption_error_needed("bob"), "");
+    let actions = o.decision_to_actions(decryption_error_needed("bob"));
     assert!(
         actions.iter().any(|a| matches!(
             a,
@@ -582,13 +627,10 @@ fn test_message_arriving_during_init_is_reported_queued_not_dropped() {
     let mut o = make_orchestrator("alice");
     assert!(o.opens.begin("bob"));
 
-    let actions = o.decision_to_actions(
-        RoutingDecision::NeedSessionInit {
-            contact_id: "bob".to_string(),
-            queued_count: 2,
-        },
-        "",
-    );
+    let actions = o.decision_to_actions(RoutingDecision::NeedSessionInit {
+        contact_id: "bob".to_string(),
+        queued_count: 2,
+    });
 
     assert!(matches!(
         actions.as_slice(),

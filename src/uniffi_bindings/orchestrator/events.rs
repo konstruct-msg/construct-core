@@ -5,11 +5,13 @@ use super::super::sealed::SenderCertificate;
 use super::OrchestratorCore;
 
 pub use crate::knst::ControlType;
+pub use crate::orchestration::SecureStoreSlot as CfeSecureStoreSlot;
 pub use crate::orchestration::{EnvelopeFacts, MessagePart};
 
-// These are the UDL-exposed counterparts of the Rust-internal
-// `orchestration::IncomingEvent` and `orchestration::Action` enums.
-// They mirror every variant 1:1 so we can convert without heap allocations.
+// Two enums stand beside the core's own because they are not the same:
+// - an event brings a bundle as the server served it, and it is parsed here;
+// - three of the core's actions are carried out by the bindings and never reach a platform, and what
+//   an action saves is wiped in memory until it is handed over, which UDL `bytes` cannot say.
 
 /// Typed platform event — UDL `[Enum] interface CfeIncomingEvent`.
 pub enum CfeIncomingEvent {
@@ -135,25 +137,6 @@ impl CfeIncomingEvent {
                 payload,
                 opened,
             },
-        }
-    }
-}
-
-/// Typed durable slot — UDL `[Enum] interface CfeSecureStoreSlot`.
-///
-/// Mirrors `orchestration::SecureStoreSlot`. The core says what the bytes are; the platform
-/// decides where they live. See that type for why the string key it replaced was a defect.
-pub enum CfeSecureStoreSlot {
-    Session { contact_id: String },
-    OrchestratorState,
-}
-
-impl From<crate::orchestration::SecureStoreSlot> for CfeSecureStoreSlot {
-    fn from(slot: crate::orchestration::SecureStoreSlot) -> Self {
-        use crate::orchestration::SecureStoreSlot as S;
-        match slot {
-            S::Session { contact_id } => Self::Session { contact_id },
-            S::OrchestratorState => Self::OrchestratorState,
         }
     }
 }
@@ -286,7 +269,7 @@ impl CfeAction {
                 envelope,
             },
             SaveToSecureStore { slot, data } => Self::SaveToSecureStore {
-                slot: slot.into(),
+                slot,
                 data: data.into_vec(),
             },
             MarkMessageDelivered { message_id } => Self::MarkMessageDelivered { message_id },
