@@ -1,7 +1,7 @@
 //! Just enough of the protobuf wire format to judge a record, never to decode one into a struct.
 //!
 //! The platform decodes transcript records with its own generated code, straight into its store.
-//! The core needs four things from them: the manifest's version, phase and ids; whether a message
+//! The core needs four things from them: the manifest's version, phase, ids and media size; whether a message
 //! carries a body; the header of a media blob; and that a record is well-formed protobuf at all,
 //! so garbage is refused the same way on every platform. A generated decoder for all of that would
 //! be a second copy of the schema in this crate; this reads fields by number.
@@ -33,6 +33,7 @@ pub(crate) struct ManifestFields {
     pub snapshot_id: Vec<u8>,
     pub user_id: Vec<u8>,
     pub phase: u64,
+    pub media_byte_count: u64,
 }
 
 pub(crate) fn manifest(buf: &[u8]) -> Result<ManifestFields, HistoryFailure> {
@@ -42,9 +43,10 @@ pub(crate) fn manifest(buf: &[u8]) -> Result<ManifestFields, HistoryFailure> {
             (1, Value::Varint(v)) => m.format_version = v,
             (2, Value::Bytes(b)) => m.snapshot_id = b.to_vec(),
             (3, Value::Bytes(b)) => m.user_id = b.to_vec(),
+            (12, Value::Varint(v)) => m.media_byte_count = v,
             (13, Value::Varint(v)) => m.phase = v,
             // A known number with the wrong wire type is not this schema.
-            (1 | 2 | 3 | 13, _) => return Err(HistoryFailure::Malformed),
+            (1 | 2 | 3 | 12 | 13, _) => return Err(HistoryFailure::Malformed),
             _ => {}
         }
     }

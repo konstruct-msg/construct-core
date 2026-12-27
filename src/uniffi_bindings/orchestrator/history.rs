@@ -1,14 +1,15 @@
 use std::sync::Arc;
 
+use crate::crypto::device_certificate::OfferedDevice;
 use crate::history::HistoryFailure;
-use crate::history::file_import::{FileImportError, FileTranscriptImport};
 use crate::history::frames::{KnownKeys, Pin};
-use crate::history::session::Receiver;
+use crate::history::import::{Import, ImportError};
+use crate::history::session::{Receiver, Source};
 use crate::local_store_bindings::LocalStore;
 
 use super::super::error::CryptoError;
 use super::super::history::{
-    HistoryError, HistoryFileImport, HistoryFileImportError, HistoryKeySource, HistoryPeerKeys,
+    HistoryError, HistoryImport, HistoryImportError, HistoryKeySource, HistoryPeerKeys, HistoryPin,
     HistoryReceiver, HistorySender, history_user_id,
 };
 
@@ -62,37 +63,44 @@ impl OrchestratorCore {
         user_id: Vec<u8>,
         from_file: bool,
     ) -> Arc<HistoryReceiver> {
-        use crate::history::session::Source;
-        let source = if from_file {
-            Source::File
-        } else {
-            Source::Nearby
-        };
         // A malformed id cannot match any stream; the receiver refuses it at the first check
         // that reads it rather than here, so this constructor cannot fail.
         let user_id: [u8; 16] = user_id.try_into().unwrap_or([0; 16]);
-        Arc::new(HistoryReceiver::new(self, source, user_id))
+        Arc::new(HistoryReceiver::new(self, source(from_file), user_id))
     }
 
-    /// Start a stream bound to an existing store, the current account and its Flow A QR pin.
+    /// Start receiving one transfer into `store`. Nothing is written until `accept_sender`
+    /// believed the device it comes from.
     ///
     /// # Errors
-    /// The account or fingerprint has the wrong length, the fingerprint is absent, or the
-    /// store was wiped. No records can be written until `accept_source` verifies the header.
-    pub fn history_import_file(
+    /// The account, the pin or the media key has the wrong length, or the store was wiped.
+    pub fn history_import(
         self: Arc<Self>,
         store: Arc<LocalStore>,
         user_id: Vec<u8>,
-        qr_fingerprint: Option<Vec<u8>>,
+        from_file: bool,
+        pin: HistoryPin,
+        media_key: Vec<u8>,
+        forbidden_cache: Option<String>,
         now_ms: i64,
-    ) -> Result<Arc<HistoryFileImport>, HistoryFileImportError> {
-        Ok(Arc::new(HistoryFileImport::new(
+    ) -> Result<Arc<HistoryImport>, HistoryImportError> {
+        Ok(Arc::new(HistoryImport::new(
             self,
             store,
-            user_id,
-            qr_fingerprint,
+            history_user_id(user_id)?,
+            source(from_file),
+            pin,
+            (media_key, forbidden_cache),
             now_ms,
         )?))
+    }
+}
+
+fn source(from_file: bool) -> Source {
+    if from_file {
+        Source::File
+    } else {
+        Source::Nearby
     }
 }
 
@@ -107,12 +115,12 @@ impl HistoryKeySource for OrchestratorCore {
         receiver.accept(&*orch, known, pin)
     }
 
-    fn accept_file(
+    fn accept_import(
         &self,
-        state: &mut FileTranscriptImport,
-        known: &KnownKeys,
-    ) -> Result<(), FileImportError> {
+        state: &mut Import,
+        account: &[OfferedDevice<'_>],
+    ) -> Result<Option<Vec<u8>>, ImportError> {
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        state.accept_source(&*orch, known)
+        state.accept_sender(&*orch, account)
     }
 }

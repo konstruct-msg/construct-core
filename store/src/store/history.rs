@@ -1,10 +1,10 @@
 //! One transaction for a verified history batch. The core decodes and projects outside the
 //! database; the batch reads and merges the current rows and notifies only after committing.
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, Transaction};
 
 use crate::error::Result;
-use crate::model::{CallRecord, Contact, Message, PeerDevice, Reaction};
+use crate::model::{CallRecord, Contact, Message, Reaction};
 use crate::observer::Table;
 
 use super::Store;
@@ -130,7 +130,8 @@ impl HistoryBatch<'_> {
     }
 
     /// Insert a message with the receiver's chat id. A held message is left unchanged, even if the
-    /// input claims it belongs to a different peer; a duplicate never creates a chat.
+    /// input claims it belongs to a different peer; a duplicate never creates a chat. The chat the
+    /// message went into, or `None` for one held already.
     ///
     /// # Errors
     /// The message or its parent rows could not be stored.
@@ -139,23 +140,24 @@ impl HistoryBatch<'_> {
         peer_id: &str,
         mut message: Message,
         search_text: Option<&str>,
-    ) -> Result<bool> {
+    ) -> Result<Option<String>> {
         let held: bool = self.tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ?1)",
             [&message.id],
             |row| row.get(0),
         )?;
         if held {
-            return Ok(false);
+            return Ok(None);
         }
         let (chat_id, past) = self.chat_of(peer_id, false)?;
         message.chat_id = chat_id;
         message.past_account = past.then(|| peer_id.to_owned());
         let inserted = insert_message_in(&self.tx, &message, search_text)?;
-        if inserted {
-            self.messages.push(message.id);
+        if !inserted {
+            return Ok(None);
         }
-        Ok(inserted)
+        self.messages.push(message.id);
+        Ok(Some(message.chat_id))
     }
 
     /// Attach only to a message in this transaction, including a legacy message whose id was
@@ -192,23 +194,10 @@ impl HistoryBatch<'_> {
         Ok(HistoryReaction::Inserted)
     }
 
-    /// Compare a history hint with the existing cache, without writing or granting trust.
-    /// Android also uses this table as a send target set; the snapshot must not seed it.
-    ///
-    /// # Errors
-    /// The device mapping could not be read.
-    pub fn matches_device_hint(&self, hint: &PeerDevice) -> Result<bool> {
-        Ok(self.tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM peer_devices
-             WHERE device_id = ?1 AND account_id = ?2 AND identity_key = ?3)",
-            params![hint.device_id, hint.account_id, hint.identity_key],
-            |row| row.get(0),
-        )?)
-    }
-
     /// Insert a call in the application's call log without replacing a held call. The matching
     /// rule mirrors the chat's call lookup, which compares ids case-insensitively. A new row uses
-    /// the receiver's current contact name and does not announce a call or add a transcript bubble.
+    /// the receiver's current contact name and does not announce a call; its row in the conversation
+    /// is a message of its own.
     ///
     /// # Errors
     /// The call or its contact name could not be read or the call could not be stored.

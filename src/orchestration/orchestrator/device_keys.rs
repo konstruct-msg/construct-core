@@ -319,6 +319,14 @@ impl Orchestrator {
 }
 
 impl DeviceKeys for Orchestrator {
+    fn judge_account(
+        &self,
+        trusted: &[String],
+        account: &[crate::crypto::device_certificate::OfferedDevice<'_>],
+    ) -> Vec<crate::crypto::device_certificate::DeviceVerdict> {
+        self.judge_peer_devices(trusted, account)
+    }
+
     fn identity_public(&self) -> Result<[u8; 32], HistoryFailure> {
         self.lifecycle
             .keys()

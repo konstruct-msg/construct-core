@@ -268,6 +268,28 @@ pub fn import_call(record: &[u8], peer_name: &str, now_ms: i64) -> Result<CallRe
     })
 }
 
+/// The conversation's row of a call: one per call, named by it (`call-<call id>`), at the time it
+/// started. The row says nothing itself: what the call was is read from the log. iOS
+/// `CallTranscript.row`.
+pub fn call_message(c: &CallRecord, own_account_id: &str) -> Message {
+    let outgoing = c.direction == call::OUTGOING;
+    let (own, peer) = (own_account_id.to_owned(), c.peer_user_id.clone());
+    let (from_user_id, to_user_id) = if outgoing { (own, peer) } else { (peer, own) };
+    let id = format!("call-{}", c.id.to_lowercase());
+    let timestamp = c.started_at.or(c.ended_at).unwrap_or(0);
+    Message {
+        order_key: payload::local_order_key(timestamp, &id),
+        id,
+        from_user_id,
+        to_user_id,
+        is_sent_by_me: outgoing,
+        timestamp,
+        content_type: payload::CONTENT_TYPE_CALL,
+        delivery_status: DELIVERED,
+        ..Default::default()
+    }
+}
+
 // MARK: - Export
 
 pub fn export_contact(c: &Contact) -> Vec<u8> {
@@ -303,7 +325,7 @@ pub enum MessageExport {
         record: Vec<u8>,
         media: Vec<MediaRef>,
     },
-    /// A control row (a session signal, a profile carrier): not transcript.
+    /// A control row (a session signal, a profile carrier) or a call's: not transcript.
     Control,
     /// No body — a message this device never read.
     Empty,
@@ -311,8 +333,21 @@ pub enum MessageExport {
     Legacy,
 }
 
-/// Content types of rows that are not transcript (iOS `MessageContentType.isEphemeral`).
-const CONTROL_CONTENT_TYPES: [i16; 4] = [1, 10, 11, 12];
+/// Content types of rows that are not transcript (iOS `MessageContentType.isEphemeral`), and a
+/// call's row: the call travels as its log entry, and Android keeps the words "Missed call" in the
+/// row, which would arrive as a text message.
+const CONTROL_CONTENT_TYPES: [i16; 5] = [1, payload::CONTENT_TYPE_CALL, 10, 11, 12];
+
+/// A stored body as a record's; `None` for one from before CTM1.
+pub(super) fn body_of(stored: &[u8]) -> Option<MessageBody> {
+    Some(match Payload::decode(stored) {
+        Payload::Text(s) => MessageBody::Content(records::text_content(s)),
+        Payload::MessageContent(b) => MessageBody::Content(b.to_vec()),
+        Payload::MediaAlbum(b) => MessageBody::Album(b.to_vec()),
+        Payload::Profile(b) => MessageBody::Profile(b.to_vec()),
+        Payload::Legacy(_) => return None,
+    })
+}
 
 /// A row as a record. A side whose stored id is not an account id is the one the row's role
 /// names: ours for a sent row, the chat's peer (`chat_peer_id`) for a received one — older iOS
@@ -329,12 +364,8 @@ pub fn export_message(
     if m.body.is_empty() {
         return MessageExport::Empty;
     }
-    let body = match Payload::decode(&m.body) {
-        Payload::Text(s) => MessageBody::Content(records::text_content(s)),
-        Payload::MessageContent(b) => MessageBody::Content(b.to_vec()),
-        Payload::MediaAlbum(b) => MessageBody::Album(b.to_vec()),
-        Payload::Profile(b) => MessageBody::Profile(b.to_vec()),
-        Payload::Legacy(_) => return MessageExport::Legacy,
+    let Some(body) = body_of(&m.body) else {
+        return MessageExport::Legacy;
     };
     let chat_peer_id = m.past_account.as_deref().or(chat_peer_id);
     let side = |stored: &str, ours: bool| {
@@ -639,7 +670,7 @@ mod tests {
             records::text_content("hello"),
             [0x0a, 0x07, 0x0a, 0x05, b'h', b'e', b'l', b'l', b'o']
         );
-        for control in [1, 10, 11, 12] {
+        for control in [1, payload::CONTENT_TYPE_CALL, 10, 11, 12] {
             row.content_type = control;
             assert_eq!(export_message(&row, OWN, None), MessageExport::Control);
         }

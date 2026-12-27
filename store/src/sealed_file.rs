@@ -170,8 +170,9 @@ pub struct SealedMediaFile {
 }
 
 impl SealedMediaFile {
-    /// Start `database_dir/media/<id>`. `forbidden_cache` is Android's `filesDir/media`; the file
-    /// is refused when it would land in that directory, including through a symlink.
+    /// Start `database_dir/media/<id>`. `forbidden_cache` is Android's `filesDir/media`, `None`
+    /// elsewhere; the file is refused when it would land in that directory, including through a
+    /// symlink.
     ///
     /// # Errors
     /// The id or key is unusable, the destination is the legacy cache, a finished file is already
@@ -180,10 +181,12 @@ impl SealedMediaFile {
         database_dir: &Path,
         media_id: &str,
         key: &[u8],
-        forbidden_cache: &Path,
+        forbidden_cache: Option<&Path>,
     ) -> Result<Self, SealError> {
         let final_path = sealed_media_path(database_dir, media_id)?;
-        if collides_with_cache(&final_path, forbidden_cache, media_id)? {
+        if let Some(cache) = forbidden_cache
+            && collides_with_cache(&final_path, cache, media_id)?
+        {
             return Err(SealError::LegacyCache);
         }
         let dir = final_path.parent().ok_or(SealError::BadId)?;
@@ -228,14 +231,13 @@ impl SealedMediaFile {
         file.write_all(&tail)?;
         file.sync_all()?;
         self.file.take();
-        match fs::hard_link(&self.part, &self.final_path) {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                return Err(SealError::AlreadyPresent);
-            }
-            other => other?,
+        // Not a hard link, which would refuse a file that is there by itself: Android lets no app
+        // make one.
+        if self.final_path.exists() {
+            return Err(SealError::AlreadyPresent);
         }
+        fs::rename(&self.part, &self.final_path)?;
         self.committed = true;
-        let _ = fs::remove_file(&self.part);
         Ok(())
     }
 }
@@ -742,16 +744,16 @@ mod tests {
         std::os::unix::fs::symlink(&files_dir, &linked).unwrap();
 
         assert!(matches!(
-            SealedMediaFile::begin(&files_dir, ID, &KEY, &cache),
+            SealedMediaFile::begin(&files_dir, ID, &KEY, Some(&cache)),
             Err(SealError::LegacyCache)
         ));
         assert!(matches!(
-            SealedMediaFile::begin(&linked, ID, &KEY, &cache),
+            SealedMediaFile::begin(&linked, ID, &KEY, Some(&cache)),
             Err(SealError::LegacyCache)
         ));
         assert!(sealed_media_path(&store_dir, "../escape").is_err());
 
-        let mut writer = SealedMediaFile::begin(&store_dir, ID, &KEY, &cache).unwrap();
+        let mut writer = SealedMediaFile::begin(&store_dir, ID, &KEY, Some(&cache)).unwrap();
         writer.push(b"cleartext-must-not-hit-disk").unwrap();
         drop(writer);
         let media = store_dir.join(MEDIA_DIR);
@@ -778,7 +780,7 @@ mod tests {
         fs::create_dir_all(&cache).unwrap();
         let mut clear = b"cleartext-must-not-hit-disk-".to_vec();
         clear.resize(CHUNK_LEN + 1, 0xCD);
-        let mut writer = SealedMediaFile::begin(&store_dir, ID, &KEY, &cache).unwrap();
+        let mut writer = SealedMediaFile::begin(&store_dir, ID, &KEY, Some(&cache)).unwrap();
         for piece in clear.chunks(4096) {
             writer.push(piece).unwrap();
         }
@@ -801,13 +803,13 @@ mod tests {
         }
         assert_eq!(opened, clear);
         assert!(matches!(
-            SealedMediaFile::begin(&store_dir, ID, &KEY, &cache),
+            SealedMediaFile::begin(&store_dir, ID, &KEY, Some(&cache)),
             Err(SealError::AlreadyPresent)
         ));
         assert_eq!(fs::read(&path).unwrap(), bytes, "the first file stays");
 
         let other = "00000000-0000-4000-8000-000000000079";
-        let mut raced = SealedMediaFile::begin(&store_dir, other, &KEY, &cache).unwrap();
+        let mut raced = SealedMediaFile::begin(&store_dir, other, &KEY, Some(&cache)).unwrap();
         let raced_path = sealed_media_path(&store_dir, other).unwrap();
         fs::write(&raced_path, b"held-local-file").unwrap();
         raced.push(b"imported").unwrap();
@@ -821,7 +823,7 @@ mod tests {
         let store_dir = root.path().join("db");
         let cache = root.path().join("files/media");
         fs::create_dir_all(&cache).unwrap();
-        let mut writer = SealedMediaFile::begin(&store_dir, ID, &KEY, &cache).unwrap();
+        let mut writer = SealedMediaFile::begin(&store_dir, ID, &KEY, Some(&cache)).unwrap();
         writer.push(b"kept").unwrap();
         writer.commit().unwrap();
         let part = store_dir.join(MEDIA_DIR).join(format!(".{ID}{PART_MARK}"));
@@ -871,7 +873,7 @@ mod tests {
         let store_dir = root.path().join("db");
         let cache = root.path().join("files").join(MEDIA_DIR);
         fs::create_dir_all(&cache).unwrap();
-        let writer = SealedMediaFile::begin(&store_dir, ID, &KEY, &cache).unwrap();
+        let writer = SealedMediaFile::begin(&store_dir, ID, &KEY, Some(&cache)).unwrap();
         writer.commit().unwrap();
         let path = sealed_media_path(&store_dir, ID).unwrap();
         assert_eq!(fs::read(&path).unwrap().len(), HEADER_LEN + TAG_LEN);
@@ -919,7 +921,7 @@ mod tests {
         );
         assert_eq!(fs::read(&legacy).unwrap(), b"server-blob");
 
-        let mut writer = SealedMediaFile::begin(&store_dir, ID, &KEY, &cache).unwrap();
+        let mut writer = SealedMediaFile::begin(&store_dir, ID, &KEY, Some(&cache)).unwrap();
         writer.push(b"konstruct").unwrap();
         writer.commit().unwrap();
         let path = sealed_media_path(&store_dir, ID).unwrap();

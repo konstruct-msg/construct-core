@@ -76,6 +76,16 @@ pub struct OfferedPeerDevice {
     pub certificate: Option<Vec<u8>>,
 }
 
+impl OfferedPeerDevice {
+    pub(super) fn view(&self) -> crate::crypto::device_certificate::OfferedDevice<'_> {
+        crate::crypto::device_certificate::OfferedDevice {
+            device_id: &self.device_id,
+            keys: self.keys.view(),
+            certificate: self.certificate.as_deref(),
+        }
+    }
+}
+
 pub enum PeerDeviceVerdict {
     Pinned,
     FirstOfAccount,

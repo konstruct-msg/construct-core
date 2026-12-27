@@ -2487,10 +2487,12 @@ interface OrchestratorCore {
     [Self=ByArc]
     HistoryReceiver history_receive(bytes user_id, boolean from_file);
 
-    /// Apply a file only after Flow A. A missing QR fingerprint is an error, not a directory-only
-    /// fallback. `store` must be the current account's already opened local store.
-    [Throws=HistoryFileImportError]
-    HistoryFileImport history_import_file(LocalStore store, bytes user_id, bytes? qr_fingerprint, i64 now_ms);
+    /// Receive history into `store`, the current account's open store: transcript, calls and
+    /// media, over the local network or from a file. `pin` is what this device keeps of the link.
+    /// `media_key` seals the media, `media/<id>` beside the store's file (`open_local_media` reads
+    /// them); `forbidden_cache` is Android's `filesDir/media`, null elsewhere.
+    [Self=ByArc, Throws=HistoryImportError]
+    HistoryImport history_import(LocalStore store, bytes user_id, boolean from_file, HistoryPin pin, bytes media_key, string? forbidden_cache, i64 now_ms);
 
     // High-level helpers to avoid duplicating message construction in every client.
     // These match the domain-separated formats used for SPK/Kyber-SPK hybrid signatures
@@ -2816,35 +2818,42 @@ interface HistorySender {
     bytes finish();
 };
 
-/// One verified CTHF transcript import into an existing store. No media writes.
-interface HistoryFileImport {
-    /// Read at most this many bytes. Zero while waiting for keys or after protocol EOF.
-    [Throws=HistoryFileImportError]
+/// One incoming history transfer. Read `need()` bytes, `feed` them, act on the status. The import
+/// only adds: nothing held is replaced, and the stream cursor and unread counts stay.
+interface HistoryImport {
+    /// Read at most this many bytes. Zero while waiting for the sender and after the end.
+    [Throws=HistoryImportError]
     u32 need();
-    /// Apply verified batches. After Done, passing any trailing byte is an error.
-    [Throws=HistoryFileImportError]
+    /// Writes what the block completed. An error stops the import; what earlier blocks wrote stays,
+    /// and a new import of the same transfer adds the rest.
+    [Throws=HistoryImportError]
     HistoryStatus feed(bytes data);
-    /// After AwaitKeys: the requested device's public keys from the current account's directory.
-    [Throws=HistoryFileImportError]
-    void accept_source(HistoryKnownKeys known);
-    /// Call only at actual EOF. A truncated or otherwise failed file cannot finish successfully.
-    [Throws=HistoryFileImportError]
-    HistoryFileImportSummary end_of_input();
-    /// Counts for already committed batches, even on a stopped import.
-    HistoryFileImportSummary summary();
+    /// After `AwaitKeys`: every device the directory lists for our account, certificates included
+    /// (fetched without consuming one-time prekeys). The core believes the device the QR pinned,
+    /// or one a certificate leads to from it or from this device. Returns the reply to write back
+    /// over the network; nothing for a file or a skip.
+    [Throws=HistoryImportError]
+    bytes? accept_sender(sequence<OfferedPeerDevice> account);
+    /// After `Done` or `Skipped`, at the actual end of the input. A transfer cut short is an error;
+    /// call it when the person cancels too: it drops the half of a file in progress.
+    [Throws=HistoryImportError]
+    HistoryImportSummary end_of_input();
+    /// What is written so far, on a stopped import too.
+    HistoryImportSummary summary();
 };
 
 [Error]
-interface HistoryFileImportError {
+interface HistoryImportError {
     Protocol(HistoryError reason);
-    MediaUnsupported();
-    UnsupportedRecord(u8 record_type);
+    /// Our account lists no device with the id the transfer names.
+    UnknownSender();
     StoreClosed();
+    /// The store or a media file could not be written: most likely the disk is full.
     Storage();
     Stopped();
 };
 
-dictionary HistoryFileImportSummary {
+dictionary HistoryImportSummary {
     u64 messages_added;
     u64 messages_kept;
     u64 records_skipped;
@@ -2853,9 +2862,18 @@ dictionary HistoryFileImportSummary {
     u64 reactions_missing_message;
     u64 calls_added;
     u64 calls_kept;
-    u64 device_hints_matched;
-    u64 device_hints_unmatched;
-    u64 device_hints_invalid;
+    u64 media_added;
+    u64 media_kept;
+    u64 media_refused;
+    u64 media_bytes_total;
+    u64 media_bytes_received;
+    /// This transfer is the transcript alone: keep listening, its media come in the next one.
+    boolean media_follows;
+    /// The chats that got a message or a call. Set the preview of each from its last message, and
+    /// index the media (`unindexed_media_messages`), on a stopped import too.
+    sequence<string> chats;
+    /// Set by `end_of_input`: keep it as this device's `HistoryPin.Fingerprint`.
+    bytes? sender_fingerprint;
 };
 
 /// A CTS1 file beside the database. Dropping it closes the file; it does not delete it.

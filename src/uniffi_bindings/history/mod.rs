@@ -1,18 +1,19 @@
 use std::sync::{Arc, Mutex};
 
-use crate::history::file_import::{FileImportError, FileTranscriptImport};
+use crate::crypto::device_certificate::OfferedDevice;
 use crate::history::frames::Pin;
+use crate::history::import::{Import, ImportError};
 use crate::history::media_gate::Gated;
 use crate::history::session::Receiver;
 
-mod file_import;
+mod import;
 mod projection;
 
 pub use crate::history::HistoryFailure as HistoryError;
-pub use crate::history::file_import::FileImportSummary as HistoryFileImportSummary;
 pub use crate::history::frames::KnownKeys as HistoryKnownKeys;
+pub use crate::history::import::ImportSummary as HistoryImportSummary;
 pub use crate::history::media_gate::MediaRefusal as HistoryMediaRefusal;
-pub use file_import::{HistoryFileImport, HistoryFileImportError};
+pub use import::{HistoryImport, HistoryImportError};
 pub use projection::*;
 
 /// Source acceptance borrows the device's keys under the orchestrator's lock. The receive
@@ -25,11 +26,11 @@ pub(super) trait HistoryKeySource: Send + Sync {
         pin: &Pin,
     ) -> Result<Option<Vec<u8>>, HistoryError>;
 
-    fn accept_file(
+    fn accept_import(
         &self,
-        state: &mut FileTranscriptImport,
-        known: &HistoryKnownKeys,
-    ) -> Result<(), FileImportError>;
+        state: &mut Import,
+        account: &[OfferedDevice<'_>],
+    ) -> Result<Option<Vec<u8>>, ImportError>;
 }
 
 pub(super) fn history_user_id(user_id: Vec<u8>) -> Result<[u8; 16], HistoryError> {
@@ -64,6 +65,20 @@ pub enum HistoryPin {
     Fingerprint { fingerprint: Vec<u8> },
     BundleOnly,
     Absent,
+}
+
+impl HistoryPin {
+    fn into_core(self) -> Result<Pin, HistoryError> {
+        Ok(match self {
+            Self::Fingerprint { fingerprint } => Pin::Fingerprint(
+                fingerprint
+                    .try_into()
+                    .map_err(|_| HistoryError::QrPinMismatch)?,
+            ),
+            Self::BundleOnly => Pin::BundleOnly,
+            Self::Absent => Pin::Absent,
+        })
+    }
 }
 
 pub struct HistoryRecordOut {
@@ -273,15 +288,7 @@ impl HistoryReceiver {
         known: HistoryKnownKeys,
         pin: HistoryPin,
     ) -> Result<Option<Vec<u8>>, HistoryError> {
-        let pin = match pin {
-            HistoryPin::Fingerprint { fingerprint } => Pin::Fingerprint(
-                fingerprint
-                    .try_into()
-                    .map_err(|_| HistoryError::QrPinMismatch)?,
-            ),
-            HistoryPin::BundleOnly => Pin::BundleOnly,
-            HistoryPin::Absent => Pin::Absent,
-        };
+        let pin = pin.into_core()?;
         let mut receiver = self.lock();
         self.keys.accept_transfer(&mut receiver, &known, &pin)
     }

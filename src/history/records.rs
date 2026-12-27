@@ -429,6 +429,48 @@ fn voice_ref(buf: &[u8]) -> Option<MediaRef> {
     })
 }
 
+/// The words a person wrote in a body: a text, or the caption of a media message. What search
+/// finds the message by; `None` for a voice note, a sticker, a profile and an empty caption.
+pub fn words(body: &MessageBody) -> Option<String> {
+    let said = match body {
+        MessageBody::Album(b) => string_field(b, ALBUM_CAPTION),
+        MessageBody::Content(b) => content_words(b),
+        MessageBody::Profile(_) => None,
+    };
+    said.filter(|s| !s.trim().is_empty())
+}
+
+const TEXT_TEXT: u32 = 1;
+const MEDIA_CAPTION: u32 = 11;
+const ALBUM_CAPTION: u32 = 2;
+
+fn content_words(buf: &[u8]) -> Option<String> {
+    let mut said = None;
+    for field in wire::fields(buf) {
+        match field.ok()? {
+            (1, Value::Bytes(b)) => said = string_field(b, TEXT_TEXT),
+            (2, Value::Bytes(b)) => said = string_field(b, MEDIA_CAPTION),
+            (10, Value::Bytes(b)) => said = string_field(b, ALBUM_CAPTION),
+            // Another case of the `content` oneof (1–11), set after: the last one wins.
+            (1..=11, _) => said = None,
+            _ => {}
+        }
+    }
+    said
+}
+
+fn string_field(buf: &[u8], number: u32) -> Option<String> {
+    let mut found = None;
+    for field in wire::fields(buf) {
+        if let (n, Value::Bytes(b)) = field.ok()?
+            && n == number
+        {
+            found = Some(std::str::from_utf8(b).ok()?.to_owned());
+        }
+    }
+    found
+}
+
 // MARK: - Account ids
 
 /// A 16-byte UUID as the dashed lowercase text the stores key accounts by.
@@ -471,6 +513,44 @@ pub fn raw(dashed: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The words of a body are its text or its caption, of the case that counts: the last one.
+    /// Blank words are none. Mutation: read the first case, or a neighbouring field.
+    #[test]
+    fn the_words_of_a_body_are_its_text_or_caption() {
+        let field = |number: u32, inner: &[u8]| {
+            let mut w = FieldWriter::default();
+            w.always_bytes(number, inner);
+            w.out
+        };
+        let content = |cases: &[Vec<u8>]| words(&MessageBody::Content(cases.concat()));
+        let text = field(1, &field(1, b"said"));
+        // A file name (7) is no caption (11).
+        let media = [field(7, b"cat.jpg"), field(11, b"shown")].concat();
+        // The caption of an item is not the album's, and a quote (3) is another's words.
+        let album = [
+            field(1, &field(11, b"item")),
+            field(2, b"together"),
+            field(3, b"quoted"),
+        ]
+        .concat();
+        let voice = field(6, &field(6, b"audio/m4a|id"));
+        let said = |s: &str| Some(s.to_owned());
+
+        assert_eq!(content(std::slice::from_ref(&text)), said("said"));
+        assert_eq!(content(&[field(2, &media)]), said("shown"));
+        assert_eq!(content(&[field(10, &album)]), said("together"));
+        assert_eq!(words(&MessageBody::Album(album)), said("together"));
+        assert_eq!(content(&[text.clone(), field(2, &media)]), said("shown"));
+        assert_eq!(content(&[text.clone(), voice.clone()]), None);
+        // Formatting (21) stands beside the content.
+        let formatted = [text, vec![0xaa, 0x01, 0x00]];
+        assert_eq!(content(&formatted), said("said"));
+        assert_eq!(content(&[voice]), None);
+        assert_eq!(content(&[field(1, &field(1, b" \n"))]), None);
+        assert_eq!(content(&[field(1, &[0x0a, 0x05, b'x'])]), None, "cut short");
+        assert_eq!(words(&MessageBody::Profile(field(1, b"name"))), None);
+    }
 
     /// A true flag reads back true. Mutation: `v != 0` → `v == 0` for the sharing flags and the
     /// call's direction.
