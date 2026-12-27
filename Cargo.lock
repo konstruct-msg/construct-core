@@ -565,7 +565,7 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
 name = "construct-core"
-version = "0.129.0"
+version = "0.130.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "argon2",
@@ -589,6 +589,7 @@ dependencies = [
  "openmls",
  "openmls_basic_credential",
  "openmls_rust_crypto 0.5.1",
+ "openmls_traits 0.5.0",
  "rand 0.8.6",
  "rand_core 0.6.4",
  "rmp-serde",

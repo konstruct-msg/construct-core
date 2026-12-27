@@ -17,6 +17,7 @@
 //!   client does the same.
 
 use crate::byte_reader::{ByteReader, CutShort};
+use crate::uuid;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -112,7 +113,7 @@ impl Invite {
         };
         let mut invite = Self {
             v: VERSION,
-            jti: random_uuid(),
+            jti: uuid::to_text(&uuid::random()),
             uuid: user_id.to_lowercase(),
             device_id,
             server: normalize_server(server),
@@ -278,8 +279,8 @@ pub fn decode(data: &[u8]) -> Result<Invite> {
     if v != VERSION {
         return Err(version_error(v));
     }
-    let jti = uuid_string(r.take(16)?);
-    let uuid = uuid_string(r.take(16)?);
+    let jti = uuid::to_text(&r.array()?);
+    let uuid = uuid::to_text(&r.array()?);
     let device_id = hex::encode(r.take(DEVICE_ID_LEN)?);
     let ts = i64::try_from(u64::from_be_bytes(r.array()?))
         .map_err(|_| InviteError::Malformed("timestamp"))?;
@@ -373,27 +374,6 @@ fn uuid_bytes(s: &str) -> Option<[u8; 16]> {
         return None;
     }
     hex::decode(hex).ok()?.try_into().ok()
-}
-
-fn uuid_string(b: &[u8]) -> String {
-    let h = hex::encode(b);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    )
-}
-
-fn random_uuid() -> String {
-    use rand::RngCore as _;
-    let mut b = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut b);
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    uuid_string(&b)
 }
 
 fn utf8(b: &[u8], field: &'static str) -> Result<String> {

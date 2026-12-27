@@ -1,4 +1,4 @@
-use crate::group::{MemberAddition, MlsError};
+use crate::group::{InviteAcceptance, InvitedDevice, MemberAddition, MlsError};
 
 /// UniFFI wrapper around `group::MlsStore` (Mutex for the &self interface,
 /// same pattern as OrchestratorCore).
@@ -24,6 +24,14 @@ impl MlsStore {
         self.lock().generate_key_package()
     }
 
+    pub fn accept_invite(
+        &self,
+        group_id: Vec<u8>,
+        invite_id: Vec<u8>,
+    ) -> Result<InviteAcceptance, MlsError> {
+        self.lock().accept_invite(&group_id, &invite_id)
+    }
+
     pub fn create_group(&self) -> Result<Vec<u8>, MlsError> {
         self.lock().create_group()
     }
@@ -40,16 +48,24 @@ impl MlsStore {
         self.lock().decrypt(&group_id, &ciphertext)
     }
 
-    pub fn add_member(
+    pub fn add_members(
         &self,
         group_id: Vec<u8>,
-        key_package: Vec<u8>,
+        devices: Vec<InvitedDevice>,
     ) -> Result<MemberAddition, MlsError> {
-        self.lock().add_member(&group_id, &key_package)
+        self.lock().add_members(&group_id, &devices)
     }
 
     pub fn remove_member(&self, group_id: Vec<u8>, leaf_index: u32) -> Result<Vec<u8>, MlsError> {
         self.lock().remove_member(&group_id, leaf_index)
+    }
+
+    pub fn confirm_commit(&self, group_id: Vec<u8>, epoch: u64) -> Result<(), MlsError> {
+        self.lock().confirm_commit(&group_id, epoch)
+    }
+
+    pub fn discard_commit(&self, group_id: Vec<u8>, epoch: u64) -> Result<(), MlsError> {
+        self.lock().discard_commit(&group_id, epoch)
     }
 
     pub fn leave_group(&self, group_id: Vec<u8>) -> Result<Vec<u8>, MlsError> {

@@ -25,6 +25,15 @@ pub enum MlsError {
     #[error("commit error: {0}")]
     CommitError(String),
 
+    /// Somebody was put into the group, or this device was, without having agreed to this group.
+    #[error("no consent: {0}")]
+    NoConsent(String),
+
+    /// This device's own commit still waits for the server's answer (`confirm_commit`,
+    /// `discard_commit`).
+    #[error("a commit of ours waits for the server's answer")]
+    CommitPending,
+
     /// Message encryption or decryption failed.
     #[error("encryption/decryption error: {0}")]
     EncryptionError(String),
