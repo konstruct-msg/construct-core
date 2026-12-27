@@ -11,11 +11,13 @@
 //! | membership | the device's hybrid key | this is my account |
 //! | root | the recovery phrase | this key belongs to this address |
 //!
-//! Whom to believe is decided in [`trust`]. The key changes only with the twelve words, and then
+//! Whom to believe is decided in [`trust`]; how a device comes by the key and what it does with it,
+//! in [`held`]. The key changes only with the twelve words, and then
 //! its **generation** goes up by one; a lower one is never taken back.
 //!
 //! Decision: `construct-docs/decisions/the-account-key-is-made-passed-and-replaced.md`.
 
+pub mod held;
 pub mod trust;
 
 use construct_server_trust::account_key as format;
@@ -24,7 +26,6 @@ use rand::RngCore;
 use rand::rngs::OsRng;
 
 use super::device_certificate::{DeviceKeys, check_keys};
-use crate::cfe::{self, CfeAccountKeyV1, CfeError, CfeMessageType};
 use crate::crypto::{Error, Result, SecretBytes, hybrid_signature, recovery};
 
 /// Ed25519 seed (32) ‖ ML-DSA-65 seed (32): the whole secret, and all that is stored or passed on.
@@ -83,22 +84,6 @@ impl AccountKey {
         check_keys(device).map_err(|_| Error::InvalidInput("device keys do not hold".into()))?;
         let message = device_message(account_id, self.generation, device)?;
         hybrid_signature::sign(&keypair(&self.seeds)?.0, &message)
-    }
-
-    pub fn export_cfe(&self) -> std::result::Result<Vec<u8>, CfeError> {
-        cfe::encode(
-            CfeMessageType::AccountKey,
-            &CfeAccountKeyV1 {
-                generation: self.generation,
-                seeds: self.seeds.clone(),
-            },
-        )
-    }
-
-    pub fn import_cfe(data: &[u8]) -> Result<Self> {
-        let record = cfe::decode_as::<CfeAccountKeyV1>(data, CfeMessageType::AccountKey)
-            .map_err(|e| Error::Serialization(e.to_string()))?;
-        Self::from_seeds(record.generation, record.seeds)
     }
 }
 
