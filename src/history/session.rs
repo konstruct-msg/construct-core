@@ -610,6 +610,8 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "store")]
+    mod export;
+    #[cfg(feature = "store")]
     mod import;
 
     use super::*;

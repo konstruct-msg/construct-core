@@ -1,9 +1,9 @@
 //! History transfer between two devices of one account: the CTH1 record stream, its sealed chunk
 //! layer, and the two envelopes it travels in — CTT1 v2 over the local network, CTHF as a file.
 //!
-//! The stream protocol is sans-I/O: the platform owns the socket and the file. What arrives is
-//! written by `import`, into the open store and the media beside it. iOS still takes the records
-//! as bytes and writes them itself, with the rows of `project`. Media is streamed.
+//! The stream protocol is sans-I/O: the platform owns the socket and the file. `export` reads what
+//! goes out of the open store and the media beside it, `import` writes what arrives there. iOS still
+//! does both itself, over the records as bytes and the rows of `project`. Media is streamed.
 //!
 //! Until 2026-09 this was Swift, shared by iOS and macOS and by nothing else. Two clients must
 //! read each other's snapshots byte for byte, so it lives here.
@@ -15,21 +15,29 @@
 pub mod channel;
 pub mod cth1;
 pub mod discovery;
+#[cfg(feature = "store")]
+pub mod export;
 pub mod frames;
 #[cfg(feature = "store")]
 pub mod import;
 pub mod media_gate;
 #[cfg(feature = "store")]
+pub mod media_place;
+#[cfg(feature = "store")]
 pub mod project;
 pub mod records;
-#[cfg(feature = "store")]
-mod sender;
 pub mod session;
+#[cfg(feature = "store")]
+mod trust;
 pub(crate) mod wire;
 
 /// 512 MiB. A record announcing more is malformed and nothing is allocated for it. A legal
 /// 500 MB video fits; the encoder skips a blob at or over this and counts it.
 pub const MAX_RECORD_BYTES: u64 = 512 * 1024 * 1024;
+
+/// The largest blob whose record, a head of at most `MEDIA_HEAD_CAP` and the blob, fits
+/// `MAX_RECORD_BYTES`.
+pub const MAX_BLOB_BYTES: u64 = MAX_RECORD_BYTES - cth1::MEDIA_HEAD_CAP as u64;
 
 /// Record types of CTH1 v1. `0x09`–`0x0D` are reserved for groups (CTH1 v2); any type the reader
 /// does not know is skipped, never an error.
@@ -43,6 +51,17 @@ pub mod record_type {
     pub const PEER_DEVICE: u8 = 0x06;
     pub const CALL: u8 = 0x07;
     pub const MEDIA_BLOB: u8 = 0x08;
+}
+
+/// What a stream carries (`manifest.phase`).
+#[cfg(feature = "store")]
+pub(crate) mod phase {
+    /// The transcript alone, its media coming in a transfer of their own.
+    pub const TRANSCRIPT: u64 = 1;
+    /// The media alone, for messages an earlier transfer brought.
+    pub const MEDIA: u64 = 2;
+    /// The transcript, then its media: a file.
+    pub const ALL: u64 = 3;
 }
 
 /// Why a snapshot was refused. One set for every platform, so the same failure reads the same in

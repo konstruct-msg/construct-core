@@ -1,4 +1,5 @@
-//! Whether to believe the device a transfer names as its sender.
+//! Whether to believe the device at the other end of a transfer: the one it comes from, or the
+//! one our own history is about to be sent to.
 //!
 //! The link QR vouches for one device. From there the devices of the account answer for each
 //! other: a device is believed when a certificate leads to it from the one the QR named or from
@@ -12,7 +13,7 @@ use super::discovery::qr_fingerprint;
 use super::frames::{KnownKeys, Pin};
 use super::session::DeviceKeys;
 
-/// The keys to hold a frame of `sender` to, and what the frame has to show. `account` is what the
+/// The keys to hold a frame of `device` to, and what the frame has to show. `account` is what the
 /// directory lists for our account now, `held` the pin this device keeps. `None`: the account has
 /// no such device.
 ///
@@ -20,11 +21,11 @@ use super::session::DeviceKeys;
 /// refuses it by that: `QrPinMismatch` against a fingerprint, `QrPinAbsent` against nothing.
 pub(super) fn believe(
     keys: &dyn DeviceKeys,
-    sender: &str,
+    device: &str,
     account: &[OfferedDevice<'_>],
     held: &Pin,
 ) -> Result<Option<(KnownKeys, Pin)>, HistoryFailure> {
-    let Some(at) = account.iter().position(|d| d.device_id == sender) else {
+    let Some(at) = account.iter().position(|d| d.device_id == device) else {
         return Ok(None);
     };
     let fingerprint =
@@ -44,13 +45,13 @@ pub(super) fn believe(
         keys.judge_account(&trusted, account).get(at),
         Some(DeviceVerdict::Vouched { .. })
     );
-    let sender = &account[at];
+    let listed = &account[at];
     let known = KnownKeys {
-        identity_public: sender.keys.identity_public.to_vec(),
-        hybrid_public: sender.keys.hybrid_public.to_vec(),
+        identity_public: listed.keys.identity_public.to_vec(),
+        hybrid_public: listed.keys.hybrid_public.to_vec(),
     };
     let pin = if vouched {
-        Pin::Fingerprint(fingerprint(sender))
+        Pin::Fingerprint(fingerprint(listed))
     } else {
         held.clone()
     };

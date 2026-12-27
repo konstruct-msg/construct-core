@@ -1,16 +1,20 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::crypto::device_certificate::OfferedDevice;
 use crate::history::HistoryFailure;
+use crate::history::export::{Export, ExportError};
 use crate::history::frames::{KnownKeys, Pin};
 use crate::history::import::{Import, ImportError};
+use crate::history::media_place::MediaPlace;
 use crate::history::session::{Receiver, Source};
 use crate::local_store_bindings::LocalStore;
 
 use super::super::error::CryptoError;
 use super::super::history::{
-    HistoryError, HistoryImport, HistoryImportError, HistoryKeySource, HistoryPeerKeys, HistoryPin,
-    HistoryReceiver, HistorySender, history_user_id,
+    HistoryContents, HistoryError, HistoryExport, HistoryExportError, HistoryImport,
+    HistoryImportError, HistoryKeySource, HistoryMediaElsewhere, HistoryPeerKeys, HistoryPin,
+    HistoryReceiver, HistorySender, HistoryTarget, history_user_id,
 };
 
 use super::OrchestratorCore;
@@ -81,7 +85,7 @@ impl OrchestratorCore {
         from_file: bool,
         pin: HistoryPin,
         media_key: Vec<u8>,
-        forbidden_cache: Option<String>,
+        blob_cache: Option<String>,
         now_ms: i64,
     ) -> Result<Arc<HistoryImport>, HistoryImportError> {
         Ok(Arc::new(HistoryImport::new(
@@ -90,18 +94,49 @@ impl OrchestratorCore {
             history_user_id(user_id)?,
             source(from_file),
             pin,
-            (media_key, forbidden_cache),
+            (media_key, blob_cache),
             now_ms,
         )?))
     }
+
+    #[allow(clippy::too_many_arguments)] // the UDL's signature
+    pub fn history_export(
+        &self,
+        store: Arc<LocalStore>,
+        user_id: Vec<u8>,
+        to_file: bool,
+        contents: HistoryContents,
+        target: HistoryTarget,
+        media_key: Vec<u8>,
+        blob_cache: Option<String>,
+        elsewhere: Vec<HistoryMediaElsewhere>,
+    ) -> Result<Arc<HistoryExport>, HistoryExportError> {
+        let user_id = history_user_id(user_id)?;
+        let place = MediaPlace::new(&media_key, blob_cache.map(PathBuf::from))
+            .map_err(ExportError::from)?;
+        let elsewhere = elsewhere
+            .into_iter()
+            .map(|m| (m.media_id, m.byte_len))
+            .collect();
+        store.with_open(|_| Ok::<_, HistoryExportError>(()))?;
+        let export = target.with_view(|target| {
+            let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            Ok(Export::new(
+                &*orch,
+                source(to_file),
+                user_id,
+                contents,
+                target,
+                place,
+                elsewhere,
+            )?)
+        })?;
+        Ok(Arc::new(HistoryExport::new(store, export)))
+    }
 }
 
-fn source(from_file: bool) -> Source {
-    if from_file {
-        Source::File
-    } else {
-        Source::Nearby
-    }
+fn source(file: bool) -> Source {
+    if file { Source::File } else { Source::Nearby }
 }
 
 impl HistoryKeySource for OrchestratorCore {

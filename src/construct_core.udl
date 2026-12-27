@@ -2490,9 +2490,18 @@ interface OrchestratorCore {
     /// Receive history into `store`, the current account's open store: transcript, calls and
     /// media, over the local network or from a file. `pin` is what this device keeps of the link.
     /// `media_key` seals the media, `media/<id>` beside the store's file (`open_local_media` reads
-    /// them); `forbidden_cache` is Android's `filesDir/media`, null elsewhere.
+    /// them); `blob_cache` is Android's `filesDir/media`, null elsewhere: nothing is written there.
     [Self=ByArc, Throws=HistoryImportError]
-    HistoryImport history_import(LocalStore store, bytes user_id, boolean from_file, HistoryPin pin, bytes media_key, string? forbidden_cache, i64 now_ms);
+    HistoryImport history_import(LocalStore store, bytes user_id, boolean from_file, HistoryPin pin, bytes media_key, string? blob_cache, i64 now_ms);
+
+    /// Send `store`'s history to `target`, one of our account's devices: over the local network, or
+    /// as a CTHF file only it can open. Nothing is sent to a device neither the link QR nor a
+    /// certificate vouches for (`QrPinAbsent`, `QrPinMismatch`). The media are read from `media/<id>`
+    /// beside the store's file, then from `blob_cache`, Android's `filesDir/media` with the blobs as
+    /// the server served them. `elsewhere` lists the files in neither that the platform can read
+    /// itself.
+    [Throws=HistoryExportError]
+    HistoryExport history_export(LocalStore store, bytes user_id, boolean to_file, HistoryContents contents, HistoryTarget target, bytes media_key, string? blob_cache, sequence<HistoryMediaElsewhere> elsewhere);
 
     // High-level helpers to avoid duplicating message construction in every client.
     // These match the domain-separated formats used for SPK/Kyber-SPK hybrid signatures
@@ -2874,6 +2883,95 @@ dictionary HistoryImportSummary {
     sequence<string> chats;
     /// Set by `end_of_input`: keep it as this device's `HistoryPin.Fingerprint`.
     bytes? sender_fingerprint;
+};
+
+enum HistoryContents {
+    /// Contacts, chats, calls, messages and reactions.
+    "Transcript",
+    /// The files alone, for the messages an earlier transfer brought.
+    "Media",
+    /// The transcript, then the files: what a file is made of.
+    "All",
+    /// A signed answer that this device sends no history. Over the network only.
+    "Skip",
+};
+
+/// The device the history is for.
+dictionary HistoryTarget {
+    string device_id;
+    /// Every device the directory lists for our account, certificates included (fetched without
+    /// consuming one-time prekeys).
+    sequence<OfferedPeerDevice> account;
+    /// What this device keeps of the link. `BundleOnly` sends the whole history on the
+    /// directory's word: only if the person confirmed the device themselves.
+    HistoryPin pin;
+    /// The device's Kyber signed prekey from its bundle; the signature is checked.
+    u32 kyber_prekey_id;
+    bytes kyber_prekey_public;
+    u64 kyber_prekey_created_at;
+    bytes kyber_prekey_hybrid_signature;
+};
+
+/// A media file that only the platform can read, and its size.
+dictionary HistoryMediaElsewhere {
+    string media_id;
+    u64 byte_len;
+};
+
+[Enum]
+interface HistoryExportStep {
+    /// Write these bytes, possibly none, and ask again.
+    Write(bytes data);
+    /// Read `history_reply_len()` bytes and pass them to `accept_reply`.
+    AwaitReply();
+    /// Pass this file, one of `elsewhere`, to `supply_media`.
+    NeedMedia(string media_id);
+    /// Everything is written.
+    Done();
+};
+
+/// One outgoing history transfer: call `next()` and do what it says until `Done`. An error stops
+/// it, and the other device sees a stream cut short; dropping it cancels.
+interface HistoryExport {
+    [Throws=HistoryExportError]
+    HistoryExportStep next();
+    [Throws=HistoryExportError]
+    void accept_reply(bytes reply);
+    /// The whole file in the clear; null when it is gone.
+    [Throws=HistoryExportError]
+    void supply_media(bytes? bytes);
+    /// What is written so far, on a stopped export too.
+    HistoryExportSummary summary();
+};
+
+[Error]
+interface HistoryExportError {
+    Protocol(HistoryError reason);
+    /// Our account lists no such device.
+    UnknownReceiver();
+    StoreClosed();
+    /// The store or a media file could not be read.
+    Storage();
+    Stopped();
+};
+
+dictionary HistoryExportSummary {
+    u64 messages;
+    u64 reactions;
+    u64 calls;
+    u64 media;
+    /// Our own messages nobody has received yet: they stay with this device, which sends them.
+    u64 messages_unsent;
+    /// Messages this device never read, and rows from before CTM1.
+    u64 messages_unreadable;
+    /// Rows with an account or a value no import takes.
+    u64 rows_invalid;
+    /// Files a message names that this device does not hold, or cannot open.
+    u64 media_missing;
+    /// Files over `history_max_blob_bytes()`.
+    u64 media_too_large;
+    u64 media_bytes_total;
+    u64 media_bytes_sent;
 };
 
 /// A CTS1 file beside the database. Dropping it closes the file; it does not delete it.

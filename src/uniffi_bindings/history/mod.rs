@@ -6,13 +6,20 @@ use crate::history::import::{Import, ImportError};
 use crate::history::media_gate::Gated;
 use crate::history::session::Receiver;
 
+mod export;
 mod import;
 mod projection;
 
 pub use crate::history::HistoryFailure as HistoryError;
+pub use crate::history::export::{
+    Contents as HistoryContents, ExportSummary as HistoryExportSummary,
+};
 pub use crate::history::frames::KnownKeys as HistoryKnownKeys;
 pub use crate::history::import::ImportSummary as HistoryImportSummary;
 pub use crate::history::media_gate::MediaRefusal as HistoryMediaRefusal;
+pub use export::{
+    HistoryExport, HistoryExportError, HistoryExportStep, HistoryMediaElsewhere, HistoryTarget,
+};
 pub use import::{HistoryImport, HistoryImportError};
 pub use projection::*;
 
@@ -302,10 +309,8 @@ pub fn history_reply_len() -> u32 {
     crate::history::frames::REPLY_LEN as u32
 }
 
-/// The largest blob whose record — head (at most `MEDIA_HEAD_CAP`) and blob — fits
-/// `MAX_RECORD_BYTES`.
 pub fn history_max_blob_bytes() -> u64 {
-    crate::history::MAX_RECORD_BYTES - crate::history::cth1::MEDIA_HEAD_CAP as u64
+    crate::history::MAX_BLOB_BYTES
 }
 
 pub fn history_discovery_tag(user_id_dashed: String, device_id_hex: String) -> String {

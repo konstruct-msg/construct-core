@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::{HistoryError, HistoryImportSummary, HistoryKeySource, HistoryPin, HistoryStatus};
 use crate::crypto::device_certificate::OfferedDevice;
-use crate::history::import::{Import, ImportError, MediaPlace};
+use crate::history::import::{Import, ImportError};
+use crate::history::media_place::MediaPlace;
 use crate::history::session::Source;
 use crate::local_store_bindings::{LocalStore, LocalStoreError};
 use crate::uniffi_bindings::OfferedPeerDevice;
@@ -68,9 +69,9 @@ impl HistoryImport {
         media: (Vec<u8>, Option<String>),
         now_ms: i64,
     ) -> Result<Self, HistoryImportError> {
-        let (key, forbidden_cache) = media;
+        let (key, blob_cache) = media;
         let place =
-            MediaPlace::new(&key, forbidden_cache.map(PathBuf::from)).map_err(ImportError::from)?;
+            MediaPlace::new(&key, blob_cache.map(PathBuf::from)).map_err(ImportError::from)?;
         store.with_open(|_| Ok::<_, HistoryImportError>(()))?;
         Ok(Self {
             keys,

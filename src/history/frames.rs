@@ -387,7 +387,7 @@ fn check_known(identity: &[u8], hybrid: &[u8], known: &KnownKeys) -> Result<(), 
     Ok(())
 }
 
-fn check_pin(identity: &[u8], hybrid: &[u8], pin: &Pin) -> Result<(), HistoryFailure> {
+pub(super) fn check_pin(identity: &[u8], hybrid: &[u8], pin: &Pin) -> Result<(), HistoryFailure> {
     match pin {
         Pin::Absent => Err(HistoryFailure::QrPinAbsent),
         Pin::BundleOnly => Ok(()),
