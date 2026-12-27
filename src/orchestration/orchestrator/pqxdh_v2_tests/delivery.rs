@@ -9,8 +9,8 @@ use crate::protobuf_wire::{FieldWriter, bytes_field};
 /// the key its certificate names — no bundle — answers the opener like a live decrypt, and
 /// drains what queued behind it.
 ///
-/// Mutation: skip `after_session_opened` in `receiving_opened` — the second message is not
-/// drained and this reddens.
+/// Mutations: skip `after_session_opened` in `receiving_opened` — the second message is not
+/// drained; leave the opener in the queue — it is drained as a duplicate of itself.
 #[test]
 fn a_first_contact_opens_from_the_certificate_alone() {
     let (mut alice, alice_id) = named_device();
@@ -52,6 +52,14 @@ fn a_first_contact_opens_from_the_certificate_alone() {
         }
     )));
     assert!(bob.router.pending_messages(&alice_id).is_empty());
+    assert!(
+        !opened
+            .actions
+            .iter()
+            .any(|a| matches!(a, Action::DuplicateDropped { .. })),
+        "the opener left the queue before the drain: {:?}",
+        opened.actions
+    );
     assert_eq!(
         bob.get_session_health(&alice_id).unwrap().pq_handshake,
         PqHandshake::InitialV2
@@ -206,7 +214,8 @@ fn a_message_filed_under_another_device_does_not_open() {
 /// Before the platform has handed over a server key nothing can be checked, and that is not a
 /// failure: the queue stays, and the same open succeeds once the key is there.
 ///
-/// Mutation: fall through to the drop when `awaiting_server_key` — this reddens.
+/// Mutations: fall through to the drop when `awaiting_server_key`; leave the queue alone in
+/// `handle_network_reconnected`.
 #[test]
 fn a_certificate_waits_for_the_server_key() {
     let (mut alice, alice_id) = named_device();
@@ -229,6 +238,14 @@ fn a_certificate_waits_for_the_server_key() {
     assert!(early.awaiting_server_key);
     assert!(early.tried_message_ids.is_empty());
     assert_eq!(bob.router.pending_messages(&alice_id).len(), 1);
+    // What waits asks to be opened again when the network is back.
+    let reconnected = bob.handle_event(IncomingEvent::NetworkReconnected);
+    assert!(
+        reconnected
+            .iter()
+            .any(|a| matches!(a, Action::OpenReceiving { contact_id } if *contact_id == alice_id)),
+        "{reconnected:?}"
+    );
 
     bob.set_trusted_server_keys(vec![server.verifying_key()]);
     let opened = bob.open_receiving(&alice_id);
