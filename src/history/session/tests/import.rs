@@ -1,17 +1,18 @@
 use super::*;
 use crate::crypto::device_certificate::{self, LinkEvidence};
 use crate::history::discovery::qr_fingerprint;
-use crate::history::import::{Import, ImportError, ImportSummary, MediaPlace};
+use crate::history::import::{Import, ImportError, ImportSummary};
+use crate::history::media_place::MediaPlace;
 use crate::history::records::{self, MessageBody, MessageRecord};
 use crate::protobuf_wire::FieldWriter;
 use construct_store::sealed_file::{SealError, SealedReader, media_context};
 use construct_store::{CallRecord, Chat, Contact, Message, Reaction, Store, delivery, payload};
 
-const PEER: [u8; 16] = [2; 16];
-const OTHER_PEER: [u8; 16] = [3; 16];
-const CHAT: &str = "history-test-chat";
-const MEDIA: &str = "00000000-0000-4000-8000-000000000078";
-const MEDIA_KEY: [u8; 32] = [9; 32];
+pub(super) const PEER: [u8; 16] = [2; 16];
+pub(super) const OTHER_PEER: [u8; 16] = [3; 16];
+pub(super) const CHAT: &str = "history-test-chat";
+pub(super) const MEDIA: &str = "00000000-0000-4000-8000-000000000078";
+pub(super) const MEDIA_KEY: [u8; 32] = [9; 32];
 
 fn record(id: &str, peer: [u8; 16]) -> Vec<u8> {
     MessageRecord {
@@ -26,7 +27,7 @@ fn record(id: &str, peer: [u8; 16]) -> Vec<u8> {
 }
 
 /// A photo with a caption, from the peer.
-fn photo(id: &str, media_id: &str) -> Vec<u8> {
+pub(super) fn photo(id: &str, media_id: &str) -> Vec<u8> {
     let mut media = FieldWriter::default();
     media.bytes(6, b"image/jpeg");
     media.bytes(11, "a caption".as_bytes());
@@ -44,11 +45,11 @@ fn photo(id: &str, media_id: &str) -> Vec<u8> {
     .encode()
 }
 
-fn store() -> Store {
+pub(super) fn store() -> Store {
     seeded(Store::open_in_memory(&[17; 32]).unwrap())
 }
 
-fn seeded(store: Store) -> Store {
+pub(super) fn seeded(store: Store) -> Store {
     let peer = records::dashed(&PEER).unwrap();
     store
         .insert_contact(&Contact {
@@ -69,8 +70,8 @@ fn seeded(store: Store) -> Store {
 
 /// A device as the directory lists it: its keys, bound together, and a certificate if `signer`
 /// linked it.
-struct Listed {
-    id: String,
+pub(super) struct Listed {
+    pub(super) id: String,
     identity: [u8; 32],
     verifying: Vec<u8>,
     hybrid: Vec<u8>,
@@ -79,7 +80,7 @@ struct Listed {
 }
 
 impl Listed {
-    fn new(device: &TestDevice, signer: Option<&TestDevice>) -> Self {
+    pub(super) fn new(device: &TestDevice, signer: Option<&TestDevice>) -> Self {
         use crate::crypto::handshake::signing::build_hybrid_identity_bind_message;
         use ed25519_dalek::Signer;
         let identity = device.identity_public().unwrap();
@@ -110,7 +111,7 @@ impl Listed {
         listed
     }
 
-    fn view(&self) -> OfferedDevice<'_> {
+    pub(super) fn view(&self) -> OfferedDevice<'_> {
         OfferedDevice {
             device_id: &self.id,
             keys: device_certificate::DeviceKeys {
@@ -124,7 +125,7 @@ impl Listed {
     }
 }
 
-fn fingerprint(device: &TestDevice) -> [u8; 32] {
+pub(super) fn fingerprint(device: &TestDevice) -> [u8; 32] {
     qr_fingerprint(&device.identity_public().unwrap(), &device.hybrid_public)
 }
 
@@ -226,7 +227,7 @@ impl Transfer {
     }
 }
 
-fn place() -> MediaPlace {
+pub(super) fn place() -> MediaPlace {
     MediaPlace::new(&MEDIA_KEY, None).unwrap()
 }
 
@@ -649,7 +650,7 @@ fn an_imported_message_is_found_by_its_words() {
     assert_eq!(found("a caption"), ["shown"]);
 }
 
-fn on_disk(dir: &tempfile::TempDir) -> Store {
+pub(super) fn on_disk(dir: &tempfile::TempDir) -> Store {
     seeded(Store::open(dir.path().join("construct.db"), &[17; 32]).unwrap())
 }
 
@@ -664,7 +665,7 @@ fn media_files(dir: &tempfile::TempDir) -> Vec<String> {
     names
 }
 
-fn opened(dir: &tempfile::TempDir, id: &str) -> Vec<u8> {
+pub(super) fn opened(dir: &tempfile::TempDir, id: &str) -> Vec<u8> {
     let path = dir.path().join("media").join(id);
     let mut reader = SealedReader::open(&path, &MEDIA_KEY, &media_context(id)).unwrap();
     let mut clear = Vec::new();

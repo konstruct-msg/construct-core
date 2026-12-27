@@ -6,13 +6,10 @@
 //! The import only adds. A held message, reaction, call or file is never replaced, and nothing
 //! here moves an unread count or the stream cursor.
 
-use std::path::PathBuf;
-
 use construct_store::sealed_file::{self, SealError, SealedMediaFile};
 use construct_store::{
     CallRecord, HistoryBatch, HistoryReaction, Message, Reaction, Store, StoreError,
 };
-use zeroize::Zeroizing;
 
 use crate::crypto::device_certificate::OfferedDevice;
 
@@ -20,16 +17,13 @@ use super::cth1::Event;
 use super::discovery::qr_fingerprint;
 use super::frames::Pin;
 use super::media_gate::{Gated, MediaGate};
+use super::media_place::MediaPlace;
 use super::project::{self, ChatImport, ContactImport, MessageImport};
 use super::session::{DeviceKeys, Receiver, Source, Status};
-use super::{HistoryFailure, record_type, records, sender, wire};
+use super::{HistoryFailure, phase, record_type, records, trust, wire};
 
 /// Messages read at a time when the store is asked which media its messages name.
 const HELD_PAGE: u32 = 500;
-/// `manifest.phase`: the transcript alone, its media coming in a transfer of their own.
-const PHASE_TRANSCRIPT: u64 = 1;
-/// `manifest.phase`: the media alone, for messages an earlier transfer brought.
-const PHASE_MEDIA: u64 = 2;
 
 /// A failure stops this import. A retry starts a new one against the same store.
 #[derive(Debug, thiserror::Error)]
@@ -82,45 +76,6 @@ impl ImportSummary {
     fn touch(&mut self, chat_id: String) {
         if !self.chats.contains(&chat_id) {
             self.chats.push(chat_id);
-        }
-    }
-}
-
-/// Where received media are sealed: `media/<id>` beside the store's file.
-pub struct MediaPlace {
-    key: Zeroizing<[u8; sealed_file::KEY_LEN]>,
-    forbidden_cache: Option<PathBuf>,
-}
-
-impl MediaPlace {
-    /// `forbidden_cache` is Android's `filesDir/media`, which older builds empty.
-    ///
-    /// # Errors
-    /// The key is not 32 bytes.
-    pub fn new(key: &[u8], forbidden_cache: Option<PathBuf>) -> Result<Self, SealError> {
-        Ok(Self {
-            key: Zeroizing::new(
-                key.try_into()
-                    .map_err(|_| SealError::InvalidKey(key.len()))?,
-            ),
-            forbidden_cache,
-        })
-    }
-
-    /// `None` when the finished file is there already.
-    fn begin(&self, store: &Store, media_id: &str) -> Result<Option<SealedMediaFile>, SealError> {
-        let dir = store
-            .path()
-            .and_then(|file| file.parent())
-            .ok_or_else(|| std::io::Error::other("a store in memory keeps no media"))?;
-        match SealedMediaFile::begin(
-            dir,
-            media_id,
-            &self.key[..],
-            self.forbidden_cache.as_deref(),
-        ) {
-            Err(SealError::AlreadyPresent) => Ok(None),
-            begun => begun.map(Some),
         }
     }
 }
@@ -254,7 +209,7 @@ impl Import {
             return Err(HistoryFailure::Malformed.into());
         };
         let sender = hex::encode(sender_device_id);
-        let (known, pin) = sender::believe(keys, &sender, account, &self.held)?
+        let (known, pin) = trust::believe(keys, &sender, account, &self.held)?
             .ok_or(ImportError::UnknownSender)?;
         let reply = receiver.accept(keys, &known, &pin)?;
         self.sender_fingerprint =
@@ -361,14 +316,14 @@ impl Import {
         };
         let manifest = wire::manifest(proto)?;
         summary.media_bytes_total = manifest.media_byte_count;
-        summary.media_follows = manifest.phase == PHASE_TRANSCRIPT;
+        summary.media_follows = manifest.phase == phase::TRANSCRIPT;
         if !summary.media_follows
             && let Some(dir) = store.path().and_then(|file| file.parent())
         {
             // What an import killed in the middle of a blob left behind.
             sealed_file::remove_incomplete(dir)?;
         }
-        if manifest.phase == PHASE_MEDIA {
+        if manifest.phase == phase::MEDIA {
             self.gate.expect(held_media(store)?);
         }
         Ok(())

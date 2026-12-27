@@ -730,6 +730,7 @@ mod tests {
         assert!(!refs.is_empty(), "the album vector names its media");
 
         let mut voice = crate::protobuf_wire::FieldWriter::default();
+        voice.bytes(2, &[5; 32]);
         voice.bytes(6, b"audio/ogg|media-7");
         let mut content = crate::protobuf_wire::FieldWriter::default();
         content.always_bytes(6, &voice.out);
@@ -737,7 +738,8 @@ mod tests {
             records::media_refs(&MessageBody::Content(content.out)),
             [MediaRef {
                 id: "media-7".into(),
-                mime: "audio/ogg".into()
+                mime: "audio/ogg".into(),
+                key: vec![5; 32].into(),
             }]
         );
     }

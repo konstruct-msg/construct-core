@@ -11,6 +11,7 @@
 
 use super::HistoryFailure;
 use super::wire::{self, Value};
+use crate::crypto::SecretBytes;
 use crate::protobuf_wire::FieldWriter;
 
 type Result<T> = std::result::Result<T, HistoryFailure>;
@@ -336,11 +337,13 @@ pub fn text_content(s: &str) -> Vec<u8> {
     content.out
 }
 
-/// A media file a body refers to: the server's media id and its MIME type.
+/// A media file a body refers to: the server's media id, its MIME type, and the key that opens the
+/// blob the server keeps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaRef {
     pub id: String,
     pub mime: String,
+    pub key: SecretBytes,
 }
 
 /// The media a body refers to, in order: an album's items, a single media item, a voice note.
@@ -386,11 +389,13 @@ fn album_refs(buf: &[u8]) -> Vec<MediaRef> {
 /// A `MediaMessage`'s id and MIME type; its `media_type` names one when the type is absent.
 fn media_ref(buf: &[u8]) -> Option<MediaRef> {
     let (mut id, mut mime, mut media_type) = (String::new(), String::new(), 0);
+    let mut key = SecretBytes::default();
     for field in wire::fields(buf) {
         match field.ok()? {
             (13, Value::Bytes(b)) => id = std::str::from_utf8(b).ok()?.to_owned(),
             (6, Value::Bytes(b)) => mime = std::str::from_utf8(b).ok()?.to_owned(),
             (1, Value::Varint(v)) => media_type = v,
+            (3, Value::Bytes(b)) => key = SecretBytes::from_slice(b),
             _ => {}
         }
     }
@@ -406,15 +411,17 @@ fn media_ref(buf: &[u8]) -> Option<MediaRef> {
         }
         .to_owned();
     }
-    Some(MediaRef { id, mime })
+    Some(MediaRef { id, mime, key })
 }
 
 /// A voice note's `codec` carries `<mime>|<media id>`.
 fn voice_ref(buf: &[u8]) -> Option<MediaRef> {
-    let mut codec = "";
+    let (mut codec, mut key) = ("", SecretBytes::default());
     for field in wire::fields(buf) {
-        if let (6, Value::Bytes(b)) = field.ok()? {
-            codec = std::str::from_utf8(b).ok()?;
+        match field.ok()? {
+            (6, Value::Bytes(b)) => codec = std::str::from_utf8(b).ok()?,
+            (2, Value::Bytes(b)) => key = SecretBytes::from_slice(b),
+            _ => {}
         }
     }
     let mut parts = codec.splitn(3, '|');
@@ -426,6 +433,7 @@ fn voice_ref(buf: &[u8]) -> Option<MediaRef> {
     (!id.is_empty()).then(|| MediaRef {
         id: id.to_owned(),
         mime: mime.to_owned(),
+        key,
     })
 }
 
