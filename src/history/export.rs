@@ -15,8 +15,9 @@ use crate::crypto::device_certificate::OfferedDevice;
 use crate::crypto::kyber_prekey_auth::{KyberPrekeySignature, check_kyber_prekey_hybrid_signature};
 use crate::protobuf_wire::FieldWriter;
 
-use super::frames::{self, Pin};
+use super::frames;
 use super::media_place::{ClearMedia, MediaPlace};
+use super::pins::Pins;
 use super::project::{self, MessageExport};
 use super::records::MediaRef;
 use super::session::{DeviceKeys, PeerKeys, Sender, Source};
@@ -88,8 +89,8 @@ pub struct Target<'a> {
     /// Every device the directory lists for our account: the one that vouches for the target is
     /// among them.
     pub account: &'a [OfferedDevice<'a>],
-    /// What this device keeps of the link.
-    pub held: Pin,
+    /// The devices of the account this one was shown.
+    pub held: Pins,
     pub prekey: Prekey<'a>,
 }
 
@@ -104,7 +105,10 @@ impl Target<'_> {
             return Err(HistoryFailure::NoHybridKey.into());
         }
         if contents != Contents::Skip {
-            frames::check_pin(&known.identity_public, &known.hybrid_public, &pin)?;
+            if pin == Pins::DirectoryOnly {
+                return Err(HistoryFailure::QrPinAbsent.into());
+            }
+            frames::check_pins(&known.identity_public, &known.hybrid_public, &pin)?;
             let signed = check_kyber_prekey_hybrid_signature(
                 &known.hybrid_public,
                 self.prekey.public,

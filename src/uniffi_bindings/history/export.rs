@@ -2,9 +2,10 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::{HistoryError, HistoryExportSummary, HistoryPin};
+use super::{HistoryError, HistoryExportSummary};
 use crate::crypto::device_certificate::OfferedDevice;
 use crate::history::export::{Export, ExportError, Next, Prekey, Target};
+use crate::history::pins::Pins;
 use crate::local_store_bindings::{LocalStore, LocalStoreError};
 use crate::uniffi_bindings::OfferedPeerDevice;
 
@@ -52,7 +53,7 @@ impl From<LocalStoreError> for HistoryExportError {
 pub struct HistoryTarget {
     pub device_id: String,
     pub account: Vec<OfferedPeerDevice>,
-    pub pin: HistoryPin,
+    pub pins: Option<Vec<u8>>,
     pub kyber_prekey_id: u32,
     pub kyber_prekey_public: Vec<u8>,
     pub kyber_prekey_created_at: u64,
@@ -69,7 +70,7 @@ impl HistoryTarget {
         f(&Target {
             device_id: &self.device_id,
             account: &account,
-            held: self.pin.into_core()?,
+            held: Pins::read(self.pins.as_deref()),
             prekey: Prekey {
                 id: self.kyber_prekey_id,
                 public: &self.kyber_prekey_public,

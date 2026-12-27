@@ -141,6 +141,9 @@ namespace construct_core {
     string device_join_request_qr(bytes identity_public, bytes hybrid_public, string name, string platform);
     /// The link code in a scanned or opened text; null when it is not one.
     DeviceLinkQr? read_device_link_qr(string text);
+    /// The check code in a scanned text (`device_check_qr`); null when it is not one. Then fetch our
+    /// account's devices and call `check_own_device`.
+    DeviceCheckCode? read_device_check_qr(string text);
 
     /// The recipient's devices the answers to one message's copies name
     /// (`recipient_active_devices`), the last that names any winning, sorted; empty when none did.
@@ -2483,20 +2486,32 @@ interface OrchestratorCore {
     [Throws=HistoryError]
     HistorySender history_offer_file(bytes user_id, HistoryPeerKeys peer);
 
+    /// The code this device shows so that another device of its account knows its keys. Public: it
+    /// lets nobody in. LocalKeysUnavailable before it holds a hybrid key.
+    [Throws=HistoryError]
+    string device_check_qr();
+    /// The person scanned the code another device of theirs shows. `account`: every device the
+    /// directory lists for our account, as in `HistoryTarget`; `pins`: as in `history_import`.
+    [Throws=HistoryError]
+    DeviceCheck check_own_device(DeviceCheckCode code, sequence<OfferedPeerDevice> account, bytes? pins);
+
     /// Receive history, over the local network or from a file.
     [Self=ByArc]
     HistoryReceiver history_receive(bytes user_id, boolean from_file);
 
     /// Receive history into `store`, the current account's open store: transcript, calls and
-    /// media, over the local network or from a file. `pin` is what this device keeps of the link.
+    /// media, over the local network or from a file. `pins` is
+    /// what this device keeps of the devices it was shown: null when no code named one, empty after a
+    /// link where this device showed the QR (the directory is believed until the first transfer),
+    /// else the fingerprint the link QR named, or what `check_own_device` and the last import left.
     /// `media_key` seals the media, `media/<id>` beside the store's file (`open_local_media` reads
     /// them); `blob_cache` is Android's `filesDir/media`, null elsewhere: nothing is written there.
     [Self=ByArc, Throws=HistoryImportError]
-    HistoryImport history_import(LocalStore store, bytes user_id, boolean from_file, HistoryPin pin, bytes media_key, string? blob_cache, i64 now_ms);
+    HistoryImport history_import(LocalStore store, bytes user_id, boolean from_file, bytes? pins, bytes media_key, string? blob_cache, i64 now_ms);
 
     /// Send `store`'s history to `target`, one of our account's devices: over the local network, or
-    /// as a CTHF file only it can open. Nothing is sent to a device neither the link QR nor a
-    /// certificate vouches for (`QrPinAbsent`, `QrPinMismatch`). The media are read from `media/<id>`
+    /// as a CTHF file only it can open. Nothing is sent to a device neither a code nor a
+    /// certificate vouches for (`QrPinAbsent`, `QrPinMismatch`): the directory's word is not enough. The media are read from `media/<id>`
     /// beside the store's file, then from `blob_cache`, Android's `filesDir/media` with the blobs as
     /// the server served them. `elsewhere` lists the files in neither that the platform can read
     /// itself.
@@ -2728,15 +2743,24 @@ dictionary HistoryKnownKeys {
     bytes hybrid_public;
 };
 
-/// What the link QR pinned for the other device.
+/// A device of the account as the code it shows names it (`device_check_qr`).
+dictionary DeviceCheckCode {
+    string device_id;
+    bytes fingerprint;
+};
+
+/// What a scanned check code comes to.
 [Enum]
-interface HistoryPin {
-    /// Flow A: SHA256(identity ‖ hybrid) of the offering device (`history_qr_fingerprint`).
-    Fingerprint(bytes fingerprint);
-    /// Flow B, or a file outside the link session: the directory is the only pin.
-    BundleOnly();
-    /// Nothing pins the other device: refused.
-    Absent();
+interface DeviceCheck {
+    /// Our account's device: keep `pins`, and it is believed from now on.
+    Known(bytes pins);
+    /// This device's own code.
+    ThisDevice();
+    /// The directory lists no such device for our account, or not its keys yet.
+    NotListed();
+    /// The directory lists other keys for this device than it showed. Tell the person: somebody
+    /// answers for their device.
+    OtherKeys();
 };
 
 /// One transcript record to send: its type (0x01 manifest … 0x07 call) and protobuf bytes.
@@ -2881,8 +2905,8 @@ dictionary HistoryImportSummary {
     /// The chats that got a message or a call. Set the preview of each from its last message, and
     /// index the media (`unindexed_media_messages`), on a stopped import too.
     sequence<string> chats;
-    /// Set by `end_of_input`: keep it as this device's `HistoryPin.Fingerprint`.
-    bytes? sender_fingerprint;
+    /// Set by `end_of_input`: keep them as this device's pins; null leaves what it keeps.
+    bytes? pins;
 };
 
 enum HistoryContents {
@@ -2902,9 +2926,8 @@ dictionary HistoryTarget {
     /// Every device the directory lists for our account, certificates included (fetched without
     /// consuming one-time prekeys).
     sequence<OfferedPeerDevice> account;
-    /// What this device keeps of the link. `BundleOnly` sends the whole history on the
-    /// directory's word: only if the person confirmed the device themselves.
-    HistoryPin pin;
+    /// As in `history_import`.
+    bytes? pins;
     /// The device's Kyber signed prekey from its bundle; the signature is checked.
     u32 kyber_prekey_id;
     bytes kyber_prekey_public;
@@ -2989,10 +3012,10 @@ interface HistoryReceiver {
     void expect_media(sequence<string> media_ids);
     [Throws=HistoryError]
     HistoryStep feed(bytes data);
-    /// After `AwaitKeys`: the directory's keys for that device and the QR pin. Returns the reply
+    /// After `AwaitKeys`: the directory's keys for that device and `pins`, as in `history_import`. Returns the reply
     /// to write back (nearby), or nothing (file, or a verified skip).
     [Throws=HistoryError]
-    bytes? accept(HistoryKnownKeys known, HistoryPin pin);
+    bytes? accept(HistoryKnownKeys known, bytes? pins);
     /// The socket closed or the file ended: `Truncated` unless the stream finished.
     [Throws=HistoryError]
     void end_of_input();

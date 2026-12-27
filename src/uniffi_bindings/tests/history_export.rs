@@ -1,9 +1,9 @@
 use super::{history_peer, named_core};
 use crate::{
-    DeviceCertKeys, HistoryContents, HistoryError, HistoryExport, HistoryExportError,
-    HistoryExportStep, HistoryMediaElsewhere, HistoryPin, HistoryStatus, HistoryTarget, LocalStore,
+    DeviceCertKeys, DeviceCheck, HistoryContents, HistoryError, HistoryExport, HistoryExportError,
+    HistoryExportStep, HistoryMediaElsewhere, HistoryStatus, HistoryTarget, LocalStore,
     OfferedPeerDevice, OrchestratorCore, history_max_blob_bytes, history_qr_fingerprint,
-    history_reply_len,
+    history_reply_len, read_device_check_qr,
 };
 use construct_store::{Chat, Contact, Message, payload};
 use std::sync::Arc;
@@ -26,11 +26,12 @@ fn listed(core: &OrchestratorCore, id: &str) -> OfferedPeerDevice {
     }
 }
 
-fn pin(core: &OrchestratorCore) -> HistoryPin {
+fn pin(core: &OrchestratorCore) -> Option<Vec<u8>> {
     let keys = history_peer(core);
-    HistoryPin::Fingerprint {
-        fingerprint: history_qr_fingerprint(keys.identity_public, keys.hybrid_public),
-    }
+    Some(history_qr_fingerprint(
+        keys.identity_public,
+        keys.hybrid_public,
+    ))
 }
 
 struct Pair {
@@ -46,14 +47,14 @@ impl Pair {
         }
     }
 
-    fn target(&self, pin: HistoryPin) -> HistoryTarget {
+    fn target(&self, pins: Option<Vec<u8>>) -> HistoryTarget {
         let (new, id) = &self.new;
         let account = vec![listed(new, id)];
         let prekey = new.current_kyber_spk_upload().unwrap().unwrap();
         HistoryTarget {
             device_id: id.clone(),
             account,
-            pin,
+            pins,
             kyber_prekey_id: prekey.key_id,
             kyber_prekey_public: prekey.public_key,
             kyber_prekey_created_at: prekey.created_at,
@@ -187,7 +188,7 @@ fn an_export_answers_every_step_of_the_platforms_loop() {
 #[test]
 fn an_export_asks_for_what_only_the_platform_has() {
     let pair = Pair::new();
-    let target = pair.target(HistoryPin::BundleOnly);
+    let target = pair.target(pin(&pair.new.0));
     let export = pair
         .export(store(), true, HistoryContents::All, target, vec![9; 32])
         .unwrap();
@@ -218,17 +219,18 @@ fn an_export_names_what_stopped_it() {
     };
     let protocol = |reason| Err(HistoryExportError::Protocol { reason });
     assert_eq!(
-        start(store(), pair.target(HistoryPin::Absent), vec![9; 32]),
+        start(store(), pair.target(None), vec![9; 32]),
         protocol(HistoryError::QrPinAbsent)
     );
-    let mut nobody = pair.target(HistoryPin::BundleOnly);
+    let pinned = || pair.target(pin(&pair.new.0));
+    let mut nobody = pinned();
     nobody.account.clear();
     assert_eq!(
         start(store(), nobody, vec![9; 32]),
         Err(HistoryExportError::UnknownReceiver)
     );
     assert_eq!(
-        start(store(), pair.target(HistoryPin::BundleOnly), vec![9; 31]),
+        start(store(), pinned(), vec![9; 31]),
         Err(HistoryExportError::Storage)
     );
     let wiped = store();
@@ -237,7 +239,7 @@ fn an_export_names_what_stopped_it() {
             wiped.clone(),
             true,
             HistoryContents::Transcript,
-            pair.target(HistoryPin::BundleOnly),
+            pinned(),
             vec![9; 32],
         )
         .unwrap();
@@ -247,7 +249,49 @@ fn an_export_names_what_stopped_it() {
         Err(HistoryExportError::StoreClosed)
     ));
     assert_eq!(
-        start(wiped, pair.target(HistoryPin::BundleOnly), vec![9; 32]),
+        start(wiped, pinned(), vec![9; 32]),
         Err(HistoryExportError::StoreClosed)
     );
+}
+
+/// The new device shows its code, the old one scans it, and only then does its history go there.
+/// Mutations that redden it: the code carries another device's keys; `pins` do not reach the caller.
+#[test]
+fn a_scanned_check_code_lets_the_history_go() {
+    let pair = Pair::new();
+    let (old, new) = (&pair.old.0, &pair.new.0);
+    let account = || vec![listed(new, &pair.new.1), listed(old, &pair.old.1)];
+    let code =
+        |core: &OrchestratorCore| read_device_check_qr(core.device_check_qr().unwrap()).unwrap();
+    let check = |code| old.check_own_device(code, account(), Some(vec![5; 32]));
+
+    let DeviceCheck::Known { pins } = check(code(new)).unwrap() else {
+        panic!("the device the account lists is known");
+    };
+    assert_eq!(pins, [vec![5; 32], pin(new).unwrap()].concat());
+    let send = |pins| {
+        let target = pair.target(pins);
+        pair.export(
+            store(),
+            true,
+            HistoryContents::Transcript,
+            target,
+            vec![9; 32],
+        )
+        .map(|_| ())
+    };
+    assert!(send(Some(vec![5; 32])).is_err());
+    send(Some(pins)).unwrap();
+
+    assert!(matches!(check(code(old)), Ok(DeviceCheck::ThisDevice)));
+    assert!(matches!(
+        old.check_own_device(code(new), vec![], None),
+        Ok(DeviceCheck::NotListed)
+    ));
+    let mut other = code(new);
+    other.fingerprint[0] ^= 1;
+    assert!(matches!(check(other), Ok(DeviceCheck::OtherKeys)));
+    let mut short = code(new);
+    short.fingerprint.pop();
+    assert!(matches!(check(short), Err(HistoryError::Malformed)));
 }

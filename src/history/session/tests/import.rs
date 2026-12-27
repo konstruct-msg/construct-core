@@ -1,9 +1,11 @@
 use super::*;
 use crate::crypto::device_certificate::{self, LinkEvidence};
+use crate::device_link_qr::CheckCode;
 use crate::history::discovery::qr_fingerprint;
 use crate::history::import::{Import, ImportError, ImportSummary};
 use crate::history::media_place::MediaPlace;
 use crate::history::records::{self, MessageBody, MessageRecord};
+use crate::history::trust::{self, Checked};
 use crate::protobuf_wire::FieldWriter;
 use construct_store::sealed_file::{SealError, SealedReader, media_context};
 use construct_store::{CallRecord, Chat, Contact, Message, Reaction, Store, delivery, payload};
@@ -185,25 +187,25 @@ impl Transfer {
         Self { old, new, file }
     }
 
-    fn start(&self, held: Pin) -> Import {
+    fn start(&self, held: Pins) -> Import {
         Import::new(Source::File, USER, held, place(), 12_345)
     }
 
     fn import(&self, store: &Store, input: &[u8]) -> (ImportSummary, Result<(), ImportError>) {
-        self.import_with_pin(store, input, Pin::Fingerprint(fingerprint(&self.old)))
+        self.import_with_pin(store, input, Pins::Devices(vec![fingerprint(&self.old)]))
     }
 
     fn import_with_pin(
         &self,
         store: &Store,
         input: &[u8],
-        held: Pin,
+        held: Pins,
     ) -> (ImportSummary, Result<(), ImportError>) {
         let (import, outcome) = self.run(store, input, held);
         (import.summary().clone(), outcome)
     }
 
-    fn run(&self, store: &Store, input: &[u8], held: Pin) -> (Import, Result<(), ImportError>) {
+    fn run(&self, store: &Store, input: &[u8], held: Pins) -> (Import, Result<(), ImportError>) {
         let mut import = self.start(held);
         let account = [Listed::new(&self.old, None), Listed::new(&self.new, None)];
         let outcome = (|| {
@@ -237,7 +239,7 @@ pub(super) fn place() -> MediaPlace {
 #[test]
 fn a_block_of_exactly_need_bytes_is_accepted_and_one_more_is_refused() {
     let transfer = Transfer::new(&[(record_type::MESSAGE, record("one", PEER))]);
-    let start = || transfer.start(Pin::Fingerprint(fingerprint(&transfer.old)));
+    let start = || transfer.start(Pins::Devices(vec![fingerprint(&transfer.old)]));
     let store = store();
     let refused = |import: &mut Import, block: &[u8]| {
         assert!(matches!(
@@ -310,7 +312,7 @@ fn the_store_receives_no_messages_when_the_offer_pin_differs() {
     wrong[0] ^= 1;
     let store = store();
     let (summary, result) =
-        transfer.import_with_pin(&store, &transfer.file, Pin::Fingerprint(wrong));
+        transfer.import_with_pin(&store, &transfer.file, Pins::Devices(vec![wrong]));
     assert!(matches!(
         result,
         Err(ImportError::History(HistoryFailure::QrPinMismatch))
@@ -731,7 +733,7 @@ fn a_transfer_cut_in_a_blob_leaves_no_file() {
     let dir = tempfile::tempdir().unwrap();
     let store = on_disk(&dir);
     let cut = transfer.file.len() - 80_000;
-    let held = || Pin::Fingerprint(fingerprint(&transfer.old));
+    let held = || Pins::Devices(vec![fingerprint(&transfer.old)]);
     let (stopped, outcome) = transfer.run(&store, &transfer.file[..cut], held());
     assert!(matches!(
         outcome,
@@ -740,7 +742,7 @@ fn a_transfer_cut_in_a_blob_leaves_no_file() {
     let summary = stopped.summary();
     assert_eq!((summary.messages_added, summary.media_added), (1, 0));
     assert!(summary.media_bytes_received > 0, "the blob had begun");
-    assert_eq!(summary.sender_fingerprint, None, "only a whole one counts");
+    assert_eq!(summary.pins, None, "only a whole one counts");
     assert!(media_files(&dir).is_empty());
 
     // The same with a chunk that does not open.
@@ -779,7 +781,7 @@ fn a_media_file_that_cannot_be_written_is_an_error() {
 fn nearby(store: &Store, phase: u8, cargo: Cargo<'_>) -> ImportSummary {
     let (old, new) = (TestDevice::new(1), TestDevice::new(7));
     let mut sender = Sender::nearby(&old, USER, &new.peer(), false, None).unwrap();
-    let held = Pin::Fingerprint(fingerprint(&old));
+    let held = Pins::Devices(vec![fingerprint(&old)]);
     let mut import = Import::new(Source::Nearby, USER, held, place(), 12_345);
     let mut input = sender.first_frame().to_vec();
     let mut at = 0;
@@ -800,7 +802,7 @@ fn nearby(store: &Store, phase: u8, cargo: Cargo<'_>) -> ImportSummary {
     assert_eq!(at, input.len());
     import.end_of_input().unwrap();
     assert_eq!(
-        import.summary().sender_fingerprint.as_deref(),
+        import.summary().pins.as_deref(),
         Some(&fingerprint(&old)[..])
     );
     import.summary().clone()
@@ -849,7 +851,7 @@ fn a_skip_names_the_device_it_came_from() {
     let (old, new) = (TestDevice::new(1), TestDevice::new(7));
     let sender = Sender::nearby(&old, USER, &new.peer(), true, None).unwrap();
     let store = store();
-    let mut import = Import::new(Source::Nearby, USER, Pin::BundleOnly, place(), 1);
+    let mut import = Import::new(Source::Nearby, USER, Pins::DirectoryOnly, place(), 1);
     let frame = sender.first_frame();
     let mut at = 0;
     while at < frame.len() {
@@ -864,7 +866,7 @@ fn a_skip_names_the_device_it_came_from() {
     assert_eq!(
         *import.summary(),
         ImportSummary {
-            sender_fingerprint: Some(fingerprint(&old).to_vec()),
+            pins: Some(fingerprint(&old).to_vec()),
             ..Default::default()
         }
     );
@@ -879,7 +881,7 @@ fn a_sender_is_believed_by_pin_or_certificate_only() {
     let (old, new) = (&transfer.old, &transfer.new);
     let (first, stranger) = (TestDevice::new(3), TestDevice::new(4));
     let own = || Listed::new(new, None);
-    let judge = |held: Pin, account: &[Listed]| -> Result<(), ImportError> {
+    let judge = |held: Pins, account: &[Listed]| -> Result<(), ImportError> {
         let mut import = transfer.start(held);
         let header = import.need().unwrap();
         import.feed(&store(), &transfer.file[..header]).unwrap();
@@ -892,12 +894,15 @@ fn a_sender_is_believed_by_pin_or_certificate_only() {
             "{outcome:?}, not {why}"
         );
     };
-    let pinned = |d: &TestDevice| Pin::Fingerprint(fingerprint(d));
+    let pinned = |d: &TestDevice| Pins::Devices(vec![fingerprint(d)]);
 
     judge(pinned(old), &[own(), Listed::new(old, None)]).unwrap();
-    judge(Pin::BundleOnly, &[own(), Listed::new(old, None)]).unwrap();
+    judge(Pins::DirectoryOnly, &[own(), Listed::new(old, None)]).unwrap();
+    // Linked by another device, then shown the sender's code.
+    let shown = Pins::Devices(vec![fingerprint(&first), fingerprint(old)]);
+    judge(shown, &[own(), Listed::new(old, None)]).unwrap();
     // This device linked the sender itself, so it holds no pin of it.
-    judge(Pin::Absent, &[own(), Listed::new(old, Some(new))]).unwrap();
+    judge(Pins::Devices(vec![]), &[own(), Listed::new(old, Some(new))]).unwrap();
     // The device that linked this one vouched for the sender, or for the one that did.
     let first_listed = || Listed::new(&first, None);
     judge(
@@ -916,7 +921,7 @@ fn a_sender_is_believed_by_pin_or_certificate_only() {
     .unwrap();
 
     refused(
-        judge(Pin::Absent, &[own(), Listed::new(old, None)]),
+        judge(Pins::Devices(vec![]), &[own(), Listed::new(old, None)]),
         HistoryFailure::QrPinAbsent,
     );
     refused(
@@ -928,7 +933,7 @@ fn a_sender_is_believed_by_pin_or_certificate_only() {
     );
     refused(
         judge(
-            Pin::Absent,
+            Pins::Devices(vec![]),
             &[
                 own(),
                 Listed::new(&stranger, None),
@@ -940,7 +945,7 @@ fn a_sender_is_believed_by_pin_or_certificate_only() {
     // Neither this device nor the pinned one is listed: a certificate then proves nothing.
     refused(
         judge(
-            Pin::Absent,
+            Pins::Devices(vec![]),
             &[
                 Listed::new(&stranger, None),
                 Listed::new(old, Some(&stranger)),
@@ -952,4 +957,45 @@ fn a_sender_is_believed_by_pin_or_certificate_only() {
         judge(pinned(old), &[own()]),
         Err(ImportError::UnknownSender)
     ));
+}
+
+/// The device linked through a second one refuses the first; its code settles it, and every device
+/// the first one linked with it. Mutations: any listed device is known; the id alone is enough; the
+/// pins held before are lost.
+#[test]
+fn a_check_code_names_a_device_the_directory_lists() {
+    let transfer = Transfer::new(&[]);
+    let (first, new) = (&transfer.old, &transfer.new);
+    let second = TestDevice::new(3);
+    let account = [
+        Listed::new(first, None),
+        Listed::new(&second, Some(first)),
+        Listed::new(new, Some(&second)),
+    ];
+    let listed: Vec<_> = account.iter().map(Listed::view).collect();
+    let held = || Pins::Devices(vec![fingerprint(&second)]);
+    let code = |d: &Listed, fingerprint| CheckCode {
+        device_id: d.view().device_id.to_owned(),
+        fingerprint,
+    };
+    let check = |code, account: &[OfferedDevice<'_>]| trust::check(new, &code, account, held());
+
+    assert_eq!(
+        check(code(&account[0], fingerprint(first)), &listed),
+        Ok(Checked::Known {
+            pins: vec![fingerprint(&second), fingerprint(first)]
+        })
+    );
+    assert_eq!(
+        check(code(&account[0], fingerprint(&second)), &listed),
+        Ok(Checked::OtherKeys)
+    );
+    assert_eq!(
+        check(code(&account[0], fingerprint(first)), &listed[1..]),
+        Ok(Checked::NotListed)
+    );
+    assert_eq!(
+        check(code(&account[2], fingerprint(new)), &listed),
+        Ok(Checked::ThisDevice)
+    );
 }

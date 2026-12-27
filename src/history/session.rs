@@ -16,8 +16,9 @@ use super::channel::{self, CHUNK_PLAINTEXT, ChunkCipher, EOF, LEN_PREFIX, Salt};
 use super::cth1::{self, Envelope, Event};
 use super::frames::{
     self, CTHF_HEADER_LEN, CthfHeader, KEM_CT, KnownKeys, Local, OPENING_LEN, Opening, PREFIX_LEN,
-    Pin, Prefix, Reply, device_id_raw,
+    Prefix, Reply, device_id_raw,
 };
+use super::pins::Pins;
 use super::{HistoryFailure, ct_eq};
 
 /// What a history transfer needs from this device's keys, without the keys.
@@ -525,16 +526,16 @@ impl Receiver {
         }
     }
 
-    /// The directory's keys for the device the frame names, and what the QR pinned. Verified in
+    /// The directory's keys for the device the frame names, and `pins`, what this device was shown. Verified in
     /// the spec's order; only then is anything decapsulated. For a nearby opening, returns the
     /// reply to write back; a verified skip returns nothing and the receiver is `Skipped`.
     pub fn accept(
         &mut self,
         keys: &dyn DeviceKeys,
         known: &KnownKeys,
-        pin: &Pin,
+        pins: &Pins,
     ) -> Result<Option<Vec<u8>>, HistoryFailure> {
-        match self.accept_inner(keys, known, pin) {
+        match self.accept_inner(keys, known, pins) {
             Ok(reply) => Ok(reply),
             Err(f) => Err(self.fail(f)),
         }
@@ -544,7 +545,7 @@ impl Receiver {
         &mut self,
         keys: &dyn DeviceKeys,
         known: &KnownKeys,
-        pin: &Pin,
+        pins: &Pins,
     ) -> Result<Option<Vec<u8>>, HistoryFailure> {
         if self.state != ReceiverState::AwaitKeys {
             return Err(HistoryFailure::Malformed);
@@ -557,7 +558,7 @@ impl Receiver {
         match self.source {
             Source::Nearby => {
                 let opening = self.opening.take().ok_or(HistoryFailure::Malformed)?;
-                frames::verify_opening(&opening, &local, known, pin)?;
+                frames::verify_opening(&opening, &local, known, pins)?;
                 if opening.skipped {
                     self.state = ReceiverState::Skipped;
                     return Ok(None);
@@ -584,7 +585,7 @@ impl Receiver {
             }
             Source::File => {
                 let header = self.header.take().ok_or(HistoryFailure::Malformed)?;
-                frames::verify_cthf(&header, &local, known, pin)?;
+                frames::verify_cthf(&header, &local, known, pins)?;
                 let key = keys.file_channel_key(
                     &header.sender_eph,
                     header.recipient_kyber_key_id,
@@ -789,7 +790,7 @@ mod tests {
         let mut receiver = Receiver::new(Source::File, USER);
         let (mut events, mut at) = (Vec::new(), 0);
         drive(&mut receiver, bytes, &mut at, &mut events)?;
-        receiver.accept(&VectorReceiver, &known, &Pin::BundleOnly)?;
+        receiver.accept(&VectorReceiver, &known, &Pins::DirectoryOnly)?;
         assert_eq!(
             drive(&mut receiver, bytes, &mut at, &mut events)?,
             Status::Done
@@ -916,7 +917,7 @@ mod tests {
             }
         );
         let reply = receiver
-            .accept(&new, &old.peer().known(), &Pin::BundleOnly)
+            .accept(&new, &old.peer().known(), &Pins::DirectoryOnly)
             .unwrap()
             .unwrap();
         sender.accept_reply(&reply).unwrap();
@@ -975,7 +976,7 @@ mod tests {
         ));
         assert_eq!(
             receiver
-                .accept(&new, &old.peer().known(), &Pin::BundleOnly)
+                .accept(&new, &old.peer().known(), &Pins::DirectoryOnly)
                 .unwrap(),
             None
         );
@@ -1038,7 +1039,7 @@ mod tests {
             .unwrap();
         sender.finish(&mut file).unwrap();
 
-        let open_file = |user, pin: Pin| {
+        let open_file = |user, pin: Pins| {
             let mut receiver = Receiver::new(Source::File, user);
             let (mut events, mut at) = (Vec::new(), 0);
             let status = drive(&mut receiver, &file, &mut at, &mut events)?;
@@ -1059,15 +1060,15 @@ mod tests {
             Ok(events)
         };
         assert_eq!(
-            open_file([9; 16], Pin::Fingerprint(fingerprint)),
+            open_file([9; 16], Pins::Devices(vec![fingerprint])),
             Err(HistoryFailure::UserMismatch)
         );
         assert_eq!(
-            open_file(USER, Pin::Absent),
+            open_file(USER, Pins::Devices(vec![])),
             Err(HistoryFailure::QrPinAbsent)
         );
         assert_eq!(
-            open_file(USER, Pin::Fingerprint(other_fingerprint)),
+            open_file(USER, Pins::Devices(vec![other_fingerprint])),
             Err(HistoryFailure::QrPinMismatch)
         );
 
@@ -1086,7 +1087,7 @@ mod tests {
             })
             .unwrap();
         assert!(store.message(&snapshot.id).unwrap().is_none());
-        let mut messages = open_file(USER, Pin::Fingerprint(fingerprint))
+        let mut messages = open_file(USER, Pins::Devices(vec![fingerprint]))
             .unwrap()
             .into_iter()
             .filter_map(|event| match event {
@@ -1132,7 +1133,7 @@ mod tests {
         let (mut events, mut at) = (Vec::new(), 0);
         drive(&mut receiver, &file, &mut at, &mut events).unwrap();
         receiver
-            .accept(&new, &old.peer().known(), &Pin::BundleOnly)
+            .accept(&new, &old.peer().known(), &Pins::DirectoryOnly)
             .unwrap();
         assert_eq!(
             drive(&mut receiver, &file, &mut at, &mut events),
@@ -1151,7 +1152,7 @@ mod tests {
         drive(&mut receiver, &opening, &mut 0, &mut Vec::new()).unwrap();
         assert_eq!(
             receiver
-                .accept(&new, &old.peer().known(), &Pin::BundleOnly)
+                .accept(&new, &old.peer().known(), &Pins::DirectoryOnly)
                 .unwrap(),
             None
         );
@@ -1222,7 +1223,7 @@ mod tests {
         let mut receiver = Receiver::new(Source::Nearby, USER);
         drive(&mut receiver, sender.first_frame(), &mut 0, &mut Vec::new()).unwrap();
         let reply = receiver
-            .accept(&new, &old.peer().known(), &Pin::BundleOnly)
+            .accept(&new, &old.peer().known(), &Pins::DirectoryOnly)
             .unwrap()
             .unwrap();
         sender.accept_reply(&reply).unwrap();
@@ -1281,7 +1282,7 @@ mod tests {
             let mut r = Receiver::new(Source::File, USER);
             let (mut ev, mut at) = (Vec::new(), 0);
             drive(&mut r, bytes, &mut at, &mut ev)?;
-            r.accept(&new, &old.peer().known(), &Pin::BundleOnly)?;
+            r.accept(&new, &old.peer().known(), &Pins::DirectoryOnly)?;
             drive(&mut r, bytes, &mut at, &mut ev)
         };
         assert_eq!(open(&file), Ok(Status::Done));
@@ -1300,7 +1301,7 @@ mod tests {
         let mut r = Receiver::new(Source::File, USER);
         let (mut ev, mut at) = (Vec::new(), 0);
         drive(&mut r, cut, &mut at, &mut ev).unwrap();
-        r.accept(&new, &old.peer().known(), &Pin::BundleOnly)
+        r.accept(&new, &old.peer().known(), &Pins::DirectoryOnly)
             .unwrap();
         assert_eq!(drive(&mut r, cut, &mut at, &mut ev), Ok(Status::NeedMore));
         assert_eq!(r.end_of_input(), Err(HistoryFailure::Truncated));

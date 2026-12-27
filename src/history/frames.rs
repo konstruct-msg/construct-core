@@ -25,6 +25,7 @@
 //! `kem_ct` is ML-KEM-1024 since PQXDH v2 (the spec's layout still says ML-KEM-768 / 1088); the
 //! version bytes did not change, and every frame is length-checked exactly.
 
+use super::pins::Pins;
 use super::{HistoryFailure, ct_eq};
 use crate::byte_reader::{ByteReader, CutShort};
 use crate::crypto::hybrid_signature;
@@ -349,18 +350,6 @@ impl CthfHeader {
 
 // ── Verification ──────────────────────────────────────────────────────────────
 
-/// What the link QR pinned for the other device.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Pin {
-    /// Flow A: `SHA256(identity ‖ hybrid)` of the offering device.
-    Fingerprint([u8; 32]),
-    /// Flow B, or a file imported outside the link session: the directory is the only pin.
-    /// Accepted, and named in the log.
-    BundleOnly,
-    /// Nothing pins the other device. Refused.
-    Absent,
-}
-
 /// The other device's keys as the directory (`GetPreKeyBundles`) returned them. Advertised keys
 /// in a frame are compared to these and the signature is verified with these — never with the
 /// frame's own, which would trust whoever is on the LAN.
@@ -387,17 +376,16 @@ fn check_known(identity: &[u8], hybrid: &[u8], known: &KnownKeys) -> Result<(), 
     Ok(())
 }
 
-pub(super) fn check_pin(identity: &[u8], hybrid: &[u8], pin: &Pin) -> Result<(), HistoryFailure> {
-    match pin {
-        Pin::Absent => Err(HistoryFailure::QrPinAbsent),
-        Pin::BundleOnly => Ok(()),
-        Pin::Fingerprint(fp) => {
-            if ct_eq(&super::discovery::qr_fingerprint(identity, hybrid), fp) {
-                Ok(())
-            } else {
-                Err(HistoryFailure::QrPinMismatch)
-            }
-        }
+pub(super) fn check_pins(
+    identity: &[u8],
+    hybrid: &[u8],
+    pins: &Pins,
+) -> Result<(), HistoryFailure> {
+    match pins {
+        Pins::DirectoryOnly => Ok(()),
+        Pins::Devices(devices) if devices.is_empty() => Err(HistoryFailure::QrPinAbsent),
+        devices if devices.names(&super::discovery::qr_fingerprint(identity, hybrid)) => Ok(()),
+        Pins::Devices(_) => Err(HistoryFailure::QrPinMismatch),
     }
 }
 
@@ -411,7 +399,7 @@ pub fn verify_opening(
     o: &Opening,
     local: &Local,
     known: &KnownKeys,
-    pin: &Pin,
+    pins: &Pins,
 ) -> Result<(), HistoryFailure> {
     if !(ct_eq(&o.sender_device_id, &device_id_raw(&o.sender_identity))
         & ct_eq(&o.receiver_device_id, &local.device_id))
@@ -422,7 +410,7 @@ pub fn verify_opening(
         return Err(HistoryFailure::KemKeyIdMismatch);
     }
     check_known(&o.sender_identity, &o.sender_hybrid, known)?;
-    check_pin(&o.sender_identity, &o.sender_hybrid, pin)?;
+    check_pins(&o.sender_identity, &o.sender_hybrid, pins)?;
     check_signature(&known.hybrid_public, &o.signed_message(), &o.signature)
 }
 
@@ -458,7 +446,7 @@ pub fn verify_cthf(
     h: &CthfHeader,
     local: &Local,
     known: &KnownKeys,
-    pin: &Pin,
+    pins: &Pins,
 ) -> Result<(), HistoryFailure> {
     if !(ct_eq(&h.recipient_device_id, &local.device_id)
         & ct_eq(&h.source_device_id, &device_id_raw(&h.sender_identity)))
@@ -469,7 +457,7 @@ pub fn verify_cthf(
         return Err(HistoryFailure::KemKeyIdMismatch);
     }
     check_known(&h.sender_identity, &h.sender_hybrid, known)?;
-    check_pin(&h.sender_identity, &h.sender_hybrid, pin)?;
+    check_pins(&h.sender_identity, &h.sender_hybrid, pins)?;
     check_signature(&known.hybrid_public, &h.signed_message(), &h.signature)
 }
 
@@ -515,7 +503,7 @@ mod tests {
         let o = Opening::parse(&bytes).unwrap();
         assert_eq!(o.to_bytes().unwrap(), bytes);
         assert_eq!(
-            verify_opening(&o, &local, &offering, &Pin::BundleOnly),
+            verify_opening(&o, &local, &offering, &Pins::DirectoryOnly),
             Ok(())
         );
 
@@ -524,7 +512,7 @@ mod tests {
             &offering.hybrid_public,
         );
         assert_eq!(
-            verify_opening(&o, &local, &offering, &Pin::Fingerprint(fp)),
+            verify_opening(&o, &local, &offering, &Pins::Devices(vec![fp])),
             Ok(())
         );
 
@@ -567,7 +555,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(
-            verify_opening(&o, &local, &offering, &Pin::BundleOnly),
+            verify_opening(&o, &local, &offering, &Pins::DirectoryOnly),
             Err(HistoryFailure::SignatureInvalid)
         );
         assert_eq!(
@@ -585,7 +573,10 @@ mod tests {
         let bytes = vectors::hex_field(&vectors::named("cthf_header"), "hex");
         let h = CthfHeader::parse(&bytes).unwrap();
         assert_eq!(h.to_bytes().unwrap(), bytes);
-        assert_eq!(verify_cthf(&h, &local, &offering, &Pin::BundleOnly), Ok(()));
+        assert_eq!(
+            verify_cthf(&h, &local, &offering, &Pins::DirectoryOnly),
+            Ok(())
+        );
 
         let wrong = vectors::named("cthf_wrong_kyber_key_id");
         let h = CthfHeader::parse(&vectors::hex_field(&wrong, "hex")).unwrap();
@@ -594,7 +585,7 @@ mod tests {
             wrong["recipient_kyber_key_id"].as_u64().unwrap() as u32
         );
         assert_eq!(
-            verify_cthf(&h, &local, &offering, &Pin::BundleOnly),
+            verify_cthf(&h, &local, &offering, &Pins::DirectoryOnly),
             Err(HistoryFailure::KemKeyIdMismatch)
         );
     }
@@ -613,7 +604,7 @@ mod tests {
         let mut claims_another = o.clone();
         claims_another.sender_device_id = [0; 16];
         assert_eq!(
-            verify_opening(&claims_another, &local, &offering, &Pin::BundleOnly),
+            verify_opening(&claims_another, &local, &offering, &Pins::DirectoryOnly),
             Err(HistoryFailure::IdentityMismatch),
             "a sender id its identity key does not derive to"
         );
@@ -622,11 +613,11 @@ mod tests {
         let mut from_another = h.clone();
         from_another.source_device_id = [0; 16];
         assert_eq!(
-            verify_cthf(&from_another, &local, &offering, &Pin::BundleOnly),
+            verify_cthf(&from_another, &local, &offering, &Pins::DirectoryOnly),
             Err(HistoryFailure::IdentityMismatch)
         );
         assert_eq!(
-            verify_cthf(&h, &local, &receiver, &Pin::BundleOnly),
+            verify_cthf(&h, &local, &receiver, &Pins::DirectoryOnly),
             Err(HistoryFailure::IdentityMismatch),
             "a file whose keys are not the directory's"
         );
@@ -636,7 +627,7 @@ mod tests {
             ..local.clone()
         };
         assert_eq!(
-            verify_opening(&o, &elsewhere, &offering, &Pin::BundleOnly),
+            verify_opening(&o, &elsewhere, &offering, &Pins::DirectoryOnly),
             Err(HistoryFailure::IdentityMismatch)
         );
         let rotated = Local {
@@ -644,11 +635,11 @@ mod tests {
             ..local.clone()
         };
         assert_eq!(
-            verify_opening(&o, &rotated, &offering, &Pin::BundleOnly),
+            verify_opening(&o, &rotated, &offering, &Pins::DirectoryOnly),
             Err(HistoryFailure::KemKeyIdMismatch)
         );
         assert_eq!(
-            verify_opening(&o, &local, &receiver, &Pin::BundleOnly),
+            verify_opening(&o, &local, &receiver, &Pins::DirectoryOnly),
             Err(HistoryFailure::IdentityMismatch),
             "advertised keys that are not the directory's"
         );
@@ -657,22 +648,22 @@ mod tests {
             ..offering.clone()
         };
         assert_eq!(
-            verify_opening(&o, &local, &no_hybrid, &Pin::BundleOnly),
+            verify_opening(&o, &local, &no_hybrid, &Pins::DirectoryOnly),
             Err(HistoryFailure::NoHybridKey)
         );
         assert_eq!(
-            verify_opening(&o, &local, &offering, &Pin::Fingerprint([0; 32])),
+            verify_opening(&o, &local, &offering, &Pins::Devices(vec![[0; 32]])),
             Err(HistoryFailure::QrPinMismatch)
         );
         assert_eq!(
-            verify_opening(&o, &local, &offering, &Pin::Absent),
+            verify_opening(&o, &local, &offering, &Pins::Devices(vec![])),
             Err(HistoryFailure::QrPinAbsent)
         );
 
         let mut tampered = o.clone();
         tampered.payload_len += 1;
         assert_eq!(
-            verify_opening(&tampered, &local, &offering, &Pin::BundleOnly),
+            verify_opening(&tampered, &local, &offering, &Pins::DirectoryOnly),
             Err(HistoryFailure::SignatureInvalid),
             "the payload length is signed"
         );

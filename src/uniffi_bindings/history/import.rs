@@ -3,10 +3,11 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::{HistoryError, HistoryImportSummary, HistoryKeySource, HistoryPin, HistoryStatus};
+use super::{HistoryError, HistoryImportSummary, HistoryKeySource, HistoryStatus};
 use crate::crypto::device_certificate::OfferedDevice;
 use crate::history::import::{Import, ImportError};
 use crate::history::media_place::MediaPlace;
+use crate::history::pins::Pins;
 use crate::history::session::Source;
 use crate::local_store_bindings::{LocalStore, LocalStoreError};
 use crate::uniffi_bindings::OfferedPeerDevice;
@@ -65,7 +66,7 @@ impl HistoryImport {
         store: Arc<LocalStore>,
         user_id: [u8; 16],
         source: Source,
-        pin: HistoryPin,
+        pins: Option<Vec<u8>>,
         media: (Vec<u8>, Option<String>),
         now_ms: i64,
     ) -> Result<Self, HistoryImportError> {
@@ -79,7 +80,7 @@ impl HistoryImport {
             state: Mutex::new(Import::new(
                 source,
                 user_id,
-                pin.into_core()?,
+                Pins::read(pins.as_deref()),
                 place,
                 now_ms,
             )),
