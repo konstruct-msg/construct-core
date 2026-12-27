@@ -520,7 +520,7 @@ fn decryption_error_needed(cid: &str) -> RoutingDecision {
 #[test]
 fn an_unread_message_with_no_error_to_send_is_not_recorded() {
     let mut o = make_orchestrator("alice");
-    let actions = o.decision_to_actions(decryption_error_needed("bob"), "");
+    let actions = o.decision_to_actions(decryption_error_needed("bob"));
     assert!(
         !actions.iter().any(|a| matches!(
             a,
@@ -561,7 +561,7 @@ fn the_platform_restore_keeps_previous_states_and_the_retire() {
 #[test]
 fn a_refused_decrypt_reports_its_cause() {
     let mut o = make_orchestrator("alice");
-    let actions = o.decision_to_actions(decryption_error_needed("bob"), "");
+    let actions = o.decision_to_actions(decryption_error_needed("bob"));
     assert!(
         actions.iter().any(|a| matches!(
             a,
@@ -582,13 +582,10 @@ fn test_message_arriving_during_init_is_reported_queued_not_dropped() {
     let mut o = make_orchestrator("alice");
     assert!(o.opens.begin("bob"));
 
-    let actions = o.decision_to_actions(
-        RoutingDecision::NeedSessionInit {
-            contact_id: "bob".to_string(),
-            queued_count: 2,
-        },
-        "",
-    );
+    let actions = o.decision_to_actions(RoutingDecision::NeedSessionInit {
+        contact_id: "bob".to_string(),
+        queued_count: 2,
+    });
 
     assert!(matches!(
         actions.as_slice(),

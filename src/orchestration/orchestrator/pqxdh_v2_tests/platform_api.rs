@@ -180,9 +180,9 @@ fn an_outgoing_call_signal_is_saved_then_sent_as_a_call_signal() {
 /// then the rest; the coordination state is saved too. The same payload again is a duplicate with
 /// no record of what it opened: recorded now, and nothing is saved.
 ///
-/// Mutations: drop `mark_processed` from either arm of `route_message`;
-/// `decision_mutates_coordination_state` answers always or never; `orchestrator_state_action`
-/// builds no save.
+/// Mutations: drop `mark_processed` from `read_message` or from the `Duplicate` arm of
+/// `decision_to_actions`; `read` in `handle_message_received` is always true or always false;
+/// `orchestrator_state_save` builds no save.
 #[test]
 fn a_read_message_is_recorded_and_its_key_spent_once() {
     let (mut alice, mut bob) = (device("alice"), device("bob"));
@@ -227,7 +227,7 @@ fn a_read_message_is_recorded_and_its_key_spent_once() {
 
 /// A message that opens nothing yet and one nobody here can read change nothing of the
 /// coordination state, so neither asks for a save of it: a save costs a keychain write per
-/// message. Mutation: `decision_mutates_coordination_state` answers always; the open in flight
+/// message. Mutation: `read` in `handle_message_received` is always true; the open in flight
 /// goes back into the state.
 #[test]
 fn a_message_not_read_here_does_not_save_the_coordination_state() {

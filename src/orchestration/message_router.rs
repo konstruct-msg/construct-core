@@ -28,6 +28,7 @@
 /// ```
 use std::collections::{HashMap, VecDeque};
 
+use crate::crypto::SecretBytes;
 use crate::crypto::messaging::double_ratchet::MESSAGE_KEY_CONSUMED;
 use crate::orchestration::actions::{Action, EnvelopeFacts};
 use crate::orchestration::receiving_init_plan::{ReceivingInitKind, receiving_init_kind};
@@ -50,7 +51,8 @@ pub enum RoutingDecision {
         message_id: String,
         plaintext: Vec<u8>,
         envelope: EnvelopeFacts,
-        actions: Vec<Action>,
+        /// The session's record right after this message, its key spent.
+        session: SecretBytes,
     },
     /// No active session; message queued — caller must fetch bundle and init session.
     NeedSessionInit {
@@ -71,15 +73,10 @@ pub enum RoutingDecision {
         envelope_session: Option<String>,
         reason: String,
     },
-    /// Its ratchet key is already used — discard. `actions` records it as processed.
-    Duplicate {
-        message_id: String,
-        actions: Vec<Action>,
-    },
+    /// Its ratchet key is already used — discard.
+    Duplicate { message_id: String },
     /// Pending queue for this contact is full — apply backpressure.
     QueueFull { contact_id: String },
-    /// Unrecoverable routing error.
-    Error { message: String },
 }
 
 /// The record that `message_id` was processed (`Action::MarkProcessed`).
@@ -167,8 +164,6 @@ impl MessageRouter {
     // ── Primary entry point ───────────────────────────────────────────────────
 
     /// Route one incoming message through the full decision pipeline.
-    ///
-    /// Returns a `RoutingDecision` plus any `Action`s that need executing.
     pub fn route_message(
         &mut self,
         lifecycle: &mut SessionLifecycleManager,
@@ -177,33 +172,24 @@ impl MessageRouter {
         // ── 1. A handshake with nothing to open it on ────────────────────────
         let opener = receiving_init_kind(&msg.wire) == ReceivingInitKind::Handshake;
         if opener && !lifecycle.has_active_session(&msg.contact_id) {
-            return self.enqueue_or_reject(lifecycle, msg);
+            return self.enqueue_or_reject(msg);
         }
         // ── 2. Decrypt on any state held ──────────────────────────────────────
         match lifecycle.decrypt_message(&msg.contact_id, &msg.wire) {
-            Ok(result) => {
-                let mut actions = vec![mark_processed(&msg.message_id)];
-                actions.extend(result.actions);
-                RoutingDecision::Decrypted {
-                    contact_id: msg.contact_id.clone(),
-                    message_id: msg.message_id.clone(),
-                    plaintext: result.plaintext,
-                    envelope: msg.envelope.clone(),
-                    actions,
-                }
-            }
-            Err(e) if e.starts_with(MESSAGE_KEY_CONSUMED) => {
-                // Already decrypted, and nobody recorded it: a duplicate, not a desync. Recorded now,
-                // so the next copy does not come here.
-                RoutingDecision::Duplicate {
-                    message_id: msg.message_id.clone(),
-                    actions: vec![mark_processed(&msg.message_id)],
-                }
-            }
+            Ok(read) => RoutingDecision::Decrypted {
+                contact_id: msg.contact_id.clone(),
+                message_id: msg.message_id.clone(),
+                plaintext: read.plaintext,
+                envelope: msg.envelope.clone(),
+                session: read.session,
+            },
+            Err(e) if e.starts_with(MESSAGE_KEY_CONSUMED) => RoutingDecision::Duplicate {
+                message_id: msg.message_id.clone(),
+            },
             // No state we hold is the one it was written on, and it says how to build that one:
             // the peer opened a new session. It waits for the open like any first message, and
             // the state it opens becomes current, the old one previous.
-            Err(_) if opener => self.enqueue_or_reject(lifecycle, msg),
+            Err(_) if opener => self.enqueue_or_reject(msg),
             Err(e) => RoutingDecision::DecryptionErrorNeeded {
                 contact_id: msg.contact_id.clone(),
                 message_id: msg.message_id.clone(),
@@ -219,7 +205,6 @@ impl MessageRouter {
 
     /// Process all queued messages for `contact_id` now that a session exists.
     ///
-    /// Returns one `RoutingDecision` per queued message.
     /// Returns one `RoutingDecision` per queued message, stopping early on the first message
     /// nothing held reads (`DecryptionErrorNeeded`); the rest stay queued for the next open.
     pub fn drain_pending(
@@ -318,11 +303,7 @@ impl MessageRouter {
 
     // ── Internal helpers ──────────────────────────────────────────────────────
 
-    fn enqueue_or_reject(
-        &mut self,
-        _lifecycle: &mut SessionLifecycleManager,
-        msg: &IncomingMessage,
-    ) -> RoutingDecision {
+    fn enqueue_or_reject(&mut self, msg: &IncomingMessage) -> RoutingDecision {
         let queue = self
             .pending_queues
             .entry(msg.contact_id.clone())

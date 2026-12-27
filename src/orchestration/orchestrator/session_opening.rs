@@ -1,8 +1,22 @@
 //! Initiator and responder entry points for opening and replacing a session.
 
-use super::{KyberBundleKeys, OpenRefusal, Orchestrator};
+use super::events::read_message;
+use super::{KyberBundleKeys, OpenRefusal, Orchestrator, ReceivingOpen};
 use crate::crypto::handshake::x3dh::X3DHPublicKeyBundle;
+use crate::crypto::sealed_sender::SenderRefusal;
+use crate::orchestration::actions::Action;
+use crate::orchestration::decryption_error::DecryptionErrorHint;
+use crate::orchestration::message_router::{IncomingMessage, mark_processed};
 use crate::wire_payload::WireMessage;
+use std::collections::HashSet;
+
+/// Why a waiting message names no key to open a session with.
+enum NoOpener {
+    /// Its certificate cannot be checked yet: no server key is set.
+    AwaitingServerKey,
+    /// It never will, and why.
+    Refused(String),
+}
 
 impl Orchestrator {
     /// Whether the next open with `contact_id` goes without a one-time prekey. What a platform asks
@@ -120,6 +134,156 @@ impl Orchestrator {
                 .open_from_first_message(contact_id, remote_identity, first_message)?;
         self.kyber_prekeys_dirty |= opened.kyber_prekey_burned;
         Ok(opened.plaintext)
+    }
+
+    /// Open a receiving session from what waits under `device`.
+    ///
+    /// Each carrier opens with the key its own sender certificate names, once that certificate
+    /// passes `SenderCertificate::identity_for_opening` against the server keys held now. One
+    /// attempt per carrier, in arrival order (only handshakes wait there): the key names the device, so there
+    /// is no set of bundles to search (`decisions/first-message-opens-without-the-server.md`).
+    /// Until 2026-09-27 the platform fetched the account's bundles and the core walked carriers ×
+    /// bundles, because nothing the recipient held said which device had written the message —
+    /// while the certificate beside it said so, signed.
+    ///
+    /// A failed attempt leaves nothing behind. One that opens replaces a session already held with
+    /// `device`, and the old one is kept as a previous state.
+    ///
+    /// A certificate that could not be checked because no server key is set yet is not a failure:
+    /// nothing is dropped and the answer says so (`awaiting_server_key`), so the platform retries
+    /// instead of telling the peer to start over.
+    pub fn open_receiving(&mut self, device: &str) -> ReceivingOpen {
+        let mut last_error = None;
+        let mut tried: Vec<String> = Vec::new();
+        let mut prekey_missing: HashSet<String> = HashSet::new();
+        let mut awaiting_server_key = false;
+        for carrier in self.router.pending_messages(device) {
+            let refusal = match self.opener_identity(device, &carrier) {
+                Err(NoOpener::AwaitingServerKey) => {
+                    awaiting_server_key = true;
+                    continue;
+                }
+                Err(NoOpener::Refused(refusal)) => refusal,
+                Ok(identity) => {
+                    match self.reopen_responder_session(device, &identity, &carrier.wire) {
+                        Ok(plaintext) => return self.receiving_opened(device, carrier, plaintext),
+                        Err(e) => {
+                            if e.starts_with("OTPK id=") || e.starts_with("PQXDH_KEY_UNAVAILABLE") {
+                                prekey_missing.insert(carrier.message_id.clone());
+                            }
+                            e
+                        }
+                    }
+                }
+            };
+            tried.push(carrier.message_id);
+            last_error = Some(refusal);
+        }
+
+        // The opening the queue asked for ends either way; what differs is the queue.
+        self.opens.end(device);
+        if awaiting_server_key {
+            return ReceivingOpen {
+                last_error,
+                awaiting_server_key,
+                ..Default::default()
+            };
+        }
+        ReceivingOpen {
+            actions: self.give_up_waiting(device, &prekey_missing),
+            tried_message_ids: tried,
+            last_error,
+            ..Default::default()
+        }
+    }
+
+    /// The key to open a session with `device` with, which the certificate of `carrier` names.
+    fn opener_identity(
+        &self,
+        device: &str,
+        carrier: &IncomingMessage,
+    ) -> Result<Vec<u8>, NoOpener> {
+        let Some(certificate) = &carrier.sender_certificate else {
+            return Err(NoOpener::Refused(
+                "SENDER_CERTIFICATE_MISSING: an unsealed message cannot open a session".to_string(),
+            ));
+        };
+        let now = self.clock.now_secs() as i64;
+        let identity = certificate
+            .identity_for_opening(&self.server_trust, now)
+            .map_err(|refusal| match refusal {
+                SenderRefusal::NoTrustedKey => NoOpener::AwaitingServerKey,
+                refusal => NoOpener::Refused(format!("SENDER_CERTIFICATE_REFUSED: {refusal:?}")),
+            })?;
+        // The certificate is consistent (its key derives to the device it names); what is
+        // checked here is that the platform filed the message under that device.
+        let named = crate::device_id::derive_device_id(identity);
+        if named != device {
+            return Err(NoOpener::Refused(format!(
+                "SENDER_DEVICE_MISMATCH: queued under {device}, the certificate names {named}"
+            )));
+        }
+        Ok(identity.to_vec())
+    }
+
+    /// Nothing that waits under `device` opened a session. What was tried is proven unopenable; the
+    /// rest cannot open without a session either. The queue goes, and the writer is told about each
+    /// message in it — by a decryption error it can act on, where it used to get a blind
+    /// END_SESSION.
+    fn give_up_waiting(&mut self, device: &str, prekey_missing: &HashSet<String>) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for message in self.router.take_pending(device) {
+            let hint = if prekey_missing.contains(&message.message_id) {
+                DecryptionErrorHint::PrekeyUnavailable
+            } else {
+                DecryptionErrorHint::None
+            };
+            let route = self.reply_route(
+                message.envelope_session.as_deref(),
+                message.sender_certificate.as_ref(),
+                device,
+            );
+            actions.extend(self.decryption_error_for(
+                device,
+                &message.message_id,
+                message.wire.dh_public_key,
+                route,
+                hint,
+            ));
+            // Given up is answered: a redelivery is a duplicate, not a second open or error.
+            actions.push(mark_processed(&message.message_id));
+        }
+        actions
+    }
+
+    /// The success half of `open_receiving`.
+    fn receiving_opened(
+        &mut self,
+        device: &str,
+        opener: IncomingMessage,
+        plaintext: Vec<u8>,
+    ) -> ReceivingOpen {
+        self.router.remove_pending(device, &opener.message_id);
+        self.opens.end(device);
+
+        // The opener is a message like any other from here on: recorded as processed, and
+        // answered with what a live decrypt of it would be answered with. Its session is saved by
+        // `after_session_opened`.
+        let mut actions = read_message(
+            device.to_string(),
+            opener.message_id.clone(),
+            plaintext,
+            opener.envelope,
+            None,
+        );
+        actions.extend(self.after_session_opened(device));
+
+        ReceivingOpen {
+            opened_device: Some(device.to_string()),
+            opener_message_id: Some(opener.message_id),
+            actions,
+            ..Default::default()
+        }
     }
 
     /// RESPONDER init of one message that does not wait in the queue — a sibling's SENDER_SYNC.

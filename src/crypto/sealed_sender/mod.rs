@@ -89,7 +89,7 @@ pub use construct_server_trust::MAX_DELIVERY_AGE_SECS;
 
 /// A sender certificate as the recipient unsealed it — the fields the server signed, and the
 /// signature. The platform parses the protobuf; every decision about it is made here.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SenderCertificate {
     pub user_id: String,
     pub domain: String,
@@ -101,10 +101,8 @@ pub struct SenderCertificate {
     pub signature: Vec<u8>,
     /// Id of the delegated server key that made `server_signature_hybrid`; empty from a server
     /// that does not sign with one yet.
-    #[serde(default)]
     pub server_kid: Vec<u8>,
     /// Hybrid Ed25519 ‖ ML-DSA-65 signature by that key (`crypto::server_trust`); empty likewise.
-    #[serde(default)]
     pub server_signature_hybrid: Vec<u8>,
 }
 

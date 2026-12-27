@@ -1,8 +1,4 @@
-//! Action — платформенная операция, которую Rust-ядро просит выполнить Swift/Kotlin.
-//!
-//! Rust принимает события, вычисляет решения и возвращает `Vec<Action>`.
-//! Платформенный слой исполняет каждое действие и при необходимости передаёт
-//! результат обратно через `IncomingEvent`.
+//! What the platform tells the core (`IncomingEvent`) and what the core asks of it (`Action`).
 
 use super::session_bundle::SessionBundle;
 
@@ -20,7 +16,7 @@ use super::session_bundle::SessionBundle;
 /// compiling until it says what to do with it. The string form had an `else` branch that logged
 /// "unhandled storage key" at debug level and returned success, which is where `kyber_session_state`
 /// and `kyber_spk_<id>` have been landing.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SecureStoreSlot {
     /// Double Ratchet state for one contact. Empty payload means delete.
     Session { contact_id: String },
@@ -30,7 +26,7 @@ pub enum SecureStoreSlot {
 
 /// A decrypted message body, or the share of it one KNST frame carries. Checked by the core: an
 /// index is inside its count, and `total` distinct parts in order are exactly `length` bytes.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessagePart {
     /// A chat message (1) or an own device's copy (23), never a silent type: a part of a silent
     /// frame is dropped by the core (`knst::Reading::ControlInParts`).
@@ -63,7 +59,7 @@ impl From<crate::knst::Frame<'_>> for MessagePart {
 /// with the message and gets it back with what the message became, whether that is at once, after a
 /// wait for a session, or on a later launch: until 0.108 each client kept it beside the core's queue
 /// by message id, and a message handed out after a restart had lost it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvelopeFacts {
     /// The account the message is filed under. The core does not read it.
     pub account_id: String,
@@ -75,7 +71,7 @@ pub struct EnvelopeFacts {
     pub own_copy: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// Write this and remember `message_id` as processed, in one transaction, before any action
     /// after it: the next one gives out the session with this message's key spent, and from then on
@@ -175,7 +171,7 @@ pub enum Action {
     },
 
     /// A message arrived while session init for this contact was already in flight. It is
-    /// **queued inside the core** (`pending_queues`) and drained on `SessionInitCompleted` —
+    /// **queued inside the core** (`pending_queues`) and drained once a session opens —
     /// nothing is required of the platform, and nothing has been lost.
     ///
     /// Also formerly `return vec![]`. iOS read that as a drop and logged "holding the cursor
@@ -313,10 +309,8 @@ pub enum Action {
     },
 }
 
-/// Event — входящее событие, поступающее в Rust-ядро от платформенного слоя.
-///
-/// Платформа вызывает `Orchestrator::handle_event(event)` после каждого I/O результата.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+/// What happened on the platform's side, given to `Orchestrator::handle_event`.
+#[derive(Debug, Clone)]
 pub enum IncomingEvent {
     MessageReceived {
         /// Server-assigned message UUID (used for ACK deduplication).
@@ -331,20 +325,15 @@ pub enum IncomingEvent {
         /// The sender certificate the envelope was sealed with, as unsealed and not yet checked.
         /// `None` for a message that was not sealed. The only thing a first message can open a
         /// session from — see `SenderCertificate::identity_for_opening`.
-        #[serde(default)]
         sender_certificate: Option<Box<crate::crypto::sealed_sender::SenderCertificate>>,
         /// The session envelope the message arrived in: the session its tag matched
         /// (`OrchestratorCore::open_sealed`). Set instead of a certificate — the pair names the
         /// writer — and what a DECRYPTION_ERROR is sealed back along.
-        #[serde(default)]
         envelope_session: Option<String>,
-        #[serde(default)]
         envelope: EnvelopeFacts,
     },
-    /// Platform-side outgoing regular message.
-    /// Rust orchestrator encrypts `plaintext` bytes with the Double Ratchet session,
-    /// packs a wire payload (including PQXDH KEM ciphertext for msgNum=0, sourced
-    /// internally from `pq_manager`), and returns `Action::SendEncryptedMessage`.
+    /// Encrypt `plaintext` for `contact_id` and send it: answered with the save of the session and
+    /// `Action::SendEncryptedMessage`, in that order.
     OutgoingMessage {
         /// Contact (peer) user ID.
         contact_id: String,
@@ -356,9 +345,7 @@ pub enum IncomingEvent {
         /// 0 = regular E2EE message.
         content_type: u8,
     },
-    /// Platform-side outgoing call signal.
-    /// Rust orchestrator encrypts `proto_bytes` with the Double Ratchet session,
-    /// packs a wire payload, and returns `Action::SendEncryptedMessage`.
+    /// The same for a call signal.
     OutgoingCallSignal {
         /// Contact (peer) user ID.
         contact_id: String,
@@ -419,7 +406,6 @@ pub enum IncomingEvent {
         contact_id: String,
         payload: Vec<u8>,
         /// `payload` came out of a session envelope and is the error itself, not a box to open.
-        #[serde(default)]
         opened: bool,
     },
 }

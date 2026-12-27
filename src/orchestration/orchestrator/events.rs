@@ -1,15 +1,19 @@
 //! Dispatch incoming events and translate routing decisions into ordered platform actions.
 
 use super::{
-    DECRYPT_FAILED, OpenRefusal, Orchestrator, PQ_UPGRADE_BATCH, PQ_UPGRADE_BATCH_INTERVAL_MS,
+    OpenRefusal, Orchestrator, PQ_UPGRADE_BATCH, PQ_UPGRADE_BATCH_INTERVAL_MS,
     PQ_UPGRADE_SWEEP_DELAY_MS, SessionBundle,
 };
+use crate::crypto::SecretBytes;
 use crate::orchestration::actions::{Action, EnvelopeFacts, IncomingEvent, SecureStoreSlot};
 use crate::orchestration::decryption_error::{DecryptionError, DecryptionErrorHint};
 use crate::orchestration::message_router::{IncomingMessage, RoutingDecision, mark_processed};
 use crate::orchestration::session_lifecycle::RatchetKeyOwner;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
+
+/// `NotifyError` code for a decrypt the ratchet refused. The message is the ratchet's own error.
+pub(super) const DECRYPT_FAILED: &str = "decrypt_failed";
 
 /// How long a processed message id is remembered: 30 days. A shorter one lets the server's
 /// redelivery of an old message be processed twice.
@@ -18,6 +22,10 @@ const PROCESSED_KEPT_SECS: u64 = 30 * 24 * 60 * 60;
 /// How often the GC sweep runs after its first run on launch: old processed ids, openings past
 /// their time and the retirement of unanswered handshakes past their age.
 pub(super) const GC_SWEEP_INTERVAL_MS: u64 = 10 * 60 * 1000;
+
+/// The timers the platform is asked for and answers with `TimerFired`.
+const GC_SWEEP: &str = "gc_sweep";
+const PQ_UPGRADE_SWEEP: &str = "pq_upgrade_sweep";
 
 /// Where a DECRYPTION_ERROR goes (`Orchestrator::reply_route`).
 pub(super) enum ReplyRoute {
@@ -28,18 +36,9 @@ pub(super) enum ReplyRoute {
 }
 
 impl Orchestrator {
-    // ── Public API ────────────────────────────────────────────────────────────
-
-    /// Unified event handler — the **only** method Swift / Kotlin need to call.
-    ///
-    /// Returns a list of `Action`s that the platform must execute in order.
-    /// After executing I/O actions (network, storage), the platform feeds
-    /// results back via further `handle_event` calls.
+    /// What `event` asks of the platform: the actions to carry out, in order. What comes of a
+    /// network or storage action returns as a further event.
     pub fn handle_event(&mut self, event: IncomingEvent) -> Vec<Action> {
-        self.dispatch_event(event)
-    }
-
-    fn dispatch_event(&mut self, event: IncomingEvent) -> Vec<Action> {
         match event {
             IncomingEvent::MessageReceived {
                 message_id,
@@ -61,17 +60,31 @@ impl Orchestrator {
                 message_id,
                 plaintext,
                 content_type,
-            } => self.handle_outgoing_message(contact_id, message_id, plaintext, content_type),
+            } => self.encrypt_and_send(
+                contact_id,
+                message_id,
+                &plaintext,
+                content_type,
+                "OUTGOING_MESSAGE_ENCRYPT_FAILED",
+            ),
             IncomingEvent::OutgoingCallSignal {
                 contact_id,
                 message_id,
                 proto_bytes,
-            } => self.handle_outgoing_call_signal(contact_id, message_id, proto_bytes),
+            } => self.encrypt_and_send(
+                contact_id,
+                message_id,
+                &proto_bytes,
+                crate::knst::ContentType::CallSignal as u8,
+                "CALL_SIGNAL_ENCRYPT_FAILED",
+            ),
             IncomingEvent::SessionInitCompleted {
                 contact_id,
                 session_data,
             } => self.handle_session_init_completed(contact_id, session_data),
-            IncomingEvent::AckReceived { message_id } => self.handle_ack_received(message_id),
+            IncomingEvent::AckReceived { message_id } => {
+                vec![Action::MarkMessageDelivered { message_id }]
+            }
             IncomingEvent::SessionBundleFetched { contact_id, bundle } => {
                 self.handle_session_bundle_fetched(contact_id, *bundle)
             }
@@ -81,8 +94,11 @@ impl Orchestrator {
             }
             IncomingEvent::SessionNeeded { contact_id } => self.handle_session_needed(contact_id),
             IncomingEvent::NetworkReconnected => self.handle_network_reconnected(),
-            IncomingEvent::AppLaunched => self.handle_app_launched(),
-            IncomingEvent::TimerFired { timer_id } => self.handle_timer_fired(timer_id),
+            IncomingEvent::AppLaunched => vec![
+                schedule(GC_SWEEP, 5_000),
+                schedule(PQ_UPGRADE_SWEEP, PQ_UPGRADE_SWEEP_DELAY_MS),
+            ],
+            IncomingEvent::TimerFired { timer_id } => self.handle_timer_fired(&timer_id),
             IncomingEvent::DecryptionErrorReceived {
                 contact_id,
                 payload,
@@ -112,42 +128,20 @@ impl Orchestrator {
         opened: bool,
     ) -> Vec<Action> {
         // From a session envelope it is the error itself: the envelope's pair already named the
-        // writer and opened it (`open_envelope`).
+        // writer and opened it (`open_envelope`). When the message it is about came with a
+        // certificate, it is in an X25519 box.
         let error = if opened {
-            match DecryptionError::decode(&payload) {
-                Ok(error) => error,
-                Err(e) => {
-                    return vec![Action::NotifyError {
-                        code: "DECRYPTION_ERROR_UNREADABLE".to_string(),
-                        message: format!("{e} (from {contact_id})"),
-                    }];
-                }
-            }
+            DecryptionError::decode(&payload)
         } else {
-            match self.open_boxed_decryption_error(&contact_id, &payload) {
-                Ok(error) => error,
-                Err(actions) => return actions,
-            }
+            self.lifecycle.keys().open_decryption_error(&payload)
         };
-        self.answer_decryption_error(contact_id, error)
-    }
-
-    /// The X25519 box a DECRYPTION_ERROR arrives in when the message it is about came with a
-    /// certificate rather than an envelope.
-    fn open_boxed_decryption_error(
-        &self,
-        contact_id: &str,
-        payload: &[u8],
-    ) -> Result<DecryptionError, Vec<Action>> {
-        self.lifecycle
-            .keys()
-            .open_decryption_error(payload)
-            .map_err(|e| {
-                vec![Action::NotifyError {
-                    code: "DECRYPTION_ERROR_UNREADABLE".to_string(),
-                    message: format!("{e} (from {contact_id})"),
-                }]
-            })
+        match error {
+            Ok(error) => self.answer_decryption_error(contact_id, error),
+            Err(e) => vec![notify_error(
+                "DECRYPTION_ERROR_UNREADABLE",
+                format!("{e} (from {contact_id})"),
+            )],
+        }
     }
 
     fn answer_decryption_error(
@@ -172,14 +166,7 @@ impl Orchestrator {
             RatchetKeyOwner::Previous => {}
             RatchetKeyOwner::Current => {
                 self.lifecycle.retire_current(&contact_id);
-                if let Ok(bytes) = self.lifecycle.export_session_bytes_for(&contact_id) {
-                    actions.push(Action::SaveToSecureStore {
-                        slot: SecureStoreSlot::Session {
-                            contact_id: contact_id.clone(),
-                        },
-                        data: bytes.into(),
-                    });
-                }
+                actions.extend(self.session_save(&contact_id));
                 let without_one_time_prekey = error.hint == DecryptionErrorHint::PrekeyUnavailable;
                 if without_one_time_prekey {
                     self.open_without_one_time_prekey.insert(contact_id.clone());
@@ -199,21 +186,6 @@ impl Orchestrator {
         actions
     }
 
-    /// Build the DECRYPTION_ERROR for a message from `contact_id` we could not read.
-    ///
-    /// `None` when the message does not carry what the error needs: a header to name the writer's
-    /// state by, and a sender certificate to seal it to. An unsealed message has no certificate
-    /// — only DEBUG builds send one — and the writer then learns nothing; there is no address to
-    /// tell it at that the relay could not also read.
-    /// The key to seal a decryption error to, if `certificate` names a writer we may answer: it
-    /// passes `identity_for_opening` against the server keys held now, and its key derives to
-    /// `device`, the device the message was filed under.
-    ///
-    /// Both paths that answer an unread message ask this — a failed receiving open and a message
-    /// no held state reads. Until 2026-09-28 only the first did; the second sealed the error to
-    /// whatever key the certificate named, signed or not (construct-protocol `DE-1`). Anyone who
-    /// knows our public identity key can seal an envelope to us, so an unchecked certificate made
-    /// us answer a stranger's claim, to a device the stranger chose.
     /// How a DECRYPTION_ERROR reaches the writer of an unread message: back along the session
     /// envelope it came in, or — for a message that came with a certificate — sealed to the
     /// identity key the server vouches for.
@@ -231,6 +203,15 @@ impl Orchestrator {
         }
     }
 
+    /// The key to seal a decryption error to, if `certificate` names a writer we may answer: it
+    /// passes `identity_for_opening` against the server keys held now, and its key derives to
+    /// `device`, the device the message was filed under.
+    ///
+    /// Both paths that answer an unread message ask this — a failed receiving open and a message
+    /// no held state reads. Until 2026-09-28 only the first did; the second sealed the error to
+    /// whatever key the certificate named, signed or not (construct-protocol `DE-1`). Anyone who
+    /// knows our public identity key can seal an envelope to us, so an unchecked certificate made
+    /// us answer a stranger's claim, to a device the stranger chose.
     fn vouched_writer(
         &self,
         certificate: Option<&crate::crypto::sealed_sender::SenderCertificate>,
@@ -243,6 +224,11 @@ impl Orchestrator {
             .filter(|key| crate::device_id::derive_device_id(key) == device)
     }
 
+    /// Build the DECRYPTION_ERROR for a message from `contact_id` we could not read.
+    ///
+    /// `None` without a `route`: the message came in no envelope of ours and with no certificate we
+    /// may answer. An unsealed message has none — only DEBUG builds send one — and the writer then
+    /// learns nothing; there is no address to tell it at that the relay could not also read.
     pub(super) fn decryption_error_for(
         &self,
         contact_id: &str,
@@ -305,8 +291,6 @@ impl Orchestrator {
             Err(e) => return malformed(&message_id, &from, e.to_string()),
         };
 
-        // All content types — including CALL_SIGNAL (12) — go through the full
-        // routing pipeline (ACK dedup, session check, receiving open, teardown).
         let incoming = IncomingMessage {
             sender_certificate,
             envelope_session,
@@ -316,69 +300,38 @@ impl Orchestrator {
             message_id,
         };
 
-        let mut actions = Vec::new();
-
         let decision = self.router.route_message(&mut self.lifecycle, &incoming);
-        let needs_state_save = Self::decision_mutates_coordination_state(&decision);
-        actions.extend(self.decision_to_actions(decision, &from));
-        if needs_state_save && let Some(save_action) = self.orchestrator_state_action() {
-            actions.push(save_action);
+        // Only a read message changes what the coordination state holds: it can settle the
+        // first-flight key in the envelope book.
+        let read = matches!(decision, RoutingDecision::Decrypted { .. });
+        let mut actions = self.decision_to_actions(decision);
+        if read {
+            actions.extend(self.orchestrator_state_save());
         }
         actions
     }
 
-    /// Encrypt a regular outgoing message and pack it into a wire payload ready to send.
+    /// Encrypt `frame` for `contact_id` and send it as `content_type`; a refusal goes out under the
+    /// code `refused`.
     ///
-    /// Called when Swift feeds `OutgoingMessage` — single source of truth for all outgoing
-    /// E2EE text encryption. Emits `SaveToSecureStore` to persist updated DR state.
-    fn handle_outgoing_message(
-        &mut self,
-        contact_id: String,
-        message_id: String,
-        plaintext: Vec<u8>,
-        content_type: u8,
-    ) -> Vec<Action> {
-        let payload = match self.encrypt_message_for(&contact_id, &plaintext) {
-            Ok(message) => match crate::wire_payload::pack(&message) {
-                Ok(p) => p,
-                Err(e) => {
-                    return vec![Action::NotifyError {
-                        code: "OUTGOING_MESSAGE_PACK_FAILED".to_string(),
-                        message: e.to_string(),
-                    }];
-                }
-            },
-            Err(e) => {
-                return vec![Action::NotifyError {
-                    code: "OUTGOING_MESSAGE_ENCRYPT_FAILED".to_string(),
-                    message: e,
-                }];
-            }
-        };
-
-        self.save_then_send(contact_id, message_id, payload, content_type)
-    }
-
     /// The save of the advanced ratchet state, then the send — in that order. Sent first and
     /// crashed before the save, the peer's chain would advance on decryption while this side's
     /// stays stale, and the session is broken; saved first and crashed before the send, the
     /// message is advanced-but-unsent, which a resend recovers.
-    fn save_then_send(
-        &self,
+    fn encrypt_and_send(
+        &mut self,
         contact_id: String,
         message_id: String,
-        payload: Vec<u8>,
+        frame: &[u8],
         content_type: u8,
+        refused: &str,
     ) -> Vec<Action> {
+        let payload = match self.encrypt_bytes_for(&contact_id, frame) {
+            Ok(payload) => payload,
+            Err(e) => return vec![notify_error(refused, e)],
+        };
         let mut actions = Vec::with_capacity(2);
-        if let Ok(session_bytes) = self.lifecycle.export_session_bytes_for(&contact_id) {
-            actions.push(Action::SaveToSecureStore {
-                slot: SecureStoreSlot::Session {
-                    contact_id: contact_id.clone(),
-                },
-                data: session_bytes.into(),
-            });
-        }
+        actions.extend(self.session_save(&contact_id));
         actions.push(Action::SendEncryptedMessage {
             to: contact_id,
             payload,
@@ -388,40 +341,11 @@ impl Orchestrator {
         actions
     }
 
-    /// Encrypt a call signal proto blob and pack it into a wire payload ready to send.
-    ///
-    /// Called when Swift feeds `OutgoingCallSignal` — no base64, no JSON, no Strings.
-    /// Also emits `SaveToSecureStore` to persist the updated DR state.
-    fn handle_outgoing_call_signal(
-        &mut self,
-        contact_id: String,
-        message_id: String,
-        proto_bytes: Vec<u8>,
-    ) -> Vec<Action> {
-        match self.encrypt_bytes_for(&contact_id, &proto_bytes) {
-            Ok(payload) => self.save_then_send(
-                contact_id,
-                message_id,
-                payload,
-                crate::knst::ContentType::CallSignal as u8,
-            ),
-            Err(e) => vec![Action::NotifyError {
-                code: "CALL_SIGNAL_ENCRYPT_FAILED".to_string(),
-                message: e,
-            }],
-        }
-    }
-
-    /// Decrypt a CALL_SIGNAL message using the existing JSON wire format path.
-    ///
-    /// Called when `handle_message_received` sees `content_type == 12`.
     fn handle_session_init_completed(
         &mut self,
         contact_id: String,
         session_data: Vec<u8>,
     ) -> Vec<Action> {
-        let mut actions: Vec<Action> = Vec::new();
-
         self.opens.end(&contact_id);
 
         // If the import fails nothing was opened: say so, and do not drain the queue or announce
@@ -431,15 +355,13 @@ impl Orchestrator {
                 .lifecycle
                 .import_session_bytes(&contact_id, &session_data)
         {
-            actions.push(Action::NotifyError {
-                code: "session_import_failed".to_string(),
-                message: format!("contact={}: {}", contact_id, e),
-            });
-            return actions;
+            return vec![notify_error(
+                "session_import_failed",
+                format!("contact={contact_id}: {e}"),
+            )];
         }
 
-        actions.extend(self.after_session_opened(&contact_id));
-        actions
+        self.after_session_opened(&contact_id)
     }
 
     /// Everything a session that now exists settles: the save, the queue behind it, the notice.
@@ -448,36 +370,21 @@ impl Orchestrator {
     /// `OpenSession` (`SessionBundleFetched`). The caller ends the open in flight before this, so
     /// that what is drained may open.
     pub(super) fn after_session_opened(&mut self, contact_id: &str) -> Vec<Action> {
-        let mut actions = Vec::new();
-        if let Ok(bytes) = self.lifecycle.export_session_bytes_for(contact_id) {
-            actions.push(Action::SaveToSecureStore {
-                slot: SecureStoreSlot::Session {
-                    contact_id: contact_id.to_string(),
-                },
-                data: bytes.into(),
-            });
-        }
-
-        let drained = self.router.drain_pending(contact_id, &mut self.lifecycle);
-        for decision in drained {
-            actions.extend(self.decision_to_actions(decision, contact_id));
-        }
-
+        let mut actions = Vec::from_iter(self.session_save(contact_id));
+        actions.extend(self.drain_waiting(contact_id));
         actions.push(Action::NotifySessionCreated {
             contact_id: contact_id.to_string(),
         });
-
         actions
     }
 
-    fn handle_ack_received(&mut self, message_id: String) -> Vec<Action> {
-        vec![Action::MarkMessageDelivered { message_id }]
-    }
-
-    /// Whether acting on `decision` changes what `orchestrator_state_action` persists: a read
-    /// message can settle the first-flight key in the envelope book.
-    fn decision_mutates_coordination_state(decision: &RoutingDecision) -> bool {
-        matches!(decision, RoutingDecision::Decrypted { .. })
+    /// What the messages waiting for a session with `contact_id` become now.
+    fn drain_waiting(&mut self, contact_id: &str) -> Vec<Action> {
+        self.router
+            .drain_pending(contact_id, &mut self.lifecycle)
+            .into_iter()
+            .flat_map(|decision| self.decision_to_actions(decision))
+            .collect()
     }
 
     /// The platform's answer to `OpenSession`: reopen from the bundle, and settle everything the
@@ -518,10 +425,10 @@ impl Orchestrator {
             }
             Err(reason) => {
                 self.reopen_refused(&contact_id);
-                vec![Action::NotifyError {
-                    code: "OPEN_SESSION_REFUSED".to_string(),
-                    message: format!("contact={contact_id}: {reason}"),
-                }]
+                vec![notify_error(
+                    "OPEN_SESSION_REFUSED",
+                    format!("contact={contact_id}: {reason}"),
+                )]
             }
         }
     }
@@ -555,34 +462,10 @@ impl Orchestrator {
     }
 
     fn handle_network_reconnected(&mut self) -> Vec<Action> {
-        let mut actions = vec![Action::ScheduleTimer {
-            timer_id: "gc_sweep".to_string(),
-            delay_ms: 1_000,
-        }];
-
-        // Drain any messages that were queued while offline.
-        // Collect contact IDs first to avoid borrow conflicts.
-        let pending_ids = self.router.contacts_with_pending();
-        for contact_id in pending_ids {
-            let decisions = self.router.drain_pending(&contact_id, &mut self.lifecycle);
-            for decision in decisions {
-                actions.extend(self.decision_to_actions(decision, &contact_id));
-            }
+        let mut actions = vec![schedule(GC_SWEEP, 1_000)];
+        for contact_id in self.router.contacts_with_pending() {
+            actions.extend(self.drain_waiting(&contact_id));
         }
-
-        actions
-    }
-
-    fn handle_app_launched(&mut self) -> Vec<Action> {
-        // Schedule a GC sweep on launch.
-        let mut actions = vec![Action::ScheduleTimer {
-            timer_id: "gc_sweep".to_string(),
-            delay_ms: 5_000,
-        }];
-        actions.push(Action::ScheduleTimer {
-            timer_id: "pq_upgrade_sweep".to_string(),
-            delay_ms: PQ_UPGRADE_SWEEP_DELAY_MS,
-        });
         actions
     }
 
@@ -637,17 +520,14 @@ impl Orchestrator {
             }
         }
         if more {
-            actions.push(Action::ScheduleTimer {
-                timer_id: "pq_upgrade_sweep".to_string(),
-                delay_ms: PQ_UPGRADE_BATCH_INTERVAL_MS,
-            });
+            actions.push(schedule(PQ_UPGRADE_SWEEP, PQ_UPGRADE_BATCH_INTERVAL_MS));
         }
         actions
     }
 
-    fn handle_timer_fired(&mut self, timer_id: String) -> Vec<Action> {
-        match timer_id.as_str() {
-            "gc_sweep" => {
+    fn handle_timer_fired(&mut self, timer_id: &str) -> Vec<Action> {
+        match timer_id {
+            GC_SWEEP => {
                 let mut actions = vec![Action::ForgetProcessed {
                     cutoff_secs: self.clock.now_secs().saturating_sub(PROCESSED_KEPT_SECS),
                 }];
@@ -655,69 +535,27 @@ impl Orchestrator {
                 actions.extend(self.retire_stale_handshakes());
                 // Re-armed here: until 2026-10-20 the sweep ran once per launch or reconnect
                 // and never again in a long-lived process (TODO 195).
-                actions.push(Action::ScheduleTimer {
-                    timer_id: "gc_sweep".to_string(),
-                    delay_ms: GC_SWEEP_INTERVAL_MS,
-                });
+                actions.push(schedule(GC_SWEEP, GC_SWEEP_INTERVAL_MS));
                 actions
             }
-            "pq_upgrade_sweep" => self.pq_upgrade_sweep(),
+            PQ_UPGRADE_SWEEP => self.pq_upgrade_sweep(),
             _ => vec![],
         }
     }
 
     // ── Decision → Actions ────────────────────────────────────────────────────
 
-    /// Every decision a refused decrypt produced also says *why* it was refused.
-    ///
-    /// The decision itself is a decryption error, and it is the same for every cause; the
-    /// cause is what a divergence is diagnosed from. Until 2026-09-24 it was dropped here
-    /// (`reason: _`) and on the heal path (gone since 2026-09-27) never left the router, so a device log could
-    /// show two phones answering every message with END_SESSION and not one word on what the
-    /// ratchet had objected to. The platform bridge's `log_event` is not wired on iOS, so an
-    /// action is the only channel that reaches the log.
-    pub(super) fn decision_to_actions(
-        &mut self,
-        decision: RoutingDecision,
-        contact_id: &str,
-    ) -> Vec<Action> {
-        let refused = match &decision {
-            RoutingDecision::DecryptionErrorNeeded { reason, .. } => Some(reason.clone()),
-            _ => None,
-        };
-        let mut actions = self.decide_actions(decision, contact_id);
-        if let Some(reason) = refused {
-            actions.push(decrypt_failed(reason));
-        }
-        actions
-    }
-
-    pub(super) fn decide_actions(
-        &mut self,
-        decision: RoutingDecision,
-        _contact_id: &str,
-    ) -> Vec<Action> {
+    pub(super) fn decision_to_actions(&mut self, decision: RoutingDecision) -> Vec<Action> {
         match decision {
             RoutingDecision::Decrypted {
+                contact_id,
+                message_id,
                 plaintext,
                 envelope,
-                actions,
-                contact_id: cid,
-                message_id: mid,
+                session,
             } => {
-                // Ahead of `actions`, which give the session out: see `Action::KeepOpened`.
-                let mut all = Vec::with_capacity(actions.len() + 3);
-                if is_kept(&plaintext) {
-                    all.push(Action::KeepOpened {
-                        contact_id: cid.clone(),
-                        message_id: mid.clone(),
-                        frame: crate::crypto::SecretBytes::from_slice(&plaintext),
-                        envelope: envelope.clone(),
-                    });
-                }
-                all.extend(actions);
-                all.extend(decrypted_actions(cid, mid, plaintext, envelope));
-                all
+                let save = save_of(contact_id.clone(), session);
+                read_message(contact_id, message_id, plaintext, envelope, Some(save))
             }
             RoutingDecision::NeedSessionInit {
                 contact_id: cid,
@@ -741,8 +579,7 @@ impl Orchestrator {
                 ratchet_key,
                 writer_certificate,
                 envelope_session,
-                // Reported by `decision_to_actions`, which wraps this for every refusal.
-                reason: _,
+                reason,
             } => {
                 // Nothing held reads it and it carries no handshake: the writer is on a state we
                 // do not have. Tell it, by the key it wrote with, and let the message go — the
@@ -756,61 +593,110 @@ impl Orchestrator {
                     writer_certificate.as_deref(),
                     &cid,
                 );
-                match self.decryption_error_for(
+                let error = self.decryption_error_for(
                     &cid,
                     &message_id,
                     ratchet_key,
                     route,
                     DecryptionErrorHint::None,
-                ) {
-                    Some(error) => vec![mark_processed(&message_id), error],
-                    None => Vec::new(),
+                );
+                let mut actions = Vec::new();
+                if let Some(error) = error {
+                    actions.extend([mark_processed(&message_id), error]);
                 }
+                // What the ratchet objected to. The answer is the same for every cause, and the
+                // cause is what a divergence is diagnosed from: until 2026-09-24 it was dropped
+                // here, and a device log could show two phones refusing every message without a
+                // word on why.
+                actions.push(notify_error(DECRYPT_FAILED, reason));
+                actions
             }
-            RoutingDecision::Duplicate {
-                message_id,
-                actions,
-            } => {
-                let mut all = actions;
-                all.push(Action::DuplicateDropped {
+            // Already decrypted, and nobody recorded it: a duplicate, not a desync. Recorded now,
+            // so the next copy does not come here.
+            RoutingDecision::Duplicate { message_id } => vec![
+                mark_processed(&message_id),
+                Action::DuplicateDropped {
                     message_id,
                     recorded: false,
-                });
-                all
-            }
-            RoutingDecision::QueueFull { contact_id: cid } => {
-                vec![Action::NotifyError {
-                    code: "QUEUE_FULL".to_string(),
-                    message: format!("Message queue full for {}", cid),
-                }]
-            }
-            RoutingDecision::Error { message } => {
-                vec![Action::NotifyError {
-                    code: "ROUTING_ERROR".to_string(),
-                    message,
-                }]
-            }
+                },
+            ],
+            RoutingDecision::QueueFull { contact_id: cid } => vec![notify_error(
+                "QUEUE_FULL",
+                format!("Message queue full for {cid}"),
+            )],
         }
     }
 
-    // ── Orchestrator state persistence ────────────────────────────────────────
+    // ── Saves ─────────────────────────────────────────────────────────────────
 
-    /// The save of the orchestrator coordination state, after an event that changed it
-    /// (`decision_mutates_coordination_state`).
-    fn orchestrator_state_action(&self) -> Option<Action> {
-        self.export_orchestrator_state_cfe()
-            .ok()
-            .map(|cfe| Action::SaveToSecureStore {
-                slot: SecureStoreSlot::OrchestratorState,
-                data: cfe.into(),
-            })
+    /// The save of the record held with `contact_id`, as it is now.
+    pub(super) fn session_save(&self, contact_id: &str) -> Option<Action> {
+        let bytes = self.lifecycle.export_session_bytes_for(contact_id).ok()?;
+        Some(save_of(contact_id.to_string(), bytes.into()))
+    }
+
+    /// The save of the coordination state, as it is now.
+    fn orchestrator_state_save(&self) -> Option<Action> {
+        let bytes = self.export_orchestrator_state_cfe().ok()?;
+        Some(Action::SaveToSecureStore {
+            slot: SecureStoreSlot::OrchestratorState,
+            data: bytes.into(),
+        })
     }
 }
 
+fn save_of(contact_id: String, session: SecretBytes) -> Action {
+    Action::SaveToSecureStore {
+        slot: SecureStoreSlot::Session { contact_id },
+        data: session,
+    }
+}
+
+fn schedule(timer_id: &str, delay_ms: u64) -> Action {
+    Action::ScheduleTimer {
+        timer_id: timer_id.to_string(),
+        delay_ms,
+    }
+}
+
+fn notify_error(code: &str, message: String) -> Action {
+    Action::NotifyError {
+        code: code.to_string(),
+        message,
+    }
+}
+
+/// What a message just read asks for: that it is kept and recorded, then `save` — the session with
+/// its key spent — and then what it says. In that order: see `Action::KeepOpened`.
+pub(super) fn read_message(
+    contact_id: String,
+    message_id: String,
+    plaintext: Vec<u8>,
+    envelope: EnvelopeFacts,
+    save: Option<Action>,
+) -> Vec<Action> {
+    let mut actions = Vec::with_capacity(5);
+    if is_kept(&plaintext) {
+        actions.push(Action::KeepOpened {
+            contact_id: contact_id.clone(),
+            message_id: message_id.clone(),
+            frame: SecretBytes::from_slice(&plaintext),
+            envelope: envelope.clone(),
+        });
+    }
+    actions.push(mark_processed(&message_id));
+    actions.extend(save);
+    actions.extend(decrypted_actions(
+        contact_id, message_id, plaintext, envelope,
+    ));
+    actions
+}
+
 fn preview(plaintext: &[u8]) -> String {
-    let s = String::from_utf8_lossy(plaintext);
-    let chars: String = s.chars().take(50).collect();
-    chars
+    String::from_utf8_lossy(plaintext)
+        .chars()
+        .take(50)
+        .collect()
 }
 
 /// The verdict, then the reason for the log. The verdict is what the platform acts on.
@@ -819,18 +705,11 @@ fn malformed(message_id: &str, from: &str, reason: String) -> Vec<Action> {
         Action::MalformedDropped {
             message_id: message_id.to_string(),
         },
-        Action::NotifyError {
-            code: "MALFORMED_WIRE_PAYLOAD".to_string(),
-            message: format!("{reason} (message {message_id} from {from})"),
-        },
+        notify_error(
+            "MALFORMED_WIRE_PAYLOAD",
+            format!("{reason} (message {message_id} from {from})"),
+        ),
     ]
-}
-
-fn decrypt_failed(reason: String) -> Action {
-    Action::NotifyError {
-        code: DECRYPT_FAILED.to_string(),
-        message: reason,
-    }
 }
 
 /// Whether a decrypted message is kept until the platform has handled it (`Action::KeepOpened`):
