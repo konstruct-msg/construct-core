@@ -60,7 +60,7 @@ impl Pair {
         let mut target = Target {
             device_id: &id,
             account: &account,
-            held: Pin::Absent,
+            held: Pins::Devices(vec![]),
             prekey: Prekey {
                 id: self.new.kyber_id,
                 public: &self.new.kyber_public,
@@ -128,7 +128,7 @@ impl Pair {
                 } else {
                     Source::Nearby
                 };
-                let held = Pin::Fingerprint(fingerprint(&self.old));
+                let held = Pins::Devices(vec![fingerprint(&self.old)]);
                 Import::new(source, USER, held, place(), 12_345)
             });
             while import.need().unwrap() > 0 && at + import.need().unwrap() <= input.len() {
@@ -386,7 +386,7 @@ fn a_skip_is_one_frame_and_never_a_file() {
     let carried = pair.carry(start(Source::Nearby, Contents::Skip).unwrap(), &from, &into);
     assert_eq!(carried.sent, ExportSummary::default());
     assert_eq!(carried.received.messages_added, 0);
-    assert!(carried.received.sender_fingerprint.is_some());
+    assert!(carried.received.pins.is_some());
     assert!(matches!(
         start(Source::File, Contents::Skip),
         Err(ExportError::History(HistoryFailure::Malformed))
@@ -590,12 +590,16 @@ fn history_goes_to_a_vouched_device_only() {
     let unsigned = [Listed::new(&pair.old, None), Listed::new(&pair.new, None)];
 
     start(&pair.certified(), &|_| {}).unwrap();
-    let pinned = Pin::Fingerprint(fingerprint(&pair.new));
+    let pinned = Pins::Devices(vec![fingerprint(&pair.new)]);
     start(&unsigned, &|t| t.held = pinned.clone()).unwrap();
-    start(&unsigned, &|t| t.held = Pin::BundleOnly).unwrap();
 
     refused(start(&unsigned, &|_| {}), HistoryFailure::QrPinAbsent);
-    let stranger = Pin::Fingerprint([9; 32]);
+    // Enough to receive on, not to send everything on.
+    refused(
+        start(&unsigned, &|t| t.held = Pins::DirectoryOnly),
+        HistoryFailure::QrPinAbsent,
+    );
+    let stranger = Pins::Devices(vec![[9; 32]]);
     refused(
         start(&unsigned, &|t| t.held = stranger.clone()),
         HistoryFailure::QrPinMismatch,

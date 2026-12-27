@@ -1,10 +1,11 @@
 use std::sync::{Arc, Mutex};
 
 use crate::crypto::device_certificate::OfferedDevice;
-use crate::history::frames::Pin;
 use crate::history::import::{Import, ImportError};
 use crate::history::media_gate::Gated;
+use crate::history::pins::Pins;
 use crate::history::session::Receiver;
+use crate::history::trust::Checked;
 
 mod export;
 mod import;
@@ -30,7 +31,7 @@ pub(super) trait HistoryKeySource: Send + Sync {
         &self,
         receiver: &mut Receiver,
         known: &HistoryKnownKeys,
-        pin: &Pin,
+        pins: &Pins,
     ) -> Result<Option<Vec<u8>>, HistoryError>;
 
     fn accept_import(
@@ -68,23 +69,23 @@ impl HistoryPeerKeys {
     }
 }
 
-pub enum HistoryPin {
-    Fingerprint { fingerprint: Vec<u8> },
-    BundleOnly,
-    Absent,
+pub enum DeviceCheck {
+    Known { pins: Vec<u8> },
+    ThisDevice,
+    NotListed,
+    OtherKeys,
 }
 
-impl HistoryPin {
-    fn into_core(self) -> Result<Pin, HistoryError> {
-        Ok(match self {
-            Self::Fingerprint { fingerprint } => Pin::Fingerprint(
-                fingerprint
-                    .try_into()
-                    .map_err(|_| HistoryError::QrPinMismatch)?,
-            ),
-            Self::BundleOnly => Pin::BundleOnly,
-            Self::Absent => Pin::Absent,
-        })
+impl From<Checked> for DeviceCheck {
+    fn from(checked: Checked) -> Self {
+        match checked {
+            Checked::Known { pins } => Self::Known {
+                pins: pins.concat(),
+            },
+            Checked::ThisDevice => Self::ThisDevice,
+            Checked::NotListed => Self::NotListed,
+            Checked::OtherKeys => Self::OtherKeys,
+        }
     }
 }
 
@@ -293,11 +294,11 @@ impl HistoryReceiver {
     pub fn accept(
         &self,
         known: HistoryKnownKeys,
-        pin: HistoryPin,
+        pins: Option<Vec<u8>>,
     ) -> Result<Option<Vec<u8>>, HistoryError> {
-        let pin = pin.into_core()?;
+        let pins = Pins::read(pins.as_deref());
         let mut receiver = self.lock();
-        self.keys.accept_transfer(&mut receiver, &known, &pin)
+        self.keys.accept_transfer(&mut receiver, &known, &pins)
     }
 
     pub fn end_of_input(&self) -> Result<(), HistoryError> {

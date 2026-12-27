@@ -94,3 +94,16 @@ pub fn read_device_link_qr(text: String) -> Option<DeviceLinkQr> {
         },
     })
 }
+
+pub struct DeviceCheckCode {
+    pub device_id: String,
+    pub fingerprint: Vec<u8>,
+}
+
+pub fn read_device_check_qr(text: String) -> Option<DeviceCheckCode> {
+    let code = device_link_qr::read_check(&text)?;
+    Some(DeviceCheckCode {
+        device_id: code.device_id,
+        fingerprint: code.fingerprint.into(),
+    })
+}

@@ -372,7 +372,7 @@ fn two_cores_move_history_over_the_local_network() {
         _ => panic!("expected AwaitKeys"),
     }
     let reply = receiver
-        .accept(history_known(&old_peer), HistoryPin::BundleOnly)
+        .accept(history_known(&old_peer), Some(Vec::new()))
         .unwrap()
         .expect("a nearby reply");
     assert_eq!(reply.len() as u32, history_reply_len());
@@ -460,7 +460,7 @@ fn history_transfer(
     let (mut events, mut at) = (Vec::new(), 0);
     history_pump(&receiver, &sender.first_frame(), &mut at, &mut events).unwrap();
     let reply = receiver
-        .accept(history_known(&old_peer), HistoryPin::BundleOnly)
+        .accept(history_known(&old_peer), Some(Vec::new()))
         .unwrap()
         .unwrap();
     sender.accept_reply(reply).unwrap();
@@ -595,7 +595,7 @@ fn a_history_file_opens_only_on_the_device_it_was_made_for() {
         history_pump(&receiver, &file, &mut at, &mut events)?;
         assert!(
             receiver
-                .accept(history_known(&old_peer), HistoryPin::BundleOnly)?
+                .accept(history_known(&old_peer), Some(Vec::new()))?
                 .is_none()
         );
         history_pump(&receiver, &file, &mut at, &mut events)?;

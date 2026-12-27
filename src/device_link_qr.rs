@@ -1,4 +1,5 @@
-//! The two QR codes that link a device, as text.
+//! The QR codes two devices of one account show each other, as text: two that link a device, and one
+//! that tells a linked device's keys to another later.
 //!
 //! - Flow A, shown by a device of the account: `konstruct://link?token=…&fp=<hex>&s=<hex>` — `fp`
 //!   is [`qr_fingerprint`] of the showing device, `s` the secret the new device proves its keys
@@ -8,6 +9,9 @@
 //!   `konstruct://link-to-me?id=<device id>&pubkey=<base64>&fp=<hex>&name=…&platform=…` — `fp`
 //!   names the new device's keys, the hybrid one included; the account's device vouches for exactly
 //!   those.
+//! - The check code, shown by any device of the account: `konstruct://check?id=<device id>&fp=<hex>`
+//!   — the device that scans it believes its history from then on (`history::trust::check`). It is
+//!   public: it lets nobody in.
 //!
 //! Written and read here once: the codes were built and parsed in Swift, Kotlin and Rust, and a
 //! device named "Mac & iPad" cut its own query on iOS while the others read it (construct-ios
@@ -20,6 +24,7 @@ use crate::device_id::derive_device_id;
 
 const OFFER: &str = "konstruct://link?";
 const JOIN_REQUEST: &str = "konstruct://link-to-me?";
+const CHECK: &str = "konstruct://check?";
 
 /// What a scanned code is. No `Debug`: an offer lets its reader into the account.
 #[derive(Clone, PartialEq, Eq)]
@@ -70,7 +75,32 @@ pub fn join_request(
     )
 }
 
-/// The code in `text`; `None` when it is not one. A fingerprint or secret of any shape but 64 hex
+/// A device of the account as it showed itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckCode {
+    pub device_id: String,
+    pub fingerprint: [u8; 32],
+}
+
+/// The check code of the device that holds these keys.
+pub fn check(identity_public: &[u8; 32], hybrid_public: &[u8]) -> String {
+    format!(
+        "{CHECK}id={}&fp={}",
+        derive_device_id(identity_public),
+        hex::encode(qr_fingerprint(identity_public, hybrid_public)),
+    )
+}
+
+/// The check code in `text`; `None` when it is not one.
+pub fn read_check(text: &str) -> Option<CheckCode> {
+    let query = text.trim().strip_prefix(CHECK)?;
+    Some(CheckCode {
+        device_id: value(query, "id").filter(|id| !id.is_empty())?,
+        fingerprint: value(query, "fp").and_then(hex32)?,
+    })
+}
+
+/// The link code in `text`; `None` when it is not one. A fingerprint or secret of any shape but 64 hex
 /// characters reads as absent, never as a shorter key. A join request whose id is not its key's is
 /// not one of ours.
 pub fn read(text: &str) -> Option<LinkQr> {
@@ -296,6 +326,35 @@ mod tests {
             format!("konstruct://link-to-me?id={id}&pubkey={key}&name=a"),
         ] {
             assert!(read(&text).is_none(), "{text}");
+        }
+    }
+
+    /// Mutations that redden it: a field renamed; a code without either still reads; a link code
+    /// reads as a check, or a check as a link.
+    #[test]
+    fn a_check_code_reads_back_and_is_no_link() {
+        let hybrid = [7u8; 64];
+        let id = derive_device_id(&identity());
+        let print = hex::encode(qr_fingerprint(&identity(), &hybrid));
+        let text = check(&identity(), &hybrid);
+        assert_eq!(text, format!("konstruct://check?id={id}&fp={print}"));
+        assert_eq!(
+            read_check(&format!(" {text}\n")),
+            Some(CheckCode {
+                device_id: id.clone(),
+                fingerprint: qr_fingerprint(&identity(), &hybrid),
+            })
+        );
+        assert!(read(&text).is_none());
+        for other in [
+            join_request(&identity(), &hybrid, "a", "ios"),
+            offer("t", Some(&fp()), &secret()),
+            format!("konstruct://check?id={id}"),
+            format!("konstruct://check?id=&fp={print}"),
+            format!("konstruct://check?fp={print}"),
+            format!("konstruct://check?id={id}&fp={}", &print[2..]),
+        ] {
+            assert!(read_check(&other).is_none(), "{other}");
         }
     }
 

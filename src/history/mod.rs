@@ -23,12 +23,13 @@ pub mod import;
 pub mod media_gate;
 #[cfg(feature = "store")]
 pub mod media_place;
+pub mod pins;
 #[cfg(feature = "store")]
 pub mod project;
 pub mod records;
 pub mod session;
 #[cfg(feature = "store")]
-mod trust;
+pub mod trust;
 pub(crate) mod wire;
 
 /// 512 MiB. A record announcing more is malformed and nothing is allocated for it. A legal

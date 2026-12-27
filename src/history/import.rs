@@ -15,9 +15,9 @@ use crate::crypto::device_certificate::OfferedDevice;
 
 use super::cth1::Event;
 use super::discovery::qr_fingerprint;
-use super::frames::Pin;
 use super::media_gate::{Gated, MediaGate};
 use super::media_place::MediaPlace;
+use super::pins::Pins;
 use super::project::{self, ChatImport, ContactImport, MessageImport};
 use super::session::{DeviceKeys, Receiver, Source, Status};
 use super::{HistoryFailure, phase, record_type, records, trust, wire};
@@ -67,9 +67,9 @@ pub struct ImportSummary {
     /// The chats that got a message or a call, by id. The words of the chat list are the client's,
     /// so it sets their previews.
     pub chats: Vec<String>,
-    /// Once the transfer ended whole, a skip included: the fingerprint of the device it came from,
-    /// for the platform to keep as this device's pin.
-    pub sender_fingerprint: Option<Vec<u8>>,
+    /// Once the transfer ended whole, a skip included: what this device's pins are now, for the
+    /// platform to keep (`Pins::to_bytes`).
+    pub pins: Option<Vec<u8>>,
 }
 
 impl ImportSummary {
@@ -151,22 +151,22 @@ pub struct Import {
     receiver: Option<Receiver>,
     gate: MediaGate,
     own_account_id: String,
-    held: Pin,
+    held: Pins,
     place: MediaPlace,
     /// The blob being written. `None` between blobs, and through one whose file is here already.
     blob: Option<SealedMediaFile>,
     now_ms: i64,
-    sender_fingerprint: Option<[u8; 32]>,
+    sender: Option<[u8; 32]>,
     summary: ImportSummary,
 }
 
 impl Import {
-    /// `held` is the pin this device keeps for the device that linked it, `now_ms` the local time
+    /// `held` are the devices of the account this one was shown, `now_ms` the local time
     /// at the start (for contacts with no added-at in the transfer).
     pub fn new(
         source: Source,
         account_id: [u8; 16],
-        held: Pin,
+        held: Pins,
         place: MediaPlace,
         now_ms: i64,
     ) -> Self {
@@ -179,7 +179,7 @@ impl Import {
             place,
             blob: None,
             now_ms,
-            sender_fingerprint: None,
+            sender: None,
             summary: ImportSummary::default(),
         }
     }
@@ -197,8 +197,8 @@ impl Import {
     /// the reply to write back; a file and a skip have none.
     ///
     /// # Errors
-    /// The receiver was not awaiting keys, the account has no such device, or the device is not
-    /// the pinned one and nobody trusted vouches for it.
+    /// The receiver was not awaiting keys, the account has no such device, or the device is not a
+    /// pinned one and nobody trusted vouches for it.
     pub fn accept_sender(
         &mut self,
         keys: &dyn DeviceKeys,
@@ -212,8 +212,7 @@ impl Import {
         let (known, pin) = trust::believe(keys, &sender, account, &self.held)?
             .ok_or(ImportError::UnknownSender)?;
         let reply = receiver.accept(keys, &known, &pin)?;
-        self.sender_fingerprint =
-            Some(qr_fingerprint(&known.identity_public, &known.hybrid_public));
+        self.sender = Some(qr_fingerprint(&known.identity_public, &known.hybrid_public));
         self.receiver = Some(receiver);
         Ok(reply)
     }
@@ -260,7 +259,9 @@ impl Import {
             .take()
             .ok_or(ImportError::Stopped)?
             .end_of_input()?;
-        self.summary.sender_fingerprint = self.sender_fingerprint.map(|f| f.to_vec());
+        self.summary.pins = self
+            .sender
+            .and_then(|sender| self.held.after_transfer(sender).to_bytes());
         Ok(())
     }
 

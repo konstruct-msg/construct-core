@@ -1,7 +1,7 @@
 use super::{history_peer, named_core};
 use crate::history::{record_type, records};
 use crate::{
-    DeviceCertKeys, HistoryError, HistoryImport, HistoryImportError, HistoryPeerKeys, HistoryPin,
+    DeviceCertKeys, HistoryError, HistoryImport, HistoryImportError, HistoryPeerKeys,
     HistoryRecordOut, HistoryStatus, LocalStore, OfferedPeerDevice, OrchestratorCore,
     history_qr_fingerprint,
 };
@@ -89,14 +89,14 @@ impl FileTransfer {
     fn start(
         &self,
         store: Arc<LocalStore>,
-        pin: HistoryPin,
+        pins: Option<Vec<u8>>,
         media_key: Vec<u8>,
     ) -> Result<Arc<HistoryImport>, HistoryImportError> {
         self.receiver.clone().history_import(
             store,
             ACCOUNT.to_vec(),
             true,
-            pin,
+            pins,
             media_key,
             None,
             100,
@@ -104,9 +104,7 @@ impl FileTransfer {
     }
 
     fn open(&self, store: Arc<LocalStore>) -> Arc<HistoryImport> {
-        let fingerprint = self.pin();
-        self.start(store, HistoryPin::Fingerprint { fingerprint }, vec![9; 32])
-            .unwrap()
+        self.start(store, Some(self.pin()), vec![9; 32]).unwrap()
     }
 
     fn header(&self, import: &HistoryImport) -> usize {
@@ -144,14 +142,12 @@ fn an_import_without_the_right_pin_writes_nothing() {
     let store = store();
     let mut wrong = transfer.pin();
     wrong[0] ^= 1;
-    for (pin, why) in [
-        (HistoryPin::Absent, HistoryError::QrPinAbsent),
-        (
-            HistoryPin::Fingerprint { fingerprint: wrong },
-            HistoryError::QrPinMismatch,
-        ),
+    for (pins, why) in [
+        (None, HistoryError::QrPinAbsent),
+        (Some(vec![1; 31]), HistoryError::QrPinAbsent),
+        (Some(wrong), HistoryError::QrPinMismatch),
     ] {
-        let import = transfer.start(store.clone(), pin, vec![9; 32]).unwrap();
+        let import = transfer.start(store.clone(), pins, vec![9; 32]).unwrap();
         transfer.header(&import);
         assert_eq!(
             import.accept_sender(transfer.account()),
@@ -172,17 +168,8 @@ fn an_import_without_the_right_pin_writes_nothing() {
     assert!(store.chats().unwrap().is_empty());
     assert!(store.message(MESSAGE.into()).unwrap().is_none());
 
-    let short = HistoryPin::Fingerprint {
-        fingerprint: vec![1; 31],
-    };
     assert!(matches!(
-        transfer.start(store.clone(), short, vec![9; 32]),
-        Err(HistoryImportError::Protocol {
-            reason: HistoryError::QrPinMismatch
-        })
-    ));
-    assert!(matches!(
-        transfer.start(store, HistoryPin::BundleOnly, vec![9; 31]),
+        transfer.start(store, Some(Vec::new()), vec![9; 31]),
         Err(HistoryImportError::Storage)
     ));
 }
@@ -195,10 +182,10 @@ fn a_second_import_keeps_the_held_row() {
     let from = transfer.header(&import);
     import.accept_sender(transfer.account()).unwrap();
     transfer.pump(&import, from);
-    assert_eq!(import.summary().sender_fingerprint, None);
+    assert_eq!(import.summary().pins, None);
     let summary = import.end_of_input().unwrap();
     assert_eq!((summary.messages_added, summary.messages_kept), (1, 0));
-    assert_eq!(summary.sender_fingerprint, Some(transfer.pin()));
+    assert_eq!(summary.pins, Some(transfer.pin()));
     let message = store
         .message(MESSAGE.into())
         .unwrap()

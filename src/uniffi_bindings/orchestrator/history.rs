@@ -2,19 +2,25 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::crypto::device_certificate::OfferedDevice;
+use crate::device_link_qr::{self, CheckCode};
 use crate::history::HistoryFailure;
 use crate::history::export::{Export, ExportError};
-use crate::history::frames::{KnownKeys, Pin};
+use crate::history::frames::KnownKeys;
 use crate::history::import::{Import, ImportError};
 use crate::history::media_place::MediaPlace;
-use crate::history::session::{Receiver, Source};
+use crate::history::pins::Pins;
+use crate::history::session::{DeviceKeys, Receiver, Source};
+use crate::history::trust;
 use crate::local_store_bindings::LocalStore;
 
 use super::super::error::CryptoError;
+use crate::rules_bindings::DeviceCheckCode;
+
+use super::super::device::OfferedPeerDevice;
 use super::super::history::{
-    HistoryContents, HistoryError, HistoryExport, HistoryExportError, HistoryImport,
-    HistoryImportError, HistoryKeySource, HistoryMediaElsewhere, HistoryPeerKeys, HistoryPin,
-    HistoryReceiver, HistorySender, HistoryTarget, history_user_id,
+    DeviceCheck, HistoryContents, HistoryError, HistoryExport, HistoryExportError, HistoryImport,
+    HistoryImportError, HistoryKeySource, HistoryMediaElsewhere, HistoryPeerKeys, HistoryReceiver,
+    HistorySender, HistoryTarget, history_user_id,
 };
 
 use super::OrchestratorCore;
@@ -77,13 +83,13 @@ impl OrchestratorCore {
     /// believed the device it comes from.
     ///
     /// # Errors
-    /// The account, the pin or the media key has the wrong length, or the store was wiped.
+    /// The account or the media key has the wrong length, or the store was wiped.
     pub fn history_import(
         self: Arc<Self>,
         store: Arc<LocalStore>,
         user_id: Vec<u8>,
         from_file: bool,
-        pin: HistoryPin,
+        pins: Option<Vec<u8>>,
         media_key: Vec<u8>,
         blob_cache: Option<String>,
         now_ms: i64,
@@ -93,7 +99,7 @@ impl OrchestratorCore {
             store,
             history_user_id(user_id)?,
             source(from_file),
-            pin,
+            pins,
             (media_key, blob_cache),
             now_ms,
         )?))
@@ -133,6 +139,36 @@ impl OrchestratorCore {
         })?;
         Ok(Arc::new(HistoryExport::new(store, export)))
     }
+
+    /// # Errors
+    /// This device has no hybrid key yet.
+    pub fn device_check_qr(&self) -> Result<String, HistoryFailure> {
+        let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(device_link_qr::check(
+            &orch.identity_public()?,
+            &orch.hybrid_public()?,
+        ))
+    }
+
+    /// # Errors
+    /// This device's own keys are not at hand, or the code was not read by `read_device_check_qr`.
+    pub fn check_own_device(
+        &self,
+        code: DeviceCheckCode,
+        account: Vec<OfferedPeerDevice>,
+        pins: Option<Vec<u8>>,
+    ) -> Result<DeviceCheck, HistoryFailure> {
+        let code = CheckCode {
+            device_id: code.device_id,
+            fingerprint: code
+                .fingerprint
+                .try_into()
+                .map_err(|_| HistoryFailure::Malformed)?,
+        };
+        let account: Vec<_> = account.iter().map(OfferedPeerDevice::view).collect();
+        let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(trust::check(&*orch, &code, &account, Pins::read(pins.as_deref()))?.into())
+    }
 }
 
 fn source(file: bool) -> Source {
@@ -144,10 +180,10 @@ impl HistoryKeySource for OrchestratorCore {
         &self,
         receiver: &mut Receiver,
         known: &KnownKeys,
-        pin: &Pin,
+        pins: &Pins,
     ) -> Result<Option<Vec<u8>>, HistoryFailure> {
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        receiver.accept(&*orch, known, pin)
+        receiver.accept(&*orch, known, pins)
     }
 
     fn accept_import(
