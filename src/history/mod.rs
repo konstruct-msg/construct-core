@@ -1,10 +1,9 @@
 //! History transfer between two devices of one account: the CTH1 record stream, its sealed chunk
 //! layer, and the two envelopes it travels in — CTT1 v2 over the local network, CTHF as a file.
 //!
-//! The stream protocol is sans-I/O. The platform owns the socket, the file and the open store.
-//! Legacy callers receive records as bytes for projection with `project`; the Rust file importer
-//! projects its own verified records and hands them to `construct-store` in transactions. The
-//! stream protocol still reads only the fields needed for validation. Media is streamed.
+//! The stream protocol is sans-I/O: the platform owns the socket and the file. What arrives is
+//! written by `import`, into the open store and the media beside it. iOS still takes the records
+//! as bytes and writes them itself, with the rows of `project`. Media is streamed.
 //!
 //! Until 2026-09 this was Swift, shared by iOS and macOS and by nothing else. Two clients must
 //! read each other's snapshots byte for byte, so it lives here.
@@ -16,13 +15,15 @@
 pub mod channel;
 pub mod cth1;
 pub mod discovery;
-#[cfg(feature = "store")]
-pub mod file_import;
 pub mod frames;
+#[cfg(feature = "store")]
+pub mod import;
 pub mod media_gate;
 #[cfg(feature = "store")]
 pub mod project;
 pub mod records;
+#[cfg(feature = "store")]
+mod sender;
 pub mod session;
 pub(crate) mod wire;
 

@@ -1,8 +1,9 @@
-use super::{history_known, history_peer, named_core};
+use super::{history_peer, named_core};
 use crate::history::{record_type, records};
 use crate::{
-    HistoryError, HistoryFileImport, HistoryFileImportError, HistoryKnownKeys, HistoryPeerKeys,
-    HistoryRecordOut, HistoryStatus, LocalStore, OrchestratorCore, history_qr_fingerprint,
+    DeviceCertKeys, HistoryError, HistoryImport, HistoryImportError, HistoryPeerKeys, HistoryPin,
+    HistoryRecordOut, HistoryStatus, LocalStore, OfferedPeerDevice, OrchestratorCore,
+    history_qr_fingerprint,
 };
 use std::sync::Arc;
 
@@ -71,18 +72,44 @@ impl FileTransfer {
         )
     }
 
-    fn known(&self) -> HistoryKnownKeys {
-        history_known(&self.sender_keys)
+    /// The directory's answer for the account: the sender, with the keys the checks here read.
+    fn account(&self) -> Vec<OfferedPeerDevice> {
+        vec![OfferedPeerDevice {
+            device_id: self.sender_id.clone(),
+            keys: DeviceCertKeys {
+                identity_public: self.sender_keys.identity_public.clone(),
+                verifying_key: Vec::new(),
+                hybrid_public: self.sender_keys.hybrid_public.clone(),
+                hybrid_binding: Vec::new(),
+            },
+            certificate: None,
+        }]
     }
 
-    fn open(&self, store: Arc<LocalStore>) -> Arc<HistoryFileImport> {
-        self.receiver
-            .clone()
-            .history_import_file(store, ACCOUNT.to_vec(), Some(self.pin()), 100)
+    fn start(
+        &self,
+        store: Arc<LocalStore>,
+        pin: HistoryPin,
+        media_key: Vec<u8>,
+    ) -> Result<Arc<HistoryImport>, HistoryImportError> {
+        self.receiver.clone().history_import(
+            store,
+            ACCOUNT.to_vec(),
+            true,
+            pin,
+            media_key,
+            None,
+            100,
+        )
+    }
+
+    fn open(&self, store: Arc<LocalStore>) -> Arc<HistoryImport> {
+        let fingerprint = self.pin();
+        self.start(store, HistoryPin::Fingerprint { fingerprint }, vec![9; 32])
             .unwrap()
     }
 
-    fn header(&self, import: &HistoryFileImport) -> usize {
+    fn header(&self, import: &HistoryImport) -> usize {
         let n = import.need().unwrap() as usize;
         let step = import.feed(self.file[..n].to_vec()).unwrap();
         assert!(
@@ -91,7 +118,7 @@ impl FileTransfer {
         n
     }
 
-    fn pump(&self, import: &HistoryFileImport, from: usize) {
+    fn pump(&self, import: &HistoryImport, from: usize) {
         let mut remaining = &self.file[from..];
         while !remaining.is_empty() {
             let n = import.need().unwrap() as usize;
@@ -112,58 +139,73 @@ fn store() -> Arc<LocalStore> {
 }
 
 #[test]
-fn file_import_requires_a_flow_a_pin_before_any_write() {
+fn an_import_without_the_right_pin_writes_nothing() {
     let transfer = FileTransfer::new();
     let store = store();
-    assert!(matches!(
-        transfer
-            .receiver
-            .clone()
-            .history_import_file(store.clone(), ACCOUNT.to_vec(), None, 100),
-        Err(HistoryFileImportError::Protocol {
-            reason: HistoryError::QrPinAbsent
-        })
-    ));
     let mut wrong = transfer.pin();
     wrong[0] ^= 1;
-    let import = transfer
-        .receiver
-        .clone()
-        .history_import_file(store.clone(), ACCOUNT.to_vec(), Some(wrong), 100)
-        .unwrap();
+    for (pin, why) in [
+        (HistoryPin::Absent, HistoryError::QrPinAbsent),
+        (
+            HistoryPin::Fingerprint { fingerprint: wrong },
+            HistoryError::QrPinMismatch,
+        ),
+    ] {
+        let import = transfer.start(store.clone(), pin, vec![9; 32]).unwrap();
+        transfer.header(&import);
+        assert_eq!(
+            import.accept_sender(transfer.account()),
+            Err(HistoryImportError::Protocol { reason: why })
+        );
+        assert!(matches!(
+            import.feed(vec![0]),
+            Err(HistoryImportError::Stopped)
+        ));
+    }
+    let import = transfer.open(store.clone());
     transfer.header(&import);
     assert_eq!(
-        import.accept_source(transfer.known()),
-        Err(HistoryFileImportError::Protocol {
-            reason: HistoryError::QrPinMismatch,
-        })
+        import.accept_sender(Vec::new()),
+        Err(HistoryImportError::UnknownSender)
     );
-    assert!(matches!(
-        import.feed(vec![0]),
-        Err(HistoryFileImportError::Stopped)
-    ));
     assert!(store.contacts().unwrap().is_empty());
     assert!(store.chats().unwrap().is_empty());
     assert!(store.message(MESSAGE.into()).unwrap().is_none());
+
+    let short = HistoryPin::Fingerprint {
+        fingerprint: vec![1; 31],
+    };
+    assert!(matches!(
+        transfer.start(store.clone(), short, vec![9; 32]),
+        Err(HistoryImportError::Protocol {
+            reason: HistoryError::QrPinMismatch
+        })
+    ));
+    assert!(matches!(
+        transfer.start(store, HistoryPin::BundleOnly, vec![9; 31]),
+        Err(HistoryImportError::Storage)
+    ));
 }
 
 #[test]
-fn file_import_replay_keeps_the_held_row() {
+fn a_second_import_keeps_the_held_row() {
     let transfer = FileTransfer::new();
     let store = store();
     let import = transfer.open(store.clone());
     let from = transfer.header(&import);
-    import.accept_source(transfer.known()).unwrap();
+    import.accept_sender(transfer.account()).unwrap();
     transfer.pump(&import, from);
+    assert_eq!(import.summary().sender_fingerprint, None);
     let summary = import.end_of_input().unwrap();
     assert_eq!((summary.messages_added, summary.messages_kept), (1, 0));
+    assert_eq!(summary.sender_fingerprint, Some(transfer.pin()));
     let message = store
         .message(MESSAGE.into())
         .unwrap()
         .expect("committed message");
     let replay = transfer.open(store.clone());
     let from = transfer.header(&replay);
-    replay.accept_source(transfer.known()).unwrap();
+    replay.accept_sender(transfer.account()).unwrap();
     transfer.pump(&replay, from);
     let summary = replay.end_of_input().unwrap();
     assert_eq!((summary.messages_added, summary.messages_kept), (0, 1));
@@ -177,47 +219,41 @@ fn file_import_replay_keeps_the_held_row() {
 }
 
 #[test]
-fn file_import_confirming_actual_eof_is_required() {
+fn an_import_ends_at_the_actual_end() {
     let transfer = FileTransfer::new();
     let store = store();
     let incomplete = transfer.open(store.clone());
     transfer.header(&incomplete);
-    incomplete.accept_source(transfer.known()).unwrap();
+    incomplete.accept_sender(transfer.account()).unwrap();
     assert_eq!(
         incomplete.end_of_input(),
-        Err(HistoryFileImportError::Protocol {
+        Err(HistoryImportError::Protocol {
             reason: HistoryError::Truncated
         })
     );
     let trailing = transfer.open(store.clone());
     let from = transfer.header(&trailing);
-    trailing.accept_source(transfer.known()).unwrap();
+    trailing.accept_sender(transfer.account()).unwrap();
     transfer.pump(&trailing, from);
     assert!(matches!(
         trailing.feed(vec![0x01]),
-        Err(HistoryFileImportError::Protocol {
+        Err(HistoryImportError::Protocol {
             reason: HistoryError::Malformed
         })
     ));
-    assert_eq!(
-        trailing.end_of_input(),
-        Err(HistoryFileImportError::Stopped)
-    );
+    assert_eq!(trailing.end_of_input(), Err(HistoryImportError::Stopped));
     assert_eq!(trailing.summary().messages_added, 1);
     assert_eq!(store.message_count().unwrap(), 1);
 }
 
 #[test]
-fn file_import_cannot_succeed_after_store_wipe() {
+fn an_import_cannot_succeed_after_a_wipe() {
     let transfer = FileTransfer::new();
     let store = store();
     let import = transfer.open(store.clone());
     let from = transfer.header(&import);
-    import.accept_source(transfer.known()).unwrap();
+    import.accept_sender(transfer.account()).unwrap();
     transfer.pump(&import, from);
     store.wipe().unwrap();
-    assert_eq!(
-        import.end_of_input(),
-        Err(HistoryFileImportError::StoreClosed)
-    );
+    assert_eq!(import.end_of_input(), Err(HistoryImportError::StoreClosed));
 }

@@ -79,14 +79,7 @@ impl OrchestratorCore {
         trusted_device_ids: Vec<String>,
         offered: Vec<OfferedPeerDevice>,
     ) -> Vec<PeerDeviceVerdict> {
-        let views: Vec<crate::crypto::device_certificate::OfferedDevice<'_>> = offered
-            .iter()
-            .map(|d| crate::crypto::device_certificate::OfferedDevice {
-                device_id: &d.device_id,
-                keys: d.keys.view(),
-                certificate: d.certificate.as_deref(),
-            })
-            .collect();
+        let views: Vec<_> = offered.iter().map(OfferedPeerDevice::view).collect();
         let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         orch.judge_peer_devices(&trusted_device_ids, &views)
             .into_iter()

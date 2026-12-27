@@ -20,6 +20,10 @@ pub mod kind {
     pub const PROFILE: u8 = 0x04;
 }
 
+/// `Message::content_type` of a call's row in its conversation. The row is a pointer to the call
+/// log (`call-<call id>`).
+pub const CONTENT_TYPE_CALL: i16 = 3;
+
 /// A body, read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Payload<'a> {

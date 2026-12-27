@@ -10,6 +10,8 @@
 use rand::RngCore;
 use zeroize::Zeroizing;
 
+use crate::crypto::device_certificate::{DeviceVerdict, OfferedDevice};
+
 use super::channel::{self, CHUNK_PLAINTEXT, ChunkCipher, EOF, LEN_PREFIX, Salt};
 use super::cth1::{self, Envelope, Event};
 use super::frames::{
@@ -39,6 +41,13 @@ pub trait DeviceKeys {
         kem_ct: &[u8],
         snapshot_id: &[u8; 16],
     ) -> Result<Zeroizing<[u8; 32]>, HistoryFailure>;
+    /// Which of `account`, the devices the directory lists for our account, are believed when
+    /// `trusted` are (`device_certificate::judge`).
+    fn judge_account(
+        &self,
+        trusted: &[String],
+        account: &[OfferedDevice<'_>],
+    ) -> Vec<DeviceVerdict>;
 }
 
 /// The other device's keys as the directory serves them: identity and hybrid for the checks, and
@@ -500,7 +509,7 @@ impl Receiver {
         }
     }
 
-    fn status(&self) -> Status {
+    pub(super) fn status(&self) -> Status {
         match self.state {
             ReceiverState::Done => Status::Done,
             ReceiverState::Skipped => Status::Skipped,
@@ -601,7 +610,7 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "store")]
-    mod file_import;
+    mod import;
 
     use super::*;
     use crate::history::record_type;
@@ -643,6 +652,21 @@ mod tests {
     }
 
     impl DeviceKeys for TestDevice {
+        fn judge_account(
+            &self,
+            trusted: &[String],
+            account: &[OfferedDevice<'_>],
+        ) -> Vec<DeviceVerdict> {
+            use crate::crypto::device_certificate::{TrustedDevice, judge};
+            let trusted: Vec<_> = trusted
+                .iter()
+                .map(|id| TrustedDevice {
+                    device_id: id.clone(),
+                    hybrid_pin: None,
+                })
+                .collect();
+            judge(&trusted, account)
+        }
         fn identity_public(&self) -> Result<[u8; 32], HistoryFailure> {
             Ok(x25519_dalek::PublicKey::from(&self.identity).to_bytes())
         }
@@ -700,6 +724,9 @@ mod tests {
     }
 
     impl DeviceKeys for VectorReceiver {
+        fn judge_account(&self, _: &[String], _: &[OfferedDevice<'_>]) -> Vec<DeviceVerdict> {
+            unreachable!("the vectors name the sender's keys")
+        }
         fn identity_public(&self) -> Result<[u8; 32], HistoryFailure> {
             Ok(Self::secret("receiver_identity_public").try_into().unwrap())
         }
