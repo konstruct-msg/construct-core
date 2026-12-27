@@ -2,8 +2,11 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::{HistoryError, HistoryKeySource, HistoryKnownKeys, HistoryStatus, history_user_id};
-use crate::history::file_import::{FileImportError, FileImportSummary, FileTranscriptState};
+use super::{
+    HistoryError, HistoryFileImportSummary, HistoryKeySource, HistoryKnownKeys, HistoryStatus,
+    history_user_id,
+};
+use crate::history::file_import::{FileImportError, FileTranscriptImport};
 use crate::history::record_type;
 use crate::local_store_bindings::{LocalStore, LocalStoreError};
 
@@ -33,7 +36,7 @@ impl From<HistoryError> for HistoryFileImportError {
 impl From<FileImportError> for HistoryFileImportError {
     fn from(error: FileImportError) -> Self {
         match error {
-            FileImportError::History(reason) => HistoryError::from(reason).into(),
+            FileImportError::History(reason) => reason.into(),
             FileImportError::UnsupportedRecord(record_type::MEDIA_BLOB) => Self::MediaUnsupported,
             FileImportError::UnsupportedRecord(record_type) => {
                 Self::UnsupportedRecord { record_type }
@@ -53,45 +56,11 @@ impl From<LocalStoreError> for HistoryFileImportError {
     }
 }
 
-/// Counts for this run only; on failure they describe the already committed prefix.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HistoryFileImportSummary {
-    pub messages_added: u64,
-    pub messages_kept: u64,
-    pub records_skipped: u64,
-    pub reactions_added: u64,
-    pub reactions_kept: u64,
-    pub reactions_missing_message: u64,
-    pub calls_added: u64,
-    pub calls_kept: u64,
-    pub device_hints_matched: u64,
-    pub device_hints_unmatched: u64,
-    pub device_hints_invalid: u64,
-}
-
-impl From<FileImportSummary> for HistoryFileImportSummary {
-    fn from(s: FileImportSummary) -> Self {
-        Self {
-            messages_added: s.inserted as u64,
-            messages_kept: s.kept as u64,
-            records_skipped: s.skipped as u64,
-            reactions_added: s.reactions.inserted as u64,
-            reactions_kept: s.reactions.kept as u64,
-            reactions_missing_message: s.reactions.missing_message as u64,
-            calls_added: s.calls.inserted as u64,
-            calls_kept: s.calls.kept as u64,
-            device_hints_matched: s.device_hints.matched_local as u64,
-            device_hints_unmatched: s.device_hints.unmatched as u64,
-            device_hints_invalid: s.device_hints.invalid as u64,
-        }
-    }
-}
-
 /// One pinned CTHF input. Neither a reopened store nor an unverified record can enter this path.
 pub struct HistoryFileImport {
     keys: Arc<dyn HistoryKeySource>,
     store: Arc<LocalStore>,
-    state: Mutex<FileTranscriptState>,
+    state: Mutex<FileTranscriptImport>,
 }
 
 impl HistoryFileImport {
@@ -111,10 +80,10 @@ impl HistoryFileImport {
         Ok(Self {
             keys,
             store,
-            state: Mutex::new(FileTranscriptState::new(user_id, pin, now_ms)),
+            state: Mutex::new(FileTranscriptImport::new(user_id, pin, now_ms)),
         })
     }
-    fn lock(&self) -> MutexGuard<'_, FileTranscriptState> {
+    fn lock(&self) -> MutexGuard<'_, FileTranscriptImport> {
         self.state
             .lock()
             .expect("history file import lock poisoned")
@@ -145,7 +114,7 @@ impl HistoryFileImport {
     pub fn accept_source(&self, known: HistoryKnownKeys) -> Result<(), HistoryFileImportError> {
         let mut state = self.lock();
         self.store.with_open(|_| {
-            self.keys.accept_file(&mut state, &known.into())?;
+            self.keys.accept_file(&mut state, &known)?;
             Ok(())
         })
     }
@@ -158,12 +127,12 @@ impl HistoryFileImport {
         let mut state = self.lock();
         self.store.with_open(|_| {
             state.end_of_input()?;
-            Ok(state.summary().into())
+            Ok(state.summary())
         })
     }
 
     /// Effects of already committed batches, even if the import ended with an error.
     pub fn summary(&self) -> HistoryFileImportSummary {
-        self.lock().summary().into()
+        self.lock().summary()
     }
 }

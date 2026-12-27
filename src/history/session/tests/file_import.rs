@@ -1,8 +1,5 @@
 use super::*;
-use crate::history::file_import::{
-    CallImportSummary, DeviceHintSummary, FileImportError, FileImportSummary, FileTranscriptImport,
-    ReactionImportSummary,
-};
+use crate::history::file_import::{FileImportError, FileImportSummary, FileTranscriptImport};
 use crate::history::records::{self, MessageBody, MessageRecord};
 use construct_store::{
     CallRecord, Chat, Contact, Message, PeerDevice, Reaction, Store, delivery, payload,
@@ -103,14 +100,14 @@ impl Transfer {
         fingerprint: [u8; 32],
     ) -> (FileImportSummary, Result<(), FileImportError>) {
         let known = self.old.peer().known();
-        let mut reader = FileTranscriptImport::new(store, USER, fingerprint, 12_345);
+        let mut reader = FileTranscriptImport::new(USER, fingerprint, 12_345);
         let outcome = (|| {
             let mut at = 0;
             while at < input.len() {
                 let need = reader.need()?;
                 assert_ne!(need, 0, "input followed the protocol EOF");
                 let end = (at + need).min(input.len());
-                let step = reader.feed(&input[at..end])?;
+                let step = reader.feed(store, &input[at..end])?;
                 at = end;
                 if let Status::AwaitKeys { sender_device_id } = step {
                     assert_eq!(
@@ -127,30 +124,54 @@ impl Transfer {
     }
 }
 
-/// A block longer than `need()` is refused before it reaches the decoder; exactly `need()` is the
-/// contract. An off-by-one at that boundary either truncates a valid block or lets a caller feed
-/// bytes the stream did not ask for.
+/// The caller reads at most `need()` bytes at a time, so one transaction never holds more than
+/// one chunk. A longer block is refused at the header, and among the chunks too, where the
+/// receiver alone would read on.
 #[test]
 fn a_block_of_exactly_need_bytes_is_accepted_and_one_more_is_refused() {
     let transfer = Transfer::new(&[(record_type::MESSAGE, record("one", PEER))]);
     let known = transfer.old.peer().known();
     let fingerprint =
         crate::history::discovery::qr_fingerprint(&known.identity_public, &known.hybrid_public);
+    let store = store();
+    let refused = |import: &mut FileTranscriptImport, block: &[u8]| {
+        assert!(matches!(
+            import.feed(&store, block),
+            Err(FileImportError::History(HistoryFailure::Malformed))
+        ));
+        assert_eq!(store.message_count().unwrap(), 0);
+    };
 
-    let exact_store = store();
-    let mut exact = FileTranscriptImport::new(&exact_store, USER, fingerprint, 12_345);
-    let need = exact.need().unwrap();
-    assert!(transfer.file.len() > need);
-    exact.feed(&transfer.file[..need]).unwrap();
+    let mut import = FileTranscriptImport::new(USER, fingerprint, 12_345);
+    let header = import.need().unwrap();
+    refused(&mut import, &transfer.file[..header + 1]);
 
-    let over_store = store();
-    let mut over = FileTranscriptImport::new(&over_store, USER, fingerprint, 12_345);
-    let need = over.need().unwrap();
-    assert!(matches!(
-        over.feed(&transfer.file[..need + 1]),
-        Err(FileImportError::History(HistoryFailure::Malformed))
-    ));
-    assert_eq!(over_store.message_count().unwrap(), 0);
+    let mut import = FileTranscriptImport::new(USER, fingerprint, 12_345);
+    import.feed(&store, &transfer.file[..header]).unwrap();
+    import.accept_source(&transfer.new, &known).unwrap();
+    let need = import.need().unwrap();
+    refused(&mut import, &transfer.file[header..header + need + 1]);
+}
+
+/// A message whose body is a case from a later version is counted, and the rest still lands.
+#[test]
+fn a_record_from_a_later_version_is_counted_as_skipped() {
+    let mut future = MessageRecord {
+        id: "future".into(),
+        from_user_id: PEER.to_vec(),
+        to_user_id: USER.to_vec(),
+        ..Default::default()
+    }
+    .encode();
+    future.extend([0x8a, 0x01, 0]); // field 17, empty
+    let transfer = Transfer::new(&[
+        (record_type::MESSAGE, future),
+        (record_type::MESSAGE, record("known", PEER)),
+    ]);
+    let store = store();
+    let (summary, outcome) = transfer.import(&store, &transfer.file);
+    outcome.unwrap();
+    assert_eq!((summary.records_skipped, summary.messages_added), (1, 1));
 }
 
 /// Every batch adds to the running summary. Assigning instead of adding keeps only the last
@@ -169,8 +190,8 @@ fn the_summary_accumulates_every_batch_not_only_the_last() {
     let store = store();
     let (summary, outcome) = transfer.import(&store, &transfer.file);
     outcome.unwrap();
-    assert_eq!(summary.inserted, 3);
-    assert_eq!(summary.kept, 0);
+    assert_eq!(summary.messages_added, 3);
+    assert_eq!(summary.messages_kept, 0);
     assert_eq!(store.message_count().unwrap(), 3);
 }
 
@@ -217,7 +238,7 @@ fn an_interrupted_file_keeps_its_verified_messages_and_replay_is_additive() {
         result,
         Err(FileImportError::History(HistoryFailure::Truncated))
     ));
-    assert_eq!((progress.inserted, progress.kept), (1, 1));
+    assert_eq!((progress.messages_added, progress.messages_kept), (1, 1));
     let imported = store.message("new-message").unwrap().unwrap();
     assert_eq!(imported.chat_id, CHAT);
     assert_eq!(
@@ -234,7 +255,7 @@ fn an_interrupted_file_keeps_its_verified_messages_and_replay_is_additive() {
 
     let (replay, result) = transfer.import(&store, &transfer.file);
     result.unwrap();
-    assert_eq!((replay.inserted, replay.kept), (0, 2));
+    assert_eq!((replay.messages_added, replay.messages_kept), (0, 2));
     assert_eq!(store.message_count().unwrap(), 2);
     assert_eq!(store.message("new-message").unwrap(), Some(imported));
     assert_eq!(store.message(&live_message.id).unwrap(), Some(live_message));
@@ -283,11 +304,12 @@ fn a_file_merges_contacts_and_routes_messages_to_local_chats() {
     ]);
     let (summary, result) = transfer.import(&store, &transfer.file);
     result.unwrap();
-    assert_eq!(summary.inserted, 2);
+    assert_eq!(summary.messages_added, 2);
     let held = store.contact(&peer).unwrap().unwrap();
     assert_eq!(held.display_name, "Shared name");
     assert_eq!(held.local_alias.as_deref(), Some("my local alias"));
     assert!(held.is_blocked && held.is_contact);
+    assert_eq!(held.added_at, Some(12_345), "the file names no time");
     assert_eq!(held.known_identity_key, Some(vec![4; 32]));
     let chat = store.chat_for_peer(&peer).unwrap().unwrap();
     assert_eq!(chat.id, CHAT);
@@ -303,7 +325,7 @@ fn a_file_merges_contacts_and_routes_messages_to_local_chats() {
 
     let (replay, result) = transfer.import(&store, &transfer.file);
     result.unwrap();
-    assert_eq!((replay.inserted, replay.kept), (0, 2));
+    assert_eq!((replay.messages_added, replay.messages_kept), (0, 2));
     assert_eq!(store.chats().unwrap().len(), 2);
     assert_eq!(store.chat_for_peer(&other).unwrap(), Some(new_chat));
 
@@ -311,7 +333,7 @@ fn a_file_merges_contacts_and_routes_messages_to_local_chats() {
     let duplicate = Transfer::new(&[(record_type::MESSAGE, record("known-chat", unrelated))]);
     let (progress, result) = duplicate.import(&store, &duplicate.file);
     result.unwrap();
-    assert_eq!((progress.inserted, progress.kept), (0, 1));
+    assert_eq!((progress.messages_added, progress.messages_kept), (0, 1));
     let unrelated = records::dashed(&unrelated).unwrap();
     assert!(store.chat_for_peer(&unrelated).unwrap().is_none());
     assert!(store.contact(&unrelated).unwrap().is_none());
@@ -363,14 +385,14 @@ fn reactions_only_land_for_existing_messages_and_never_replace_local_reactions()
 
     let (summary, outcome) = transfer.import(&store, &transfer.file);
     outcome.unwrap();
-    assert_eq!((summary.inserted, summary.kept), (1, 0));
+    assert_eq!((summary.messages_added, summary.messages_kept), (1, 0));
     assert_eq!(
-        summary.reactions,
-        ReactionImportSummary {
-            inserted: 2,
-            kept: 1,
-            missing_message: 1
-        }
+        (
+            summary.reactions_added,
+            summary.reactions_kept,
+            summary.reactions_missing_message
+        ),
+        (2, 1, 1)
     );
     let legacy = store.reactions("legacy-uppercase").unwrap();
     assert_eq!(legacy.len(), 2);
@@ -387,14 +409,14 @@ fn reactions_only_land_for_existing_messages_and_never_replace_local_reactions()
 
     let (replayed, outcome) = transfer.import(&store, &transfer.file);
     outcome.unwrap();
-    assert_eq!((replayed.inserted, replayed.kept), (0, 1));
+    assert_eq!((replayed.messages_added, replayed.messages_kept), (0, 1));
     assert_eq!(
-        replayed.reactions,
-        ReactionImportSummary {
-            inserted: 0,
-            kept: 3,
-            missing_message: 1
-        }
+        (
+            replayed.reactions_added,
+            replayed.reactions_kept,
+            replayed.reactions_missing_message
+        ),
+        (0, 3, 1)
     );
     assert_eq!(store.reactions("legacy-uppercase").unwrap(), legacy);
     assert_eq!(store.reactions("from-file").unwrap(), imported);
@@ -474,20 +496,14 @@ fn calls_are_additive_and_device_hints_cannot_seed_routing() {
 
     let (summary, outcome) = transfer.import(&store, &transfer.file);
     outcome.unwrap();
+    assert_eq!((summary.calls_added, summary.calls_kept), (1, 1));
     assert_eq!(
-        summary.calls,
-        CallImportSummary {
-            inserted: 1,
-            kept: 1
-        }
-    );
-    assert_eq!(
-        summary.device_hints,
-        DeviceHintSummary {
-            matched_local: 1,
-            unmatched: 2,
-            invalid: 2
-        }
+        (
+            summary.device_hints_matched,
+            summary.device_hints_unmatched,
+            summary.device_hints_invalid
+        ),
+        (1, 2, 2)
     );
     let calls = store.calls(10).unwrap();
     assert_eq!(calls.len(), 2);
@@ -522,14 +538,15 @@ fn calls_are_additive_and_device_hints_cannot_seed_routing() {
 
     let (replay, outcome) = transfer.import(&store, &transfer.file);
     outcome.unwrap();
+    assert_eq!((replay.calls_added, replay.calls_kept), (0, 2));
     assert_eq!(
-        replay.calls,
-        CallImportSummary {
-            inserted: 0,
-            kept: 2
-        }
+        (
+            replay.device_hints_matched,
+            replay.device_hints_unmatched,
+            replay.device_hints_invalid
+        ),
+        (1, 2, 2)
     );
-    assert_eq!(replay.device_hints, summary.device_hints);
     assert_eq!(store.calls(10).unwrap(), calls);
     assert_eq!(store.all_peer_devices().unwrap(), [held_device]);
 }
@@ -541,9 +558,15 @@ fn an_unimplemented_record_never_counts_as_a_successful_import() {
         is_pinned: true,
         ..Default::default()
     };
+    // Counted while decoding, before the blob refuses the batch: that count must go too.
+    let invalid_hint = records::PeerDeviceRecord {
+        account_id: PEER.to_vec(),
+        ..Default::default()
+    };
     let transfer = Transfer::with_media(
         &[
             (record_type::CHAT, chat_record.encode()),
+            (record_type::PEER_DEVICE, invalid_hint.encode()),
             (record_type::MESSAGE, record("must-not-land", OTHER_PEER)),
         ],
         Some(b"fixture media"),
