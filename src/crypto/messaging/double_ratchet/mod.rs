@@ -53,6 +53,8 @@ use serde::{Deserialize, Serialize};
 mod ad;
 mod internals;
 mod messaging;
+mod pq_ratchet;
+mod pq_record;
 mod skipped_keys;
 mod storage;
 #[cfg(test)]
@@ -60,7 +62,8 @@ mod tests;
 mod wire;
 
 pub use crate::wire_payload::ratchet::{AD_VERSION_HEADER, AD_VERSION_LEGACY, PqRatchetWireField};
-use skipped_keys::{ChainPosition, PqPosition, SkippedKeys};
+use pq_ratchet::PqRatchet;
+use skipped_keys::{ChainPosition, SkippedKeys};
 pub(crate) use storage::verify_record_identity;
 
 /// Prefix of the error for a message whose position on the **current** receiving chain has no
@@ -136,80 +139,6 @@ pub struct DrHealthSnapshot {
     /// Number of skipped PQ chain keys currently buffered.
     pub pq_skipped_keys_count: usize,
 }
-
-/// A locally-generated ML-KEM-768 keypair pending completion of a sparse
-/// PQ-ratchet exchange (see `internals::maybe_advance_pq_ratchet`).
-/// The public half rides on outgoing messages until the peer replies with a
-/// ciphertext.
-#[derive(Clone)]
-pub(super) struct PqRatchetKeyPair {
-    pub(super) public: Vec<u8>,
-    pub(super) secret: SecretBytes,
-}
-
-impl std::fmt::Debug for PqRatchetKeyPair {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PqRatchetKeyPair")
-            .field("public_len", &self.public.len())
-            .finish_non_exhaustive()
-    }
-}
-
-/// Initiator-side pending PQ exchange: a fresh ML-KEM-768 keypair proposing
-/// epoch `epoch`, re-advertised on every outgoing message until the peer's
-/// ciphertext completes it (or it times out and is abandoned).
-#[derive(Debug, Clone)]
-pub(super) struct PendingPqExchange {
-    pub(super) epoch: u32,
-    pub(super) keypair: PqRatchetKeyPair,
-}
-
-/// One direction's symmetric chain inside a PQ epoch (PQR-2). `index` is the number the next key
-/// it yields carries on the wire; `key` derives that key and the chain's next state
-/// (`pq_chain_step`). Advancing overwrites the old key, which is what gives the post-quantum half
-/// per-message forward secrecy.
-#[derive(Clone, Debug)]
-pub(super) struct PqChain {
-    pub(super) index: u32,
-    pub(super) key: SecretBytes,
-}
-
-/// A completed (or, at the responder, provisional) epoch: the chain this side sends on and the
-/// one it receives on, both seeded from the epoch's ML-KEM secret, which is then gone
-/// (`pq_epoch_chains`). `send` is `None` once a newer epoch sends — only late messages of this
-/// one are still read.
-#[derive(Clone, Debug)]
-pub(super) struct PqEpochChains {
-    pub(super) epoch: u32,
-    /// Absent once a newer epoch sends.
-    pub(super) send: Option<PqChain>,
-    pub(super) recv: PqChain,
-}
-
-/// Responder-side state for a PQ exchange we've encapsulated but the initiator
-/// hasn't provably completed yet: the ciphertext we re-attach to every outgoing
-/// message, plus the *provisional* epoch's chains (the secret itself is spent on them at
-/// encapsulation). They move to `pq_chains` (and `epoch` becomes `current_pq_epoch`) only once
-/// we successfully decrypt a peer message tagged `>= epoch` — which proves the initiator
-/// decapsulated the same secret. Until then the receive chain already reads the initiator's
-/// messages of that epoch; the send chain waits.
-#[derive(Debug, Clone)]
-pub(super) struct PendingPqCiphertext {
-    pub(super) epoch: u32,
-    /// 8-byte hash of the encapsulation key this ciphertext was built against,
-    /// so a re-proposed epoch (same id, fresh keypair) is never completed by a
-    /// stale ciphertext — see the SPQR-style design doc.
-    pub(super) ek_hash: [u8; 8],
-    pub(super) ciphertext: Vec<u8>,
-    pub(super) chains: PqEpochChains,
-}
-
-/// How many epochs' chains are kept: the current one and the one before it, whose receive chain
-/// still reads messages sent before the peer saw the new epoch. Keys a late message of an older
-/// epoch needs survive as skipped keys (bounded like the classical ones: count and age), not as a
-/// chain — a chain would derive every later key of that epoch too. Replaces the four retained
-/// epoch *secrets* of suite 3, each of which derived every key of its epoch (PQR-2, PQR-4).
-pub(super) const PQ_CHAIN_RETENTION: usize = 2;
 
 /// Derive a shared session identifier from the X3DH root key and the two user IDs.
 ///
@@ -350,45 +279,8 @@ pub struct DoubleRatchetSession<P: CryptoProvider> {
     /// How this session's PQ layer started (`PqHandshake`).
     pq_handshake: PqHandshake,
 
-    /// Sparse continuous PQ ratchet (suite_id = `PQ_RATCHET`) — see
-    /// `internals::maybe_advance_pq_ratchet`. Number of DH-ratchet turns since the
-    /// last exchange started. Only consulted when `suite_id.is_pq_ratchet()`.
-    pq_turns_since_mix: u32,
-
-    /// Whether this side starts PQ exchanges. `true` only for the DR session
-    /// initiator on PQ-ratchet sessions (single-initiator discipline — see the
-    /// SPQR-style design doc). The responder only ever answers.
-    is_pq_initiator: bool,
-
-    /// Highest *completed* PQ epoch — the epoch whose secret is mixed into every
-    /// outgoing message key (`pq_message_epoch` tag). 0 = no epoch yet (pure DR).
-    current_pq_epoch: u32,
-
-    /// Completed epochs' chains, newest last, capped at `PQ_CHAIN_RETENTION`.
-    pq_chains: Vec<PqEpochChains>,
-
-    /// PQ chain keys passed over on the way to a later index: the counterpart of `skipped_keys`,
-    /// with the same bounds.
-    pq_skipped_keys: SkippedKeys<PqPosition, SecretBytes>,
-
-    /// Initiator only: exchange in flight (fresh keypair proposing `current_pq_epoch + 1`).
-    pending_pq_exchange: Option<PendingPqExchange>,
-
-    /// Responder only: ciphertext being re-attached until the initiator's tag
-    /// acknowledges it, plus the provisional epoch secret (see `PendingPqCiphertext`).
-    pending_pq_ciphertext: Option<PendingPqCiphertext>,
-
-    /// Unix timestamp when `pending_pq_exchange` was created — bounds how long the
-    /// initiator keeps re-advertising an unanswered public key before abandoning
-    /// (reuses `MAX_SKIPPED_MESSAGE_AGE_SECONDS` as the cutoff). The responder's
-    /// pending ciphertext deliberately has no timeout: abandoning it after the
-    /// initiator already activated the epoch would make that epoch undecryptable.
-    pq_pending_since: u64,
-
-    /// Unix time the current PQ epoch began — its completion, or the session's creation while
-    /// the epoch is 0. PQR-1: past `pq_ratchet_max_age_seconds` the initiator proposes a new
-    /// epoch on its next send.
-    pq_epoch_since: u64,
+    /// The post-quantum half, in a `SuiteID::PQ_RATCHET` session.
+    pq: Option<PqRatchet>,
 
     session_id: String,
     contact_id: String,
