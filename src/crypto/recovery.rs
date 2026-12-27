@@ -1,9 +1,10 @@
 //! Account recovery: BIP39 mnemonics + SLIP-0010 Ed25519 HD key derivation.
 //!
-//! The recovery key is the hybrid one below, and it signs two messages only: its setup on an
-//! account and its claim of one. The Ed25519 key alone signs nothing: servers refuse it since
-//! 2026-11-01 (todo 222), and while its functions were still public here a client went on calling
-//! them, so its new accounts had no recovery key and could make no invite.
+//! The recovery key is the hybrid one below, and it signs three messages only: its setup on an
+//! account, its claim of one, and the account key (`super::account_key`). The Ed25519 key alone
+//! signs nothing: servers refuse it since 2026-11-01 (todo 222), and while its functions were still
+//! public here a client went on calling them, so its new accounts had no recovery key and could make
+//! no invite.
 //!
 //! # Derivation path
 //! Spec says `m/44'/0'/0'/0/0` (BIP44). For Ed25519, SLIP-0010 requires
@@ -142,6 +143,13 @@ pub fn sign_recovery_claim(
     )
     .map_err(|_| Error::InvalidInput("recovery claim does not fit".into()))?;
     sign_hybrid(private_key, public_key, &message)
+}
+
+/// The mnemonic's recovery key over a message that names neither the key nor a time
+/// (`account_key::sign_root`).
+pub(super) fn sign_with_phrase(mnemonic: &str, message: &[u8]) -> Result<RecoverySigned> {
+    let (private_key, public_key) = derive_hybrid_recovery_key(mnemonic)?;
+    sign_hybrid(private_key, public_key, message)
 }
 
 fn sign_hybrid(

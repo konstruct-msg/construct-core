@@ -26,6 +26,7 @@
 
 use sha2::{Digest, Sha256};
 
+pub mod account_key;
 pub mod recovery;
 
 /// Hybrid signature public key: Ed25519 (32) ‖ ML-DSA-65 (1952).

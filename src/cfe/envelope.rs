@@ -33,6 +33,8 @@ pub fn max_payload_len(msg_type: CfeMessageType) -> usize {
         | CfeMessageType::IntakePublished
         | CfeMessageType::PrivacyPassWallet
         | CfeMessageType::OwedReceipts
+        | CfeMessageType::AccountKey
+        | CfeMessageType::PeerAccountTrust
         | CfeMessageType::ClientAuthSession
         | CfeMessageType::ClientBlockWishes
         | CfeMessageType::ClientStickerState

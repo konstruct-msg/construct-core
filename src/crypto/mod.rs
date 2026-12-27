@@ -71,6 +71,7 @@ pub mod device_copy_tag;
 pub(crate) mod decryption_error;
 
 /// Devices of one account vouch for each other: certificate, link evidence, verdicts
+pub mod account_key;
 pub mod device_certificate;
 pub(crate) mod device_fingerprint;
 
