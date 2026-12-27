@@ -1,9 +1,10 @@
 //! This device's long-term keys: identity, signing, signed and one-time prekeys.
 //!
 //! A [`KeyManager`] always holds the first three: it is generated with them or restored from the
-//! record that carries them. What the device does with its own keys is in `device_ops`; the seeds
-//! and private halves stay in here.
+//! record that carries them. What the device does with its own keys is in `device_ops`, and with the
+//! account's in `account_ops`; the seeds and private halves stay in here.
 
+mod account_ops;
 mod device_ops;
 
 use crate::cfe::{
@@ -11,6 +12,7 @@ use crate::cfe::{
     CfePrivateKeysV1, CfeStoredSpkV1,
 };
 use crate::crypto::CryptoProvider;
+use crate::crypto::account_key::held::Keyring;
 use crate::crypto::handshake::X3DHPublicKeyBundle;
 use crate::crypto::handshake::signing::build_x3dh_sign_message;
 use crate::crypto::kyber_prekeys::{
@@ -153,6 +155,10 @@ pub struct KeyManager<P: CryptoProvider> {
     /// The ML-KEM-1024 prekeys (PQXDH v2): signed prekey with rotation history, one-time pool.
     /// Persisted as its own CFE blob (`KyberPrivateKeys`), like the X25519 one-time pool.
     kyber_prekeys: KyberPrekeyStore,
+
+    /// The account's key, one for all its devices. Its own CFE blob (`AccountKeyring`), empty until
+    /// the platform hands it back.
+    account_keyring: Keyring,
 }
 
 impl<P: CryptoProvider> KeyManager<P> {
@@ -183,6 +189,7 @@ impl<P: CryptoProvider> KeyManager<P> {
             next_otpk_id: OTPK_ID_START,
             hybrid_sig_priv: None,
             kyber_prekeys: Default::default(),
+            account_keyring: Keyring::default(),
         }
     }
 

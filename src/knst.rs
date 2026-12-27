@@ -44,10 +44,12 @@ pub enum ContentType {
     ContactCard = 27,
     Profile = 29,
     ReadSync = 30,
+    AccountKey = 128,
+    AccountKeyRequest = 129,
 }
 
 impl ContentType {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 12] = [
         Self::E2eeSignal,
         Self::CallSignal,
         Self::Heartbeat,
@@ -58,6 +60,8 @@ impl ContentType {
         Self::ContactCard,
         Self::Profile,
         Self::ReadSync,
+        Self::AccountKey,
+        Self::AccountKeyRequest,
     ];
 
     /// The type byte 5 names, or `None` for a number this build does not know there.
@@ -79,6 +83,10 @@ pub enum ControlType {
     ContactCard,
     Profile,
     ReadSync,
+    /// The account key, from a device of ours that holds it (`Keyring::answer`).
+    AccountKey,
+    /// A device of ours asks for the key it names (`Step::wanted`).
+    AccountKeyRequest,
     /// A number from the silent range this build does not know: from a newer version. Dropped.
     Unknown {
         number: u8,
@@ -210,6 +218,8 @@ impl<'a> Frame<'a> {
             ContentType::ContactCard => ControlType::ContactCard,
             ContentType::Profile => ControlType::Profile,
             ContentType::ReadSync => ControlType::ReadSync,
+            ContentType::AccountKey => ControlType::AccountKey,
+            ContentType::AccountKeyRequest => ControlType::AccountKeyRequest,
         };
         Reading::Control(control)
     }
@@ -415,10 +425,16 @@ mod tests {
                 whole(127),
                 Unsupported,
             ),
+            ("account key", whole(128), Control(ControlType::AccountKey)),
             (
-                "the first silent number",
-                whole(128),
-                Control(ControlType::Unknown { number: 128 }),
+                "account key request",
+                whole(129),
+                Control(ControlType::AccountKeyRequest),
+            ),
+            (
+                "the first silent number not taken",
+                whole(130),
+                Control(ControlType::Unknown { number: 130 }),
             ),
             (
                 "the last",

@@ -730,6 +730,9 @@ fn is_kept(plaintext: &[u8]) -> bool {
             ControlType::Heartbeat
             | ControlType::SessionPing
             | ControlType::SessionReady
+            // Asked for again with the next listing; a secret is not written down for that.
+            | ControlType::AccountKey
+            | ControlType::AccountKeyRequest
             | ControlType::Unknown { .. } => false,
         },
         Reading::CallSignal | Reading::ControlInParts => false,

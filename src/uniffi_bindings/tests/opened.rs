@@ -387,6 +387,8 @@ fn what_has_no_later_is_not_kept() {
         (13, false),
         (25, false),
         (26, false),
+        (128, false),
+        (129, false),
         (200, false),
     ] {
         let id = format!("type-{content_type}");

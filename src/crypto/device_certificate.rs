@@ -274,6 +274,11 @@ fn check_evidence(keys: &DeviceKeys<'_>, evidence: &LinkEvidence<'_>) -> Result<
     }
 }
 
+/// Whether `evidence` names exactly these keys.
+pub(crate) fn evidence_holds(keys: &DeviceKeys<'_>, evidence: &LinkEvidence<'_>) -> bool {
+    check_evidence(keys, evidence).is_ok()
+}
+
 /// Issue a certificate for `subject`, signed by the device whose identity key is
 /// `signer_identity_public` and whose hybrid key is `signer_hybrid_public`.
 ///
@@ -310,7 +315,7 @@ pub fn issue(
 }
 
 /// What a device's hybrid key is pinned as.
-pub(super) fn hybrid_pin(hybrid_public: &[u8]) -> [u8; 32] {
+pub(crate) fn hybrid_pin(hybrid_public: &[u8]) -> [u8; 32] {
     Sha256::digest(hybrid_public).into()
 }
 

@@ -5,7 +5,8 @@ use crate::history::import::{Import, ImportError};
 use crate::history::media_gate::Gated;
 use crate::history::pins::Pins;
 use crate::history::session::Receiver;
-use crate::history::trust::Checked;
+use crate::history::trust::{self, Checked};
+use crate::uniffi_bindings::OfferedPeerDevice;
 
 mod export;
 mod import;
@@ -87,6 +88,17 @@ impl From<Checked> for DeviceCheck {
             Checked::OtherKeys => Self::OtherKeys,
         }
     }
+}
+
+pub fn check_approver(
+    secret: Vec<u8>,
+    proof: Vec<u8>,
+    account: Vec<OfferedPeerDevice>,
+    pins: Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    let account: Vec<_> = account.iter().map(OfferedPeerDevice::view).collect();
+    let pins = trust::approver(&secret, &proof, &account, Pins::read(pins.as_deref()))?;
+    Some(pins.concat())
 }
 
 pub struct HistoryRecordOut {

@@ -29,6 +29,7 @@ use crate::wire_payload::WireMessage;
 
 mod session_opening;
 
+pub mod account_key;
 mod device_keys;
 mod events;
 
