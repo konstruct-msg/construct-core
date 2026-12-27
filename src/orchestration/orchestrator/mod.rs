@@ -33,7 +33,7 @@ mod device_keys;
 mod events;
 
 /// Read a kept message as the live path reads it (`Action::KeepOpened`).
-#[cfg(any(test, feature = "ios", feature = "mac", feature = "android"))]
+#[cfg(any(test, feature = "store"))]
 pub(crate) use events::decrypted_actions;
 #[cfg(test)]
 use events::{DECRYPT_FAILED, GC_SWEEP_INTERVAL_MS};
