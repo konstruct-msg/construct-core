@@ -112,3 +112,24 @@ fn a_message_survives_the_app_dying_at_any_point() {
     }
     assert!(lost.is_empty(), "lost after {lost:?}");
 }
+
+/// A silent frame is kept when its sender does not say it again. A list of joined chats is taken as
+/// sent once it has gone (`chat_joins_sent`), so a lost one is lost for good. Mutation: keep every
+/// silent frame, or drop `ChatJoins` from those kept.
+#[test]
+fn a_silent_frame_that_is_not_said_again_is_kept() {
+    let (mut alice, mut bob) = (device("alice"), device("bob"));
+    open(&mut alice, &mut bob, false);
+    let first = alice.encrypt_text_for("bob", b"first").unwrap();
+    respond(&mut bob, &alice, "alice", &first).unwrap();
+    for (content_type, is_kept) in [(130, true), (30, true), (129, false), (13, false)] {
+        let frame = crate::knst::frame_whole(b"", content_type, &[0x5a; 16]).unwrap();
+        let wire = alice.encrypt_bytes_for("bob", &frame).unwrap();
+        let actions = deliver(&mut bob, "alice", &format!("m{content_type}"), wire);
+        assert_eq!(
+            actions.iter().any(|a| kind(a) == "KeepOpened"),
+            is_kept,
+            "type {content_type}: {actions:?}"
+        );
+    }
+}

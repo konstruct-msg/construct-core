@@ -47,6 +47,8 @@ pub static CONSTRUCT_CORE_VERSION: &str = concat!(
 // Core modules (platform-independent)
 mod byte_reader;
 pub mod cfe;
+#[cfg(feature = "store")]
+pub mod chat_joins;
 pub mod contact_card;
 pub mod core_log;
 pub use core_log::{CoreLog, CoreLogError, CoreLogLevel, set_core_log};

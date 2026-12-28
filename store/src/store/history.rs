@@ -11,7 +11,7 @@ use super::Store;
 use super::calls::{CALL_INSERT, call_params};
 use super::chats::open_chat_in;
 use super::contacts::{CONTACT_COLUMNS, contact_row, upsert_contact_in};
-use super::continuation::chat_of_account_in;
+use super::continuation::{chat_by_joins_in, chat_of_account_in};
 use super::messages::insert_message_in;
 use super::reactions::{REACTION_INSERT, reaction_params};
 
@@ -120,6 +120,16 @@ impl HistoryBatch<'_> {
                 self.chats.push(chat.id.clone());
             }
             return Ok((chat.id, chat.peer_id != peer_id));
+        }
+        // The person joined its chat on another device before any of it was here.
+        if let Some((chat_id, contact_added)) = chat_by_joins_in(&self.tx, peer_id)? {
+            self.contacts.extend(contact_added);
+            self.chats.push(chat_id.clone());
+            if pin {
+                self.tx
+                    .execute("UPDATE chats SET is_pinned = 1 WHERE id = ?1", [&chat_id])?;
+            }
+            return Ok((chat_id, true));
         }
         let (chat_id, contact_added) = open_chat_in(&self.tx, peer_id, pin)?;
         if contact_added {

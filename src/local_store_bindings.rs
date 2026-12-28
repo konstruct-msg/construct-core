@@ -4,6 +4,7 @@
 //!
 //! The Tauri desktops and the TUI use `construct_store` directly and never see this file.
 
+use crate::chat_joins;
 use crate::history::shared_chat;
 pub use crate::history::shared_chat::RemovedCopy as LocalRemovedCopy;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,8 @@ pub enum LocalStoreError {
     SchemaTooNew,
     #[error("the store was wiped")]
     Closed,
+    #[error("the bytes from another device do not read")]
+    Malformed,
     /// SQLite or file errors, with the detail in the message.
     #[error("{0}")]
     Storage(String),
@@ -681,6 +684,23 @@ impl LocalStore {
         Ok(self
             .with(|s| s.undo_chat_continuation(&chat_id, &past_account))?
             .map(Into::into))
+    }
+    pub fn chat_joins_to_send(&self) -> Result<Option<Vec<u8>>> {
+        self.with(|s| s.chat_joins_to_send())?
+            .map(|joins| {
+                chat_joins::encode(&joins).ok_or_else(|| {
+                    LocalStoreError::Storage("a joined account is no UUID".to_owned())
+                })
+            })
+            .transpose()
+    }
+    pub fn chat_joins_sent(&self, body: Vec<u8>) -> Result<()> {
+        let sent = chat_joins::decode(&body).ok_or(LocalStoreError::Malformed)?;
+        self.with(|s| s.chat_joins_sent(&sent))
+    }
+    pub fn take_chat_joins(&self, body: Vec<u8>) -> Result<Vec<String>> {
+        let received = chat_joins::decode(&body).ok_or(LocalStoreError::Malformed)?;
+        self.with(|s| s.take_chat_joins(&received))
     }
     pub fn chat_continuations(&self, chat_id: String) -> Result<Vec<LocalChatContinuation>> {
         Ok(all(self.with(|s| s.chat_continuations(&chat_id))?))

@@ -2,6 +2,7 @@
 
 pub mod continuation;
 pub mod days;
+pub mod joins;
 pub mod message_order;
 pub mod reactions;
 pub mod read_sync;

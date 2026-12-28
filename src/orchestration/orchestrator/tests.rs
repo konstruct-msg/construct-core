@@ -174,7 +174,8 @@ fn a_sealed_control_frame_is_named_by_its_frame() {
         (30, ControlType::ReadSync),
         (128, ControlType::AccountKey),
         (129, ControlType::AccountKeyRequest),
-        (130, ControlType::Unknown { number: 130 }),
+        (130, ControlType::ChatJoins),
+        (131, ControlType::Unknown { number: 131 }),
         (200, ControlType::Unknown { number: 200 }),
     ] {
         let actions = decrypted_actions(

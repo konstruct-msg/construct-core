@@ -1948,6 +1948,9 @@ interface ControlType {
     AccountKey();
     /// A device asks for the key its body names: `answer_account_key_request`.
     AccountKeyRequest();
+    /// The joined chats a device of ours holds: `LocalStore.take_chat_joins`. From anybody else, and
+    /// from a device the account key does not vouch for, it is dropped.
+    ChatJoins();
     /// A number from the silent range (128 up) this build does not know: from a newer version. Drop it.
     Unknown(u8 number);
 };
@@ -3678,6 +3681,8 @@ enum LocalStoreError {
     "KeyLength",
     "SchemaTooNew",
     "Closed",
+    /// The bytes another device sent do not read; nothing was changed.
+    "Malformed",
     "Storage",
 };
 
@@ -4197,6 +4202,19 @@ interface LocalStore {
     /// never with it. Both previews lose their text; set them from each transcript's last message.
     [Throws=LocalStoreError]
     LocalSeparatedChats? undo_chat_continuation(string chat_id, string past_account);
+    /// The body to send our other devices as `ChatJoins` (type 130), and nobody else; null while
+    /// they need none. Ask at launch, after `continue_chat` and `undo_chat_continuation`, after
+    /// `take_chat_joins`, and when a device is linked. Once it is sent: `chat_joins_sent`.
+    [Throws=LocalStoreError]
+    bytes? chat_joins_to_send();
+    /// `body` went to every one of our other devices. If the chats changed meanwhile there is a new
+    /// one to send.
+    [Throws=LocalStoreError]
+    void chat_joins_sent(bytes body);
+    /// Joins and separates the chats here as the person did on the device `body` is from
+    /// (`ControlType.ChatJoins`). The chats whose preview has to be set from their last message.
+    [Throws=LocalStoreError]
+    sequence<string> take_chat_joins(bytes body);
     /// The accounts the chat was with before, the earliest continuation first.
     [Throws=LocalStoreError]
     sequence<LocalChatContinuation> chat_continuations(string chat_id);

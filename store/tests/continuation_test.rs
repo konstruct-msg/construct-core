@@ -467,8 +467,8 @@ fn the_history_outlives_the_old_contact() {
     assert!(store.chat_of_account(OLD).unwrap().is_none());
 }
 
-/// One account may have led to two chats: it wrote again after the first went on, and that chat
-/// went on with somebody else. The latest is the one shown for it.
+/// An account that wrote again after its chat went on, and whose new chat went on with somebody
+/// else: the latest word stands, and its chat is the one shown.
 #[test]
 fn an_account_in_two_continued_chats_is_shown_the_latest() {
     for late_is_first_by_id in [true, false] {

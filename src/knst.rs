@@ -46,10 +46,11 @@ pub enum ContentType {
     ReadSync = 30,
     AccountKey = 128,
     AccountKeyRequest = 129,
+    ChatJoins = 130,
 }
 
 impl ContentType {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::E2eeSignal,
         Self::CallSignal,
         Self::Heartbeat,
@@ -62,6 +63,7 @@ impl ContentType {
         Self::ReadSync,
         Self::AccountKey,
         Self::AccountKeyRequest,
+        Self::ChatJoins,
     ];
 
     /// The type byte 5 names, or `None` for a number this build does not know there.
@@ -87,6 +89,8 @@ pub enum ControlType {
     AccountKey,
     /// A device of ours asks for the key it names (`Step::wanted`).
     AccountKeyRequest,
+    /// The joined chats a device of ours holds (`chat_joins`).
+    ChatJoins,
     /// A number from the silent range this build does not know: from a newer version. Dropped.
     Unknown {
         number: u8,
@@ -220,6 +224,7 @@ impl<'a> Frame<'a> {
             ContentType::ReadSync => ControlType::ReadSync,
             ContentType::AccountKey => ControlType::AccountKey,
             ContentType::AccountKeyRequest => ControlType::AccountKeyRequest,
+            ContentType::ChatJoins => ControlType::ChatJoins,
         };
         Reading::Control(control)
     }
@@ -431,10 +436,11 @@ mod tests {
                 whole(129),
                 Control(ControlType::AccountKeyRequest),
             ),
+            ("joined chats", whole(130), Control(ControlType::ChatJoins)),
             (
                 "the first silent number not taken",
-                whole(130),
-                Control(ControlType::Unknown { number: 130 }),
+                whole(131),
+                Control(ControlType::Unknown { number: 131 }),
             ),
             (
                 "the last",
