@@ -28,6 +28,8 @@ pub mod pins;
 pub mod project;
 pub mod records;
 pub mod session;
+#[cfg(feature = "store")]
+pub mod shared_chat;
 pub mod trust;
 pub(crate) mod wire;
 
@@ -135,7 +137,7 @@ pub(crate) use crate::crypto::ct_eq;
 #[cfg(test)]
 pub(crate) mod vectors {
     //! The vendored cross-client vectors. A copy of
-    //! `construct-protos/conformance/knst_history_snapshot.json` (V1–V28); a change there is
+    //! `construct-protos/conformance/knst_history_snapshot.json` (V1–V33); a change there is
     //! copied here in the same change that makes the core pass it.
 
     fn root() -> serde_json::Value {

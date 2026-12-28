@@ -166,6 +166,7 @@ fn an_export_answers_every_step_of_the_platforms_loop() {
                 export.accept_reply(reply).unwrap();
                 continue;
             }
+            HistoryExportStep::AwaitConsent => panic!("our own history asks nobody"),
             HistoryExportStep::NeedMedia { media_id } => panic!("{media_id} is not sent now"),
             HistoryExportStep::Done => break,
         };
@@ -196,6 +197,7 @@ fn an_export_asks_for_what_only_the_platform_has() {
     loop {
         match export.next().unwrap() {
             HistoryExportStep::Write { .. } => {}
+            HistoryExportStep::AwaitConsent => panic!("our own history asks nobody"),
             HistoryExportStep::AwaitReply => panic!("a file has no reply"),
             HistoryExportStep::NeedMedia { media_id } => {
                 asked.push(media_id);

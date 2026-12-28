@@ -12,14 +12,14 @@ use zeroize::Zeroizing;
 
 use crate::crypto::device_certificate::{DeviceVerdict, OfferedDevice};
 
-use super::channel::{self, CHUNK_PLAINTEXT, ChunkCipher, EOF, LEN_PREFIX, Salt};
+use super::channel::{self, CHUNK_PLAINTEXT, CONSENT_LEN, ChunkCipher, EOF, LEN_PREFIX, Salt};
 use super::cth1::{self, Envelope, Event};
 use super::frames::{
-    self, CTHF_HEADER_LEN, CthfHeader, KEM_CT, KnownKeys, Local, OPENING_LEN, Opening, PREFIX_LEN,
-    Prefix, Reply, device_id_raw,
+    self, CTHF_HEADER_LEN, CthfHeader, KEM_CT, KnownKeys, Local, OPENING_LEN, Offer, Opening,
+    PREFIX_LEN, Prefix, Reply, device_id_raw,
 };
 use super::pins::Pins;
-use super::{HistoryFailure, ct_eq};
+use super::{HistoryFailure, ct_eq, record_type};
 
 /// What a history transfer needs from this device's keys, without the keys.
 pub trait DeviceKeys {
@@ -96,6 +96,8 @@ fn encapsulate(kyber_public: &[u8]) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), His
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SenderState {
     AwaitReply,
+    /// A shared chat's first record goes out, then nothing until the person takes it.
+    Introducing,
     Streaming,
     Done,
 }
@@ -111,6 +113,10 @@ pub struct Sender {
     kem_ss: Option<Zeroizing<Vec<u8>>>,
     peer: KnownKeys,
     pinned_identity: Option<[u8; 32]>,
+    /// A shared chat: the secret of the code we scanned, until it is in the key; then the answer
+    /// that says the person takes the chat.
+    code_secret: Option<Zeroizing<[u8; 32]>>,
+    consent: Option<Zeroizing<[u8; CONSENT_LEN]>>,
     snapshot_id: [u8; 16],
     user_id: [u8; 16],
     writer: cth1::Writer,
@@ -129,6 +135,32 @@ impl Sender {
         skip: bool,
         pinned_identity: Option<[u8; 32]>,
     ) -> Result<Self, HistoryFailure> {
+        let offer = if skip { Offer::Skipped } else { Offer::History };
+        Self::opening(keys, user_id, peer, offer, pinned_identity)
+    }
+
+    /// One chat for another person's device, `user_id` its account, `peer` the keys the code
+    /// scanned from it pinned and `code_secret` the secret in that code. As `nearby`, and after the
+    /// manifest `introduce` and `accept_consent`.
+    pub fn shared_chat(
+        keys: &dyn DeviceKeys,
+        user_id: [u8; 16],
+        peer: &PeerKeys,
+        code_secret: &[u8; 32],
+    ) -> Result<Self, HistoryFailure> {
+        let mut sender = Self::opening(keys, user_id, peer, Offer::SharedChat, None)?;
+        sender.code_secret = Some(Zeroizing::new(*code_secret));
+        Ok(sender)
+    }
+
+    fn opening(
+        keys: &dyn DeviceKeys,
+        user_id: [u8; 16],
+        peer: &PeerKeys,
+        offer: Offer,
+        pinned_identity: Option<[u8; 32]>,
+    ) -> Result<Self, HistoryFailure> {
+        let skip = offer == Offer::Skipped;
         let identity = keys.identity_public()?;
         let hybrid = keys.hybrid_public()?;
         let (eph, eph_pub) = ephemeral();
@@ -140,7 +172,7 @@ impl Sender {
         };
         let mut opening = Opening {
             sender_eph: eph_pub,
-            skipped: skip,
+            offer,
             payload_len: 0,
             sender_identity: identity,
             sender_hybrid: hybrid,
@@ -165,6 +197,8 @@ impl Sender {
             kem_ss,
             peer: peer.known(),
             pinned_identity,
+            code_secret: None,
+            consent: None,
             snapshot_id,
             user_id,
             writer: cth1::Writer::new(),
@@ -207,6 +241,8 @@ impl Sender {
             kem_ss: None,
             peer: peer.known(),
             pinned_identity: None,
+            code_secret: None,
+            consent: None,
             snapshot_id,
             user_id,
             writer: cth1::Writer::new(),
@@ -246,8 +282,43 @@ impl Sender {
         let eph = self.eph.take().ok_or(HistoryFailure::Malformed)?;
         let kem_ss = self.kem_ss.take().ok_or(HistoryFailure::Malformed)?;
         let ecdh = eph.diffie_hellman(&x25519_dalek::PublicKey::from(reply.receiver_eph));
-        let key = channel::channel_key(ecdh.as_bytes(), &kem_ss, Salt::Nearby, &self.snapshot_id);
+        let id = &self.snapshot_id;
+        let key = match self.code_secret.take() {
+            None => channel::channel_key(ecdh.as_bytes(), &kem_ss, Salt::Nearby, id),
+            Some(secret) => {
+                let key = channel::shared_chat_key(ecdh.as_bytes(), &kem_ss, &secret, id);
+                self.consent = Some(channel::consent(&key, id));
+                key
+            }
+        };
         self.cipher = Some(ChunkCipher::new(&key, self.snapshot_id, self.user_id));
+        self.state = if self.consent.is_some() {
+            SenderState::Introducing
+        } else {
+            SenderState::Streaming
+        };
+        Ok(())
+    }
+
+    /// The manifest of a shared chat, sealed alone: what the other person is shown. Then
+    /// `CONSENT_LEN` bytes from them, or nothing more goes out.
+    pub fn introduce(&mut self, manifest: &[u8]) -> Result<Vec<u8>, HistoryFailure> {
+        if self.state != SenderState::Introducing {
+            return Err(HistoryFailure::Malformed);
+        }
+        let mut out = Vec::new();
+        self.writer
+            .record(record_type::MANIFEST, manifest, &mut self.pending)?;
+        self.seal(true, &mut out)?;
+        Ok(out)
+    }
+
+    /// The other person takes the chat.
+    pub fn accept_consent(&mut self, consent: &[u8]) -> Result<(), HistoryFailure> {
+        let awaited = self.consent.take().ok_or(HistoryFailure::Malformed)?;
+        if !ct_eq(&awaited[..], consent) {
+            return Err(HistoryFailure::Malformed);
+        }
         self.state = SenderState::Streaming;
         Ok(())
     }
@@ -335,6 +406,7 @@ enum ReceiverState {
     AwaitKeys,
     ChunkLen,
     Chunk(usize),
+    AwaitConsent,
     Done,
     Skipped,
     Failed(HistoryFailure),
@@ -348,6 +420,9 @@ pub enum Status {
     /// The frame names the device it came from. Fetch that device's keys from our own account's
     /// directory entry and call `accept`.
     AwaitKeys { sender_device_id: [u8; 16] },
+    /// A shared chat has said what it is. Ask the person, then write `Receiver::consent` back; to
+    /// refuse, close the connection. Nothing more is read or sent until then.
+    AwaitConsent,
     /// A verified skip: the other device declined to send. Nothing follows.
     Skipped,
     /// The stream ended with End and EOF. Commit.
@@ -360,6 +435,9 @@ pub struct Receiver {
     state: ReceiverState,
     buf: Vec<u8>,
     user_id: [u8; 16],
+    /// The secret of the code this device shows: it waits for a shared chat, and for nothing else.
+    code_secret: Option<Zeroizing<[u8; 32]>>,
+    consent: Option<Zeroizing<[u8; CONSENT_LEN]>>,
     opening: Option<Opening>,
     header: Option<CthfHeader>,
     cipher: Option<ChunkCipher>,
@@ -377,11 +455,31 @@ impl Receiver {
             },
             buf: Vec::new(),
             user_id,
+            code_secret: None,
+            consent: None,
             opening: None,
             header: None,
             cipher: None,
             reader: None,
         }
+    }
+
+    /// For a chat a contact hands over, from whoever scanned the code with `code_secret` in it.
+    pub fn shared_chat(user_id: [u8; 16], code_secret: &[u8; 32]) -> Self {
+        Self {
+            code_secret: Some(Zeroizing::new(*code_secret)),
+            ..Self::new(Source::Nearby, user_id)
+        }
+    }
+
+    /// The person takes the chat they were shown: write this back and go on reading.
+    pub fn consent(&mut self) -> Result<Zeroizing<[u8; CONSENT_LEN]>, HistoryFailure> {
+        if self.state != ReceiverState::AwaitConsent {
+            return Err(HistoryFailure::Malformed);
+        }
+        let consent = self.consent.take().ok_or(HistoryFailure::Malformed)?;
+        self.state = ReceiverState::ChunkLen;
+        Ok(consent)
     }
 
     /// How many bytes to read next; 0 while waiting for keys or when finished.
@@ -423,7 +521,10 @@ impl Receiver {
         }
         loop {
             match self.state {
-                ReceiverState::AwaitKeys | ReceiverState::Done | ReceiverState::Skipped => {
+                ReceiverState::AwaitKeys
+                | ReceiverState::AwaitConsent
+                | ReceiverState::Done
+                | ReceiverState::Skipped => {
                     // Bytes past the point the protocol stops reading are not the protocol.
                     if !data.is_empty() {
                         return Err(HistoryFailure::Malformed);
@@ -448,6 +549,10 @@ impl Receiver {
                 }
                 ReceiverState::OpeningRest => {
                     let opening = Opening::parse(&std::mem::take(&mut self.buf))?;
+                    // Our own history and somebody else's chat never stand in for each other.
+                    if (opening.offer == Offer::SharedChat) != self.code_secret.is_some() {
+                        return Err(HistoryFailure::Malformed);
+                    }
                     self.state = ReceiverState::AwaitKeys;
                     let sender = opening.sender_device_id;
                     self.opening = Some(opening);
@@ -493,7 +598,14 @@ impl Receiver {
                         .as_mut()
                         .ok_or(HistoryFailure::Malformed)?
                         .push(&plain, events)?;
-                    self.state = ReceiverState::ChunkLen;
+                    self.state = if self.consent.is_none() {
+                        ReceiverState::ChunkLen
+                    } else if matches!(events[..], [Event::Record { .. }]) {
+                        ReceiverState::AwaitConsent
+                    } else {
+                        // The reader lets only a manifest come first; it stands alone here.
+                        return Err(HistoryFailure::Malformed);
+                    };
                 }
                 _ => unreachable!("handled above"),
             }
@@ -514,6 +626,7 @@ impl Receiver {
         match self.state {
             ReceiverState::Done => Status::Done,
             ReceiverState::Skipped => Status::Skipped,
+            ReceiverState::AwaitConsent => Status::AwaitConsent,
             ReceiverState::AwaitKeys => Status::AwaitKeys {
                 sender_device_id: self
                     .opening
@@ -559,7 +672,7 @@ impl Receiver {
             Source::Nearby => {
                 let opening = self.opening.take().ok_or(HistoryFailure::Malformed)?;
                 frames::verify_opening(&opening, &local, known, pins)?;
-                if opening.skipped {
+                if opening.offer == Offer::Skipped {
                     self.state = ReceiverState::Skipped;
                     return Ok(None);
                 }
@@ -574,12 +687,15 @@ impl Receiver {
                 };
                 reply.signature = keys.sign_hybrid(&reply.signed_message(&opening))?;
                 let ecdh = eph.diffie_hellman(&x25519_dalek::PublicKey::from(opening.sender_eph));
-                let key = channel::channel_key(
-                    ecdh.as_bytes(),
-                    &kem_ss,
-                    Salt::Nearby,
-                    &opening.snapshot_id,
-                );
+                let id = &opening.snapshot_id;
+                let key = match self.code_secret.as_ref() {
+                    None => channel::channel_key(ecdh.as_bytes(), &kem_ss, Salt::Nearby, id),
+                    Some(secret) => {
+                        let key = channel::shared_chat_key(ecdh.as_bytes(), &kem_ss, secret, id);
+                        self.consent = Some(channel::consent(&key, id));
+                        key
+                    }
+                };
                 self.start_stream(&key, opening.snapshot_id);
                 Ok(Some(reply.to_bytes()?))
             }
@@ -603,6 +719,7 @@ impl Receiver {
         self.reader = Some(cth1::Reader::new(Some(Envelope {
             snapshot_id,
             user_id: self.user_id,
+            shared_chat: self.code_secret.is_some(),
         })));
         self.state = ReceiverState::ChunkLen;
     }
@@ -614,6 +731,8 @@ mod tests {
     mod export;
     #[cfg(feature = "store")]
     mod import;
+    #[cfg(feature = "store")]
+    mod shared_chat;
 
     use super::*;
     use crate::history::record_type;

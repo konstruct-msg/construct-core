@@ -8,7 +8,7 @@
 //! - the sharing flags are only raised; a block is only added, never lifted;
 //! - a message already held is kept (the store's insert does not overwrite);
 //! - our own message lands sent, never delivered — this device saw no receipt; an incoming one
-//!   lands delivered;
+//!   lands delivered, and so does one a contact handed over: they have it;
 //! - an imported message has no server position: it takes a local order key at its own time;
 //! - message ids are lowercase.
 //!
@@ -133,17 +133,6 @@ pub enum MessageImport {
 /// A message record as a row. `own_account_id` decides which side is the peer.
 pub fn import_message(record: &[u8], own_account_id: &str) -> Result<MessageImport> {
     let r = records::MessageRecord::decode(record)?;
-    let id = r.id.to_lowercase();
-    if id.is_empty() {
-        return Err(HistoryFailure::Malformed);
-    }
-    let body = match r.body {
-        Some(MessageBody::Content(b)) => payload::encode(payload::kind::MESSAGE_CONTENT, &b),
-        Some(MessageBody::Album(b)) => payload::encode(payload::kind::MEDIA_ALBUM, &b),
-        Some(MessageBody::Profile(b)) => payload::encode(payload::kind::PROFILE, &b),
-        None if r.has_unknown_fields => return Ok(MessageImport::UnknownBody),
-        None => return Err(HistoryFailure::Malformed),
-    };
     let from = account(&r.from_user_id)?;
     let to = account(&r.to_user_id)?;
     let own = own_account_id.to_lowercase();
@@ -156,18 +145,89 @@ pub fn import_message(record: &[u8], own_account_id: &str) -> Result<MessageImpo
     } else {
         from.clone()
     };
+    let copied_from = match &r.copied_from[..] {
+        [] => None,
+        raw => Some(account(raw)?),
+    };
+    // A copy is of what the one who handed it over exchanged with us.
+    if copied_from.as_ref().is_some_and(|by| *by != peer_id) {
+        return Err(HistoryFailure::Malformed);
+    }
+    let is_sent_by_me = r.is_sent_by_me;
+    row(r, from, to, peer_id, is_sent_by_me, copied_from)
+}
+
+/// Between whom the messages of a shared chat are: the contact who hands it over, and the accounts
+/// of the other person it was with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Parties {
+    pub(super) from_account: String,
+    pub(super) past_accounts: Vec<String>,
+}
+
+impl Parties {
+    fn is_past(&self, account: &str) -> bool {
+        self.past_accounts.iter().any(|past| past == account)
+    }
+}
+
+/// A message of a chat a contact hands over. Whose it is follows from the accounts, and a message
+/// of anybody else is refused: consent was given to this chat. What the contact's phone made for
+/// the contact (a transcript of a voice message) does not come along.
+pub(super) fn import_shared_message(record: &[u8], parties: &Parties) -> Result<MessageImport> {
+    let mut r = records::MessageRecord::decode(record)?;
+    if !r.copied_from.is_empty() || matches!(r.body, Some(MessageBody::Profile(_))) {
+        return Err(HistoryFailure::Malformed);
+    }
+    let from = account(&r.from_user_id)?;
+    let to = account(&r.to_user_id)?;
+    let ours = parties.is_past(&from) && to == parties.from_account;
+    let theirs = from == parties.from_account && parties.is_past(&to);
+    if !(ours || theirs) {
+        return Err(HistoryFailure::Malformed);
+    }
+    r.transcript_text.clear();
+    r.transcript_language.clear();
+    r.transcript_generated_at_unix = 0;
+    let peer = parties.from_account.clone();
+    row(r, from, to, peer.clone(), ours, Some(peer))
+}
+
+fn row(
+    r: records::MessageRecord,
+    from: String,
+    to: String,
+    peer_id: String,
+    is_sent_by_me: bool,
+    copied_from: Option<String>,
+) -> Result<MessageImport> {
+    let id = r.id.to_lowercase();
+    if id.is_empty() {
+        return Err(HistoryFailure::Malformed);
+    }
+    let body = match r.body {
+        Some(MessageBody::Content(b)) => payload::encode(payload::kind::MESSAGE_CONTENT, &b),
+        Some(MessageBody::Album(b)) => payload::encode(payload::kind::MEDIA_ALBUM, &b),
+        Some(MessageBody::Profile(b)) => payload::encode(payload::kind::PROFILE, &b),
+        None if r.has_unknown_fields => return Ok(MessageImport::UnknownBody),
+        None => return Err(HistoryFailure::Malformed),
+    };
     let non_empty = |s: String| (!s.is_empty()).then_some(s);
     let message = Message {
         id: id.clone(),
         chat_id: String::new(),
         from_user_id: from,
         to_user_id: to,
-        is_sent_by_me: r.is_sent_by_me,
+        is_sent_by_me,
         timestamp: r.timestamp_unix_ms,
         order_key: payload::local_order_key(r.timestamp_unix_ms, &id),
         body,
         content_type: 0,
-        delivery_status: if r.is_sent_by_me { SENT } else { DELIVERED },
+        delivery_status: if is_sent_by_me && copied_from.is_none() {
+            SENT
+        } else {
+            DELIVERED
+        },
         retry_count: 0,
         suite_id: r.suite_id as u16 as i16,
         is_edited: r.is_edited,
@@ -179,6 +239,7 @@ pub fn import_message(record: &[u8], own_account_id: &str) -> Result<MessageImpo
         transcript_generated_at: (r.transcript_generated_at_unix > 0)
             .then(|| secs_to_ms(r.transcript_generated_at_unix)),
         past_account: None,
+        copied_from,
     };
     Ok(MessageImport::Row {
         peer_id,
@@ -201,6 +262,23 @@ pub fn import_reaction(record: &[u8], received_at_ms: i64) -> Result<Reaction> {
         timestamp_ms: r.timestamp_ms,
         received_at: Some(received_at_ms),
     })
+}
+
+/// A reaction in a chat a contact hands over: theirs, or one our past account left, which is ours
+/// now as well.
+pub(super) fn import_shared_reaction(
+    record: &[u8],
+    parties: &Parties,
+    own_account_id: &str,
+    received_at_ms: i64,
+) -> Result<Reaction> {
+    let mut reaction = import_reaction(record, received_at_ms)?;
+    if parties.is_past(&reaction.reactor_user_id) {
+        reaction.reactor_user_id = own_account_id.to_owned();
+    } else if reaction.reactor_user_id != parties.from_account {
+        return Err(HistoryFailure::Malformed);
+    }
+    Ok(reaction)
 }
 
 /// A peer device hint as a row. A malformed X25519 key or an id that does not derive from it
@@ -358,14 +436,52 @@ pub fn export_message(
     own_account_id: &str,
     chat_peer_id: Option<&str>,
 ) -> MessageExport {
+    match message_record(m, own_account_id, chat_peer_id) {
+        Ok((record, media)) => MessageExport::Record {
+            record: record.encode(),
+            media,
+        },
+        Err(left_out) => left_out,
+    }
+}
+
+/// A row as a record for the other person of the chat (`import_shared_message` is their side).
+/// Whose it is they tell by the accounts; the transcript our phone made stays with us.
+pub(super) fn export_shared_message(m: &Message, own_account_id: &str) -> MessageExport {
+    match message_record(m, own_account_id, None) {
+        Ok((record, _)) if matches!(record.body, Some(MessageBody::Profile(_))) => {
+            MessageExport::Control
+        }
+        Ok((record, media)) => MessageExport::Record {
+            record: records::MessageRecord {
+                is_sent_by_me: false,
+                transcript_text: String::new(),
+                transcript_language: String::new(),
+                transcript_generated_at_unix: 0,
+                ..record
+            }
+            .encode(),
+            media,
+        },
+        Err(left_out) => left_out,
+    }
+}
+
+/// # Errors
+/// Why the row is no record.
+fn message_record(
+    m: &Message,
+    own_account_id: &str,
+    chat_peer_id: Option<&str>,
+) -> std::result::Result<(records::MessageRecord, Vec<MediaRef>), MessageExport> {
     if CONTROL_CONTENT_TYPES.contains(&m.content_type) {
-        return MessageExport::Control;
+        return Err(MessageExport::Control);
     }
     if m.body.is_empty() {
-        return MessageExport::Empty;
+        return Err(MessageExport::Empty);
     }
     let Some(body) = body_of(&m.body) else {
-        return MessageExport::Legacy;
+        return Err(MessageExport::Legacy);
     };
     let chat_peer_id = m.past_account.as_deref().or(chat_peer_id);
     let side = |stored: &str, ours: bool| {
@@ -393,10 +509,14 @@ pub fn export_message(
         transcript_language: m.transcript_language.clone().unwrap_or_default(),
         transcript_generated_at_unix: m.transcript_generated_at.map_or(0, ms_to_secs),
         suite_id: u32::from(m.suite_id as u16),
+        copied_from: m
+            .copied_from
+            .as_deref()
+            .and_then(records::raw)
+            .unwrap_or_default(),
         has_unknown_fields: false,
-    }
-    .encode();
-    MessageExport::Record { record, media }
+    };
+    Ok((record, media))
 }
 
 pub fn export_reaction(r: &Reaction) -> Vec<u8> {
@@ -601,7 +721,7 @@ mod tests {
         let bare = r.encode();
         assert_eq!(import_message(&bare, OWN), Err(HistoryFailure::Malformed));
         let mut future = bare.clone();
-        future.extend_from_slice(&[0x8a, 0x01, 0x01, 0x00]); // field 17, one byte
+        future.extend_from_slice(&[0x92, 0x01, 0x01, 0x00]); // field 18, one byte
         assert_eq!(import_message(&future, OWN), Ok(MessageImport::UnknownBody));
     }
 
@@ -629,6 +749,7 @@ mod tests {
             transcript_language: Some("en".into()),
             transcript_generated_at: Some(1_700_000_001_000),
             past_account: None,
+            copied_from: None,
         };
         let MessageExport::Record { record, media } = export_message(&row, OWN, Some(PEER)) else {
             panic!("a record")

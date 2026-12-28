@@ -13,6 +13,7 @@ mod calls;
 mod chats;
 mod contacts;
 mod continuation;
+mod copies;
 mod delivery;
 mod history;
 mod invites;

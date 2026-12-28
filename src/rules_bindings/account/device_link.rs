@@ -105,6 +105,21 @@ pub struct DeviceCheckCode {
     pub fingerprint: Vec<u8>,
 }
 
+pub struct TakeChatCode {
+    pub device_id: String,
+    pub fingerprint: Vec<u8>,
+    pub secret: Vec<u8>,
+}
+
+pub fn read_take_chat_qr(text: String) -> Option<TakeChatCode> {
+    let code = device_link_qr::read_take_chat(&text)?;
+    Some(TakeChatCode {
+        device_id: code.device_id,
+        fingerprint: code.fingerprint.into(),
+        secret: code.secret.into(),
+    })
+}
+
 pub fn read_device_check_qr(text: String) -> Option<DeviceCheckCode> {
     let code = device_link_qr::read_check(&text)?;
     Some(DeviceCheckCode {

@@ -34,6 +34,47 @@ pub(crate) struct ManifestFields {
     pub user_id: Vec<u8>,
     pub phase: u64,
     pub media_byte_count: u64,
+    pub message_count: u64,
+    /// Set in a shared chat and in no other transfer.
+    pub shared_chat: Option<SharedChat>,
+}
+
+/// `HistorySharedChat`: whose copy it is, with which accounts of the receiver, over what time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SharedChat {
+    pub from_account: Vec<u8>,
+    pub past_accounts: Vec<Vec<u8>>,
+    pub first_message_ms: i64,
+    pub last_message_ms: i64,
+}
+
+impl SharedChat {
+    fn decode(buf: &[u8]) -> Result<Self, HistoryFailure> {
+        let mut s = Self::default();
+        for field in fields(buf) {
+            match field? {
+                (1, Value::Bytes(b)) => s.from_account = b.to_vec(),
+                (2, Value::Bytes(b)) => s.past_accounts.push(b.to_vec()),
+                (3, Value::Varint(v)) => s.first_message_ms = v as i64,
+                (4, Value::Varint(v)) => s.last_message_ms = v as i64,
+                (1..=4, _) => return Err(HistoryFailure::Malformed),
+                _ => {}
+            }
+        }
+        Ok(s)
+    }
+
+    #[cfg(feature = "store")]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = crate::protobuf_wire::FieldWriter::default();
+        w.bytes(1, &self.from_account);
+        for past in &self.past_accounts {
+            w.bytes(2, past);
+        }
+        w.int(3, self.first_message_ms);
+        w.int(4, self.last_message_ms);
+        w.out
+    }
 }
 
 pub(crate) fn manifest(buf: &[u8]) -> Result<ManifestFields, HistoryFailure> {
@@ -43,10 +84,12 @@ pub(crate) fn manifest(buf: &[u8]) -> Result<ManifestFields, HistoryFailure> {
             (1, Value::Varint(v)) => m.format_version = v,
             (2, Value::Bytes(b)) => m.snapshot_id = b.to_vec(),
             (3, Value::Bytes(b)) => m.user_id = b.to_vec(),
+            (9, Value::Varint(v)) => m.message_count = v,
             (12, Value::Varint(v)) => m.media_byte_count = v,
             (13, Value::Varint(v)) => m.phase = v,
+            (14, Value::Bytes(b)) => m.shared_chat = Some(SharedChat::decode(b)?),
             // A known number with the wrong wire type is not this schema.
-            (1 | 2 | 3 | 12 | 13, _) => return Err(HistoryFailure::Malformed),
+            (1 | 2 | 3 | 9 | 12 | 13 | 14, _) => return Err(HistoryFailure::Malformed),
             _ => {}
         }
     }
@@ -66,8 +109,8 @@ pub(crate) enum Body {
     Unset,
 }
 
-/// Field numbers of `HistoryMessage` v1: 1–16, of which 6, 15 and 16 are the body oneof.
-const MESSAGE_FIELDS: std::ops::RangeInclusive<u32> = 1..=16;
+/// Field numbers of `HistoryMessage`: 1–17, of which 6, 15 and 16 are the body oneof.
+const MESSAGE_FIELDS: std::ops::RangeInclusive<u32> = 1..=17;
 const BODY_FIELDS: [u32; 3] = [6, 15, 16];
 
 pub(crate) fn message_body(buf: &[u8]) -> Result<Body, HistoryFailure> {
@@ -140,8 +183,10 @@ mod tests {
         known.extend_from_slice(&[tag(15, 2), 0]);
         assert_eq!(message_body(&known).unwrap(), Body::Known);
 
-        // Field 17: a body case from a later version.
-        let future = [tag(1, 2), 1, b'a', 0x8a, 0x01, 0];
+        // Field 18: a body case from a later version. 17 is ours, and no body.
+        let copied = [tag(1, 2), 1, b'a', 0x8a, 0x01, 0];
+        assert_eq!(message_body(&copied).unwrap(), Body::Unset);
+        let future = [tag(1, 2), 1, b'a', 0x92, 0x01, 0];
         assert_eq!(message_body(&future).unwrap(), Body::Unknown);
 
         let unset = [tag(1, 2), 1, b'a', tag(5, 0), 1];

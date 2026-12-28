@@ -21,7 +21,8 @@ use super::pins::Pins;
 use super::project::{self, MessageExport};
 use super::records::MediaRef;
 use super::session::{DeviceKeys, PeerKeys, Sender, Source};
-use super::{HistoryFailure, MAX_BLOB_BYTES, phase, record_type, records, trust};
+use super::shared_chat::{self, SharedChat};
+use super::{HistoryFailure, phase, record_type, records, trust};
 
 /// Messages read from the store at a time.
 const PAGE: u32 = 200;
@@ -39,6 +40,9 @@ pub enum ExportError {
     /// Our account lists no device with the id asked for.
     #[error("the receiving device is not in the account")]
     UnknownReceiver,
+    /// The chat holds nothing from an account it was with before.
+    #[error("the chat has nothing to hand over")]
+    NothingToShare,
     #[error("the history export has stopped")]
     Stopped,
 }
@@ -161,6 +165,9 @@ pub enum Next {
     Write(Vec<u8>),
     /// Read `frames::REPLY_LEN` bytes from the other device and call `accept_reply`.
     AwaitReply,
+    /// A shared chat is announced, and nothing of it is sent yet: read `channel::CONSENT_LEN` bytes
+    /// and call `accept_consent`. A connection that ends instead is a refusal.
+    AwaitConsent,
     /// Call `supply_media` with this file, one of those the platform said it keeps itself.
     NeedMedia { media_id: String },
     /// Everything is written.
@@ -173,6 +180,7 @@ type Place = Option<(String, String)>;
 enum Stage {
     FirstFrame,
     Reply,
+    Consent,
     /// Reading every message for the files it names: their size goes into the first record.
     Plan(Place, HashMap<String, MediaRef>),
     Opening,
@@ -189,12 +197,17 @@ enum Stage {
 }
 
 /// Why a message does not travel.
-enum LeftOut {
+pub(super) enum LeftOut {
     /// Not a message to a person: nothing is missing without it.
     Control,
     Unsent,
     Unreadable,
     Invalid,
+}
+
+/// Our own message nobody has received yet.
+pub(super) fn unsent(m: &Message) -> bool {
+    m.is_sent_by_me && delivery::evidence_rank(m.delivery_status) == 0
 }
 
 /// One outgoing transfer.
@@ -213,6 +226,8 @@ pub struct Export {
     /// The messages written: a reaction to any other would find nothing there.
     written: HashSet<String>,
     media: VecDeque<MediaRef>,
+    /// Not the account's history but this one chat, for a contact.
+    shared: Option<SharedChat>,
     summary: ExportSummary,
 }
 
@@ -253,8 +268,51 @@ impl Export {
             peers: HashMap::new(),
             written: HashSet::new(),
             media: VecDeque::new(),
+            shared: None,
             summary: ExportSummary::default(),
         })
+    }
+
+    /// `chat` for a device of the person it is with now: `target` is the one their code names, held
+    /// to the code's keys among the devices of their account, and `code_secret` is the secret in it.
+    /// `media`: the store whose files go along, `None` for the messages alone.
+    ///
+    /// # Errors
+    /// As `new`.
+    pub fn shared_chat(
+        keys: &dyn DeviceKeys,
+        mut chat: SharedChat,
+        media: Option<&Store>,
+        target: &Target<'_>,
+        code_secret: &[u8; 32],
+        place: MediaPlace,
+        elsewhere: HashMap<String, u64>,
+    ) -> Result<Self, ExportError> {
+        let contents = if media.is_some() {
+            Contents::All
+        } else {
+            Contents::Transcript
+        };
+        let peer = target.keys(keys, contents)?;
+        let named = std::mem::take(&mut chat.media);
+        let mut export = Self {
+            sender: Sender::shared_chat(keys, chat.receiver, &peer, code_secret)?,
+            source: Source::Nearby,
+            contents,
+            own_account_id: chat.parties.from_account.clone(),
+            place,
+            elsewhere,
+            stage: Stage::FirstFrame,
+            peers: HashMap::new(),
+            written: HashSet::new(),
+            media: VecDeque::new(),
+            shared: Some(chat),
+            summary: ExportSummary::default(),
+        };
+        if let Some(store) = media {
+            export.keep_media(store, named);
+        }
+        Ok(export)
     }
 
     /// The next step: at most one page of messages or one piece of a file is read for it.
@@ -272,6 +330,10 @@ impl Export {
             Stage::Reply => {
                 self.stage = Stage::Reply;
                 return Ok(Next::AwaitReply);
+            }
+            Stage::Consent => {
+                self.stage = Stage::Consent;
+                return Ok(Next::AwaitConsent);
             }
             Stage::Asked(media) => {
                 let media_id = media.id.clone();
@@ -334,6 +396,20 @@ impl Export {
         Ok(())
     }
 
+    /// The other person's answer, `channel::CONSENT_LEN` bytes, after `Next::AwaitConsent`.
+    ///
+    /// # Errors
+    /// No answer was awaited; or it is not theirs, and the export stops.
+    pub fn accept_consent(&mut self, consent: &[u8]) -> Result<(), ExportError> {
+        if !matches!(self.stage, Stage::Consent) {
+            return Err(HistoryFailure::Malformed.into());
+        }
+        self.stage = Stage::Stopped;
+        self.sender.accept_consent(consent)?;
+        self.stage = Stage::Messages(None);
+        Ok(())
+    }
+
     /// The file `Next::NeedMedia` named, in the clear; `None` when it is gone.
     ///
     /// # Errors
@@ -362,7 +438,8 @@ impl Export {
     }
 
     fn first_read(&self) -> Stage {
-        if self.contents.media() {
+        // A shared chat was read whole before it was offered: its first record counts it.
+        if self.contents.media() && self.shared.is_none() {
             Stage::Plan(None, HashMap::new())
         } else {
             Stage::Opening
@@ -373,13 +450,16 @@ impl Export {
 
     /// A message as its record and the files it names.
     fn message(&self, m: &Message) -> Result<(Vec<u8>, Vec<MediaRef>), LeftOut> {
+        if let Some(chat) = &self.shared {
+            return shared_chat::message(m, &chat.parties);
+        }
         let peer = self.peers.get(&m.chat_id).map(String::as_str);
         let (record, media) = match project::export_message(m, &self.own_account_id, peer) {
             MessageExport::Record { record, media } => (record, media),
             MessageExport::Control => return Err(LeftOut::Control),
             MessageExport::Empty | MessageExport::Legacy => return Err(LeftOut::Unreadable),
         };
-        if m.is_sent_by_me && delivery::evidence_rank(m.delivery_status) == 0 {
+        if unsent(m) {
             return Err(LeftOut::Unsent);
         }
         if !self.importable(record_type::MESSAGE, &record) {
@@ -390,6 +470,11 @@ impl Export {
 
     /// Whether the other device's import takes the record: asked of that same import.
     fn importable(&self, kind: u8, record: &[u8]) -> bool {
+        if let Some(chat) = &self.shared {
+            let own = &self.own_account_id;
+            return kind == record_type::REACTION
+                && project::import_shared_reaction(record, &chat.parties, own, 0).is_ok();
+        }
         match kind {
             record_type::CONTACT => project::import_contact(record, None, 0).is_ok(),
             record_type::CHAT => project::import_chat(record).is_ok(),
@@ -407,8 +492,16 @@ impl Export {
         manifest.varint(1, 1);
         manifest.bytes(2, &self.sender.snapshot_id());
         manifest.bytes(3, &self.sender.user_id());
+        if let Some(chat) = &self.shared {
+            manifest.varint(9, chat.messages);
+        }
         manifest.varint(12, self.summary.media_bytes_total);
         manifest.varint(13, self.contents.phase());
+        if let Some(chat) = &self.shared {
+            manifest.always_bytes(14, &chat.announced().encode());
+            out.extend(self.sender.introduce(&manifest.out)?);
+            return Ok(Stage::Consent);
+        }
         self.sender
             .push_record(record_type::MANIFEST, &manifest.out, out)?;
         if !self.contents.transcript() {
@@ -461,7 +554,14 @@ impl Export {
         after: Place,
         out: &mut Vec<u8>,
     ) -> Result<Stage, ExportError> {
-        let (page, next) = read_page(store, after)?;
+        let (page, next) = match &self.shared {
+            None => read_page(store, after)?,
+            Some(chat) => {
+                let page = chat.page(store, after.as_ref())?;
+                let next = shared_chat::next_place(&page);
+                (page, next)
+            }
+        };
         for m in &page {
             match self.message(m) {
                 Ok((record, _)) => {
@@ -518,25 +618,16 @@ impl Export {
         if let Some(next) = next {
             return Ok(Stage::Plan(Some(next), found));
         }
-        let mut sized = Vec::with_capacity(found.len());
-        for media in found.into_values() {
-            let size = self
-                .place
-                .size(store, &media.id)
-                .or_else(|| self.elsewhere.get(&media.id).copied());
-            match size {
-                Some(size) if size > MAX_BLOB_BYTES => self.summary.media_too_large += 1,
-                Some(size) => {
-                    self.summary.media_bytes_total += size;
-                    sized.push((size, media));
-                }
-                None => self.summary.media_missing += 1,
-            }
-        }
-        // Small first: the photos are there long before the videos.
-        sized.sort_by(|(a, m), (b, n)| (a, &m.id).cmp(&(b, &n.id)));
-        self.media = sized.into_iter().map(|(_, media)| media).collect();
+        self.keep_media(store, found);
         Ok(Stage::Opening)
+    }
+
+    fn keep_media(&mut self, store: &Store, found: HashMap<String, MediaRef>) {
+        let measured = self.place.measure(store, found, &self.elsewhere);
+        self.media = measured.found;
+        self.summary.media_bytes_total = measured.bytes;
+        self.summary.media_missing += measured.missing;
+        self.summary.media_too_large += measured.too_large;
     }
 
     fn find(&mut self, store: &Store, media: MediaRef) -> Stage {

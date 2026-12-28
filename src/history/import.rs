@@ -5,6 +5,10 @@
 //!
 //! The import only adds. A held message, reaction, call or file is never replaced, and nothing
 //! here moves an unread count or the stream cursor.
+//!
+//! `Import::shared_chat` takes something else: one chat, from a contact, for our new account
+//! (`construct-docs/decisions/a-contact-hands-over-the-shared-chat.md`). Nothing proves its words
+//! but that contact's, so the person is asked first, and it is held to what they were shown.
 
 use construct_store::sealed_file::{self, SealError, SealedMediaFile};
 use construct_store::{
@@ -18,7 +22,7 @@ use super::discovery::qr_fingerprint;
 use super::media_gate::{Gated, MediaGate};
 use super::media_place::MediaPlace;
 use super::pins::Pins;
-use super::project::{self, ChatImport, ContactImport, MessageImport};
+use super::project::{self, ChatImport, ContactImport, MessageImport, Parties};
 use super::session::{DeviceKeys, Receiver, Source, Status};
 use super::{HistoryFailure, phase, record_type, records, trust, wire};
 
@@ -35,7 +39,7 @@ pub enum ImportError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Media(#[from] SealError),
-    /// Our account lists no device with the id the transfer names.
+    /// The account it should come from lists no device with the id the transfer names.
     #[error("the sending device is not in the account")]
     UnknownSender,
     #[error("the history import has stopped")]
@@ -78,6 +82,96 @@ impl ImportSummary {
             self.chats.push(chat_id);
         }
     }
+
+    fn count(&mut self, reaction: HistoryReaction) {
+        match reaction {
+            HistoryReaction::Inserted => self.reactions_added += 1,
+            HistoryReaction::Kept => self.reactions_kept += 1,
+            HistoryReaction::MissingMessage => self.reactions_missing_message += 1,
+        }
+    }
+}
+
+/// The chat a contact hands over, in their words: what the person is shown before they take it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedChatOffer {
+    pub from_account: String,
+    /// The accounts of ours it was with, as the contact says.
+    pub past_accounts: Vec<String>,
+    pub messages: u64,
+    pub media_bytes: u64,
+    pub first_message_ms: i64,
+    pub last_message_ms: i64,
+}
+
+/// A chat being handed over: from whom it was asked for, and what they said it is.
+struct SharedChat {
+    from_account: String,
+    offer: Option<SharedChatOffer>,
+    received: u64,
+}
+
+impl SharedChat {
+    /// What the first record says, once it holds together.
+    fn read(
+        &self,
+        manifest: &wire::ManifestFields,
+        own_account_id: &str,
+    ) -> Result<SharedChatOffer, HistoryFailure> {
+        let chat = manifest
+            .shared_chat
+            .as_ref()
+            .ok_or(HistoryFailure::EnvelopeManifestMismatch)?;
+        let from_account = records::dashed(&chat.from_account).ok_or(HistoryFailure::Malformed)?;
+        if from_account != self.from_account {
+            return Err(HistoryFailure::EnvelopeManifestMismatch);
+        }
+        let past_accounts: Vec<String> = chat
+            .past_accounts
+            .iter()
+            .map(|raw| records::dashed(raw))
+            .collect::<Option<_>>()
+            .ok_or(HistoryFailure::Malformed)?;
+        // Neither the contact nor the account we have now is a past one of ours: a copy says
+        // nothing of what this account wrote.
+        let is_past = |id: &String| *id != from_account && id != own_account_id;
+        if past_accounts.is_empty()
+            || !past_accounts.iter().all(is_past)
+            || manifest.phase == phase::MEDIA
+            || manifest.message_count == 0
+            || chat.first_message_ms > chat.last_message_ms
+        {
+            return Err(HistoryFailure::Malformed);
+        }
+        Ok(SharedChatOffer {
+            from_account,
+            past_accounts,
+            messages: manifest.message_count,
+            media_bytes: manifest.media_byte_count,
+            first_message_ms: chat.first_message_ms,
+            last_message_ms: chat.last_message_ms,
+        })
+    }
+
+    fn parties(&self) -> Result<Parties, HistoryFailure> {
+        let offer = self.offer.as_ref().ok_or(HistoryFailure::RecordOrder)?;
+        Ok(Parties {
+            from_account: offer.from_account.clone(),
+            past_accounts: offer.past_accounts.clone(),
+        })
+    }
+
+    /// The person agreed to so many messages of such a time, not to others.
+    fn admit(&mut self, message: &Message) -> Result<(), HistoryFailure> {
+        let offer = self.offer.as_ref().ok_or(HistoryFailure::RecordOrder)?;
+        self.received += 1;
+        if self.received > offer.messages
+            || !(offer.first_message_ms..=offer.last_message_ms).contains(&message.timestamp)
+        {
+            return Err(HistoryFailure::Malformed);
+        }
+        Ok(())
+    }
 }
 
 /// A record decoded outside the store's transaction, ready to be written inside it.
@@ -90,6 +184,10 @@ enum Row {
         search_text: Option<String>,
     },
     Reaction(Reaction),
+    CopiedReaction {
+        reaction: Reaction,
+        from_account: String,
+    },
     Call {
         call: CallRecord,
         message: Box<Message>,
@@ -123,11 +221,11 @@ impl Row {
                 }
                 None => summary.messages_kept += 1,
             },
-            Row::Reaction(reaction) => match batch.insert_reaction(&reaction)? {
-                HistoryReaction::Inserted => summary.reactions_added += 1,
-                HistoryReaction::Kept => summary.reactions_kept += 1,
-                HistoryReaction::MissingMessage => summary.reactions_missing_message += 1,
-            },
+            Row::Reaction(reaction) => summary.count(batch.insert_reaction(&reaction)?),
+            Row::CopiedReaction {
+                reaction,
+                from_account,
+            } => summary.count(batch.insert_copied_reaction(&reaction, &from_account)?),
             Row::Call { call, message } => {
                 let peer_id = call.peer_user_id.clone();
                 if batch.insert_call(call)? {
@@ -157,6 +255,7 @@ pub struct Import {
     blob: Option<SealedMediaFile>,
     now_ms: i64,
     sender: Option<[u8; 32]>,
+    shared: Option<SharedChat>,
     summary: ImportSummary,
 }
 
@@ -180,8 +279,48 @@ impl Import {
             blob: None,
             now_ms,
             sender: None,
+            shared: None,
             summary: ImportSummary::default(),
         }
+    }
+
+    /// The chat `from_account` had with a past account of ours, over the local network, from
+    /// whoever scanned the code this device shows with `code_secret` in it. `accept_sender` then
+    /// takes the devices of that contact, and after `Status::AwaitConsent` the person is asked.
+    pub fn shared_chat(
+        account_id: [u8; 16],
+        from_account: &str,
+        code_secret: &[u8; 32],
+        place: MediaPlace,
+        now_ms: i64,
+    ) -> Self {
+        // The contact's devices are the directory's word, and the secret in the key is what a
+        // server that answers with its own does not have.
+        let held = Pins::DirectoryOnly;
+        Self {
+            receiver: Some(Receiver::shared_chat(account_id, code_secret)),
+            shared: Some(SharedChat {
+                from_account: from_account.to_lowercase(),
+                offer: None,
+                received: 0,
+            }),
+            ..Self::new(Source::Nearby, account_id, held, place, now_ms)
+        }
+    }
+
+    /// What the contact hands over, once they said it.
+    pub fn offer(&self) -> Option<&SharedChatOffer> {
+        self.shared.as_ref()?.offer.as_ref()
+    }
+
+    /// The person takes the chat: the answer to write back. Until then no message leaves the other
+    /// device, and nothing is written here.
+    ///
+    /// # Errors
+    /// Nobody waits for an answer.
+    pub fn consent(&mut self) -> Result<Vec<u8>, ImportError> {
+        let receiver = self.receiver.as_mut().ok_or(ImportError::Stopped)?;
+        Ok(receiver.consent()?.to_vec())
     }
 
     /// The largest input block the next feed accepts. Zero means a stop for keys or completion.
@@ -261,6 +400,8 @@ impl Import {
             .end_of_input()?;
         self.summary.pins = self
             .sender
+            // A contact's device is no device of ours.
+            .filter(|_| self.shared.is_none())
             .and_then(|sender| self.held.after_transfer(sender).to_bytes());
         Ok(())
     }
@@ -272,14 +413,36 @@ impl Import {
     fn apply(&mut self, store: &Store, events: Vec<Event>) -> Result<(), ImportError> {
         // Counted on a copy: a batch that is refused or not committed counts nothing.
         let mut summary = self.summary.clone();
+        let mut shared = self.shared.take();
+        let done = self.apply_events(store, events, shared.as_mut(), &mut summary);
+        self.shared = shared;
+        let media = done?;
+        self.summary = summary;
+        // The stream has no record after its first blob, so the rows are never behind the media.
+        media
+            .into_iter()
+            .try_for_each(|event| self.receive_media(store, event))
+    }
+
+    /// Writes the records and gives back the media events.
+    fn apply_events(
+        &mut self,
+        store: &Store,
+        events: Vec<Event>,
+        mut shared: Option<&mut SharedChat>,
+        summary: &mut ImportSummary,
+    ) -> Result<Vec<Event>, ImportError> {
         let mut rows = Vec::new();
         let mut media = Vec::new();
         // Ahead of the gate: the first block of a media-only transfer may carry a blob already.
-        self.read_manifest(store, &events, &mut summary)?;
+        self.read_manifest(store, &events, shared.as_deref_mut(), summary)?;
         for gated in self.gate.filter(events) {
             match gated {
                 Gated::Event(Event::Record { record_type, proto }) => {
-                    rows.extend(self.decode(record_type, &proto, &mut summary)?);
+                    rows.extend(match shared.as_deref_mut() {
+                        Some(chat) => self.decode_shared(record_type, &proto, chat, summary)?,
+                        None => self.decode(record_type, &proto, summary)?,
+                    });
                 }
                 Gated::Event(Event::Skipped { .. }) => summary.records_skipped += 1,
                 Gated::Event(event) => media.push(event),
@@ -289,14 +452,10 @@ impl Import {
         if !rows.is_empty() {
             store.write_history_batch(|batch| {
                 rows.into_iter()
-                    .try_for_each(|row| row.apply(batch, self.now_ms, &mut summary))
+                    .try_for_each(|row| row.apply(batch, self.now_ms, summary))
             })?;
         }
-        self.summary = summary;
-        // The stream has no record after its first blob, so the rows are never behind the media.
-        media
-            .into_iter()
-            .try_for_each(|event| self.receive_media(store, event))
+        Ok(media)
     }
 
     /// What the transfer announces, and for one that brings media alone the ids the messages held
@@ -305,6 +464,7 @@ impl Import {
         &mut self,
         store: &Store,
         events: &[Event],
+        shared: Option<&mut SharedChat>,
         summary: &mut ImportSummary,
     ) -> Result<(), ImportError> {
         // The reader lets a manifest through only as the first record.
@@ -317,8 +477,11 @@ impl Import {
         };
         let manifest = wire::manifest(proto)?;
         summary.media_bytes_total = manifest.media_byte_count;
-        summary.media_follows = manifest.phase == phase::TRANSCRIPT;
-        if !summary.media_follows
+        summary.media_follows = manifest.phase == phase::TRANSCRIPT && shared.is_none();
+        if let Some(chat) = shared {
+            chat.offer = Some(chat.read(&manifest, &self.own_account_id)?);
+        }
+        if manifest.phase != phase::TRANSCRIPT
             && let Some(dir) = store.path().and_then(|file| file.parent())
         {
             // What an import killed in the middle of a blob left behind.
@@ -328,6 +491,33 @@ impl Import {
             self.gate.expect(held_media(store)?);
         }
         Ok(())
+    }
+
+    /// The same for a chat a contact hands over. The reader lets nothing but messages and reactions
+    /// come here.
+    fn decode_shared(
+        &self,
+        record_type: u8,
+        proto: &[u8],
+        chat: &mut SharedChat,
+        summary: &mut ImportSummary,
+    ) -> Result<Option<Row>, HistoryFailure> {
+        let parties = match record_type {
+            record_type::MESSAGE | record_type::REACTION => chat.parties()?,
+            _ => return Ok(None),
+        };
+        if record_type == record_type::REACTION {
+            let (own, now) = (&self.own_account_id, self.now_ms);
+            return Ok(Some(Row::CopiedReaction {
+                reaction: project::import_shared_reaction(proto, &parties, own, now)?,
+                from_account: parties.from_account,
+            }));
+        }
+        let imported = project::import_shared_message(proto, &parties)?;
+        if let MessageImport::Row { message, .. } = &imported {
+            chat.admit(message)?;
+        }
+        Ok(message_row(imported, summary))
     }
 
     /// The row a record asks for, if any.
@@ -340,18 +530,10 @@ impl Import {
         Ok(Some(match record_type {
             record_type::CONTACT => Row::Contact(ContactImport::decode(proto)?),
             record_type::CHAT => Row::Chat(project::import_chat(proto)?),
-            record_type::MESSAGE => match project::import_message(proto, &self.own_account_id)? {
-                MessageImport::Row { peer_id, message } => Row::Message {
-                    peer_id,
-                    search_text: project::body_of(&message.body)
-                        .and_then(|body| records::words(&body)),
-                    message,
-                },
-                MessageImport::UnknownBody => {
-                    summary.records_skipped += 1;
-                    return Ok(None);
-                }
-            },
+            record_type::MESSAGE => {
+                let imported = project::import_message(proto, &self.own_account_id)?;
+                return Ok(message_row(imported, summary));
+            }
             record_type::REACTION => Row::Reaction(project::import_reaction(proto, self.now_ms)?),
             record_type::CALL => {
                 let call = project::import_call(proto, "", self.now_ms)?;
@@ -399,8 +581,22 @@ impl Import {
     }
 }
 
+fn message_row(imported: MessageImport, summary: &mut ImportSummary) -> Option<Row> {
+    match imported {
+        MessageImport::Row { peer_id, message } => Some(Row::Message {
+            peer_id,
+            search_text: project::body_of(&message.body).and_then(|body| records::words(&body)),
+            message,
+        }),
+        MessageImport::UnknownBody => {
+            summary.records_skipped += 1;
+            None
+        }
+    }
+}
+
 /// The media every message held here names.
-fn held_media(store: &Store) -> Result<Vec<String>, StoreError> {
+pub(super) fn held_media(store: &Store) -> Result<Vec<String>, StoreError> {
     let mut ids = Vec::new();
     let mut after: Option<(String, String)> = None;
     loop {

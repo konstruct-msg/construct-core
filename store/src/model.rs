@@ -143,6 +143,19 @@ pub struct Message {
     /// The account this message was exchanged with, when the chat has gone on with another one
     /// since (`Store::continue_chat`); `None` for the chat's peer.
     pub past_account: Option<String>,
+    /// The account that handed this message over as a copy: it was exchanged between that account
+    /// and a past one of ours, and only its word says so. `None` for a message of our own devices.
+    pub copied_from: Option<String>,
+}
+
+/// What one contact handed over into a chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatCopy {
+    pub from_account: String,
+    pub messages: u32,
+    /// The messages' own times, milliseconds since the Unix epoch.
+    pub first_at: i64,
+    pub last_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

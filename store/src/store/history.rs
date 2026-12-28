@@ -1,7 +1,7 @@
 //! One transaction for a verified history batch. The core decodes and projects outside the
 //! database; the batch reads and merges the current rows and notifies only after committing.
 
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::error::Result;
 use crate::model::{CallRecord, Contact, Message, Reaction};
@@ -166,16 +166,39 @@ impl HistoryBatch<'_> {
     /// # Errors
     /// The target could not be checked or the reaction could not be inserted.
     pub fn insert_reaction(&mut self, reaction: &Reaction) -> Result<HistoryReaction> {
+        self.attach_reaction(reaction, None)
+    }
+
+    /// The same, only on a message `from_account` handed over: a copy adds nothing to the messages
+    /// this device received itself.
+    ///
+    /// # Errors
+    /// The target could not be checked or the reaction could not be inserted.
+    pub fn insert_copied_reaction(
+        &mut self,
+        reaction: &Reaction,
+        from_account: &str,
+    ) -> Result<HistoryReaction> {
+        self.attach_reaction(reaction, Some(from_account))
+    }
+
+    fn attach_reaction(
+        &mut self,
+        reaction: &Reaction,
+        copied_from: Option<&str>,
+    ) -> Result<HistoryReaction> {
         let id = &reaction.target_message_id;
         let present: bool = self.tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ?1)",
-            [id],
+            "SELECT EXISTS(SELECT 1 FROM messages
+                 WHERE id = ?1 AND (?2 IS NULL OR copied_from = ?2))",
+            params![id, copied_from],
             |row| row.get(0),
         )?;
         if !present
             && !self.tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ?1 COLLATE NOCASE)",
-                [id],
+                "SELECT EXISTS(SELECT 1 FROM messages
+                     WHERE id = ?1 COLLATE NOCASE AND (?2 IS NULL OR copied_from = ?2))",
+                params![id, copied_from],
                 |row| row.get::<_, bool>(0),
             )?
         {
