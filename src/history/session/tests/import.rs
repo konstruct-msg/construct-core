@@ -273,7 +273,7 @@ fn a_record_from_a_later_version_is_counted_as_skipped() {
         ..Default::default()
     }
     .encode();
-    future.extend([0x8a, 0x01, 0]); // field 17, empty
+    future.extend([0x92, 0x01, 0]); // field 18, empty
     let transfer = Transfer::new(&[
         (record_type::MESSAGE, future),
         (record_type::MESSAGE, record("known", PEER)),

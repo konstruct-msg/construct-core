@@ -5,10 +5,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::{HistoryError, HistoryImportSummary, HistoryKeySource, HistoryStatus};
 use crate::crypto::device_certificate::OfferedDevice;
-use crate::history::import::{Import, ImportError};
+use crate::history::import::{Import, ImportError, SharedChatOffer};
 use crate::history::media_place::MediaPlace;
-use crate::history::pins::Pins;
-use crate::history::session::Source;
 use crate::local_store_bindings::{LocalStore, LocalStoreError};
 use crate::uniffi_bindings::OfferedPeerDevice;
 
@@ -61,14 +59,12 @@ pub struct HistoryImport {
 }
 
 impl HistoryImport {
+    /// `start` makes the import over the place its media go to.
     pub(in crate::uniffi_bindings) fn new(
         keys: Arc<dyn HistoryKeySource>,
         store: Arc<LocalStore>,
-        user_id: [u8; 16],
-        source: Source,
-        pins: Option<Vec<u8>>,
         media: (Vec<u8>, Option<String>),
-        now_ms: i64,
+        start: impl FnOnce(MediaPlace) -> Import,
     ) -> Result<Self, HistoryImportError> {
         let (key, blob_cache) = media;
         let place =
@@ -77,13 +73,7 @@ impl HistoryImport {
         Ok(Self {
             keys,
             store,
-            state: Mutex::new(Import::new(
-                source,
-                user_id,
-                Pins::read(pins.as_deref()),
-                place,
-                now_ms,
-            )),
+            state: Mutex::new(start(place)),
         })
     }
 
@@ -109,6 +99,14 @@ impl HistoryImport {
         let mut state = self.lock();
         self.store
             .with_open(|_| Ok(self.keys.accept_import(&mut state, &account)?))
+    }
+
+    pub fn offer(&self) -> Option<SharedChatOffer> {
+        self.lock().offer().cloned()
+    }
+
+    pub fn consent(&self) -> Result<Vec<u8>, HistoryImportError> {
+        Ok(self.lock().consent()?)
     }
 
     pub fn end_of_input(&self) -> Result<HistoryImportSummary, HistoryImportError> {

@@ -1,5 +1,5 @@
-//! The QR codes two devices of one account show each other, as text: two that link a device, and one
-//! that tells a linked device's keys to another later.
+//! The QR codes devices show each other, as text: two that link a device to an account, one that
+//! tells a linked device's keys to another later, and one between two people.
 //!
 //! - Flow A, shown by a device of the account: `konstruct://link?token=…&fp=<hex>&s=<hex>` — `fp`
 //!   is [`qr_fingerprint`] of the showing device, `s` the secret the new device proves its keys
@@ -13,6 +13,10 @@
 //! - The check code, shown by any device of the account: `konstruct://check?id=<device id>&fp=<hex>`
 //!   — the device that scans it believes its history from then on (`history::trust::check`). It is
 //!   public: it lets nobody in.
+//! - The code of whoever takes a chat back from a contact: `konstruct://take-chat?id=<device
+//!   id>&fp=<hex>&s=<hex>` — the contact's device gives the chat to the device with those keys, and
+//!   `s`, a secret that goes into the key of the transfer, tells the taker's that it is the one that
+//!   scanned (construct-docs `decisions/a-contact-hands-over-the-shared-chat.md`).
 //!
 //! Written and read here once: the codes were built and parsed in Swift, Kotlin and Rust, and a
 //! device named "Mac & iPad" cut its own query on iOS while the others read it (construct-ios
@@ -26,6 +30,7 @@ use crate::device_id::derive_device_id;
 const OFFER: &str = "konstruct://link?";
 const JOIN_REQUEST: &str = "konstruct://link-to-me?";
 const CHECK: &str = "konstruct://check?";
+const TAKE_CHAT: &str = "konstruct://take-chat?";
 
 /// What a scanned code is. No `Debug`: an offer lets its reader into the account.
 #[derive(Clone, PartialEq, Eq)]
@@ -102,6 +107,34 @@ pub fn read_check(text: &str) -> Option<CheckCode> {
     Some(CheckCode {
         device_id: value(query, "id").filter(|id| !id.is_empty())?,
         fingerprint: value(query, "fp").and_then(hex32)?,
+    })
+}
+
+/// A device that waits for a chat a contact hands over. No `Debug`: the secret is the transfer's.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TakeChatCode {
+    pub device_id: String,
+    pub fingerprint: [u8; 32],
+    pub secret: [u8; 32],
+}
+
+/// The code of the device that holds these keys and waits for a contact's chat.
+pub fn take_chat(identity_public: &[u8; 32], hybrid_public: &[u8], secret: &[u8; 32]) -> String {
+    format!(
+        "{TAKE_CHAT}id={}&fp={}&s={}",
+        derive_device_id(identity_public),
+        hex::encode(qr_fingerprint(identity_public, hybrid_public)),
+        hex::encode(secret),
+    )
+}
+
+/// That code in `text`; `None` when it is not one.
+pub fn read_take_chat(text: &str) -> Option<TakeChatCode> {
+    let query = text.trim().strip_prefix(TAKE_CHAT)?;
+    Some(TakeChatCode {
+        device_id: value(query, "id").filter(|id| !id.is_empty())?,
+        fingerprint: value(query, "fp").and_then(hex32)?,
+        secret: value(query, "s").and_then(hex32)?,
     })
 }
 
@@ -349,6 +382,37 @@ mod tests {
 
     /// Mutations that redden it: a field renamed; a code without either still reads; a link code
     /// reads as a check, or a check as a link.
+    #[test]
+    fn a_take_chat_code_reads_back_and_is_no_other() {
+        let hybrid = [7u8; 64];
+        let id = derive_device_id(&identity());
+        let print = hex::encode(qr_fingerprint(&identity(), &hybrid));
+        let text = take_chat(&identity(), &hybrid, &secret());
+        assert_eq!(
+            text,
+            format!("konstruct://take-chat?id={id}&fp={print}&s={SECRET}")
+        );
+        let code = read_take_chat(&format!(" {text}\n")).unwrap();
+        assert_eq!(code.device_id, id);
+        assert_eq!(code.fingerprint, qr_fingerprint(&identity(), &hybrid));
+        assert_eq!(code.secret, secret());
+        assert!(read(&text).is_none() && read_check(&text).is_none());
+        for other in [
+            check(&identity(), &hybrid),
+            offer("t", Some(&fp()), &secret()),
+            format!("konstruct://take-chat?id=&fp={print}&s={SECRET}"),
+            format!("konstruct://take-chat?id={id}&s={SECRET}"),
+            format!("konstruct://take-chat?id={id}&fp={print}"),
+            format!(
+                "konstruct://take-chat?id={id}&fp={print}&s={}",
+                &SECRET[2..]
+            ),
+        ] {
+            assert!(read_take_chat(&other).is_none(), "{other}");
+        }
+    }
+
+    /// Mutations that redden it: take a code without its secret or its keys.
     #[test]
     fn a_check_code_reads_back_and_is_no_link() {
         let hybrid = [7u8; 64];

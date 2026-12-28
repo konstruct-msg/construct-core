@@ -18,9 +18,13 @@ pub use crate::history::export::{
 };
 pub use crate::history::frames::KnownKeys as HistoryKnownKeys;
 pub use crate::history::import::ImportSummary as HistoryImportSummary;
+pub use crate::history::import::SharedChatOffer;
 pub use crate::history::media_gate::MediaRefusal as HistoryMediaRefusal;
+pub use crate::history::shared_chat::SharedChatSize;
+pub(super) use export::media_places;
 pub use export::{
     HistoryExport, HistoryExportError, HistoryExportStep, HistoryMediaElsewhere, HistoryTarget,
+    shared_chat_size,
 };
 pub use import::{HistoryImport, HistoryImportError};
 pub use projection::*;
@@ -165,6 +169,7 @@ impl From<crate::history::cth1::Event> for HistoryEvent {
 pub enum HistoryStatus {
     NeedMore,
     AwaitKeys { sender_device_id: String },
+    AwaitConsent,
     Skipped,
     Done,
 }
@@ -177,6 +182,7 @@ impl From<crate::history::session::Status> for HistoryStatus {
             Status::AwaitKeys { sender_device_id } => Self::AwaitKeys {
                 sender_device_id: hex::encode(sender_device_id),
             },
+            Status::AwaitConsent => Self::AwaitConsent,
             Status::Skipped => Self::Skipped,
             Status::Done => Self::Done,
         }
@@ -320,6 +326,10 @@ impl HistoryReceiver {
 
 pub fn history_reply_len() -> u32 {
     crate::history::frames::REPLY_LEN as u32
+}
+
+pub fn history_consent_len() -> u32 {
+    crate::history::channel::CONSENT_LEN as u32
 }
 
 pub fn history_max_blob_bytes() -> u64 {

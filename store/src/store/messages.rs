@@ -500,14 +500,14 @@ pub(super) fn insert_message_in(
     let added = tx.execute(
         &format!(
             "INSERT OR IGNORE INTO messages ({MESSAGE_COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"
         ),
         params![
             m.id, m.chat_id, m.from_user_id, m.to_user_id, m.is_sent_by_me, m.timestamp,
             m.order_key, m.body, m.content_type, m.delivery_status, m.retry_count,
             m.suite_id, m.is_edited, m.edited_at, m.reply_to_message_id,
             m.reply_to_content, m.transcript_text, m.transcript_language,
-            m.transcript_generated_at, m.past_account
+            m.transcript_generated_at, m.past_account, m.copied_from
         ],
     )? > 0;
     if added && let Some(text) = search_text.filter(|t| !t.is_empty()) {
@@ -530,12 +530,13 @@ const RANK_OF_STORED_STATUS: &str = "(CASE delivery_status WHEN 2 THEN 2 WHEN 1 
 const NOT_WAITING_FOR_PHOTO_UPLOAD: &str = "NOT EXISTS (SELECT 1 FROM photo_outbox p
     WHERE p.message_id = messages.id AND p.checkpoint IS NOT NULL)";
 
-const MESSAGE_COLUMNS: &str = "id, chat_id, from_user_id, to_user_id, is_sent_by_me, timestamp,
+pub(super) const MESSAGE_COLUMNS: &str =
+    "id, chat_id, from_user_id, to_user_id, is_sent_by_me, timestamp,
     order_key, body, content_type, delivery_status, retry_count, suite_id, is_edited, edited_at,
     reply_to_message_id, reply_to_content, transcript_text, transcript_language,
-    transcript_generated_at, past_account";
+    transcript_generated_at, past_account, copied_from";
 
-fn message_row(row: &Row<'_>) -> rusqlite::Result<Message> {
+pub(super) fn message_row(row: &Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
         id: row.get(0)?,
         chat_id: row.get(1)?,
@@ -557,5 +558,6 @@ fn message_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         transcript_language: row.get(17)?,
         transcript_generated_at: row.get(18)?,
         past_account: row.get(19)?,
+        copied_from: row.get(20)?,
     })
 }

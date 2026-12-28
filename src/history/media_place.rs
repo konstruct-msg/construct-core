@@ -1,6 +1,7 @@
 //! Where a transfer's media live on this device: sealed in `media/<id>` beside the store's file,
 //! and on Android also in the cache of the blobs the server served.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use construct_store::Store;
@@ -9,12 +10,22 @@ use zeroize::Zeroizing;
 
 use crate::media;
 
+use super::MAX_BLOB_BYTES;
 use super::records::MediaRef;
 
 /// The key the media are sealed under, and the server-blob cache if this device keeps one.
 pub struct MediaPlace {
     key: Zeroizing<[u8; sealed_file::KEY_LEN]>,
     blob_cache: Option<PathBuf>,
+}
+
+/// The files messages name, those this device has and those it does not.
+#[derive(Default)]
+pub(super) struct MeasuredMedia {
+    pub(super) found: VecDeque<MediaRef>,
+    pub(super) bytes: u64,
+    pub(super) missing: u64,
+    pub(super) too_large: u64,
 }
 
 /// A media file in the clear, a piece at a time.
@@ -85,6 +96,34 @@ impl MediaPlace {
             .and_then(len)
             .and_then(sealed_file::plaintext_len)
             .or_else(|| self.blob(media_id).and_then(len))
+    }
+
+    /// Which of `media` are here or `elsewhere`, small first: the photos are there long before the
+    /// videos.
+    pub(super) fn measure(
+        &self,
+        store: &Store,
+        media: HashMap<String, MediaRef>,
+        elsewhere: &HashMap<String, u64>,
+    ) -> MeasuredMedia {
+        let mut measured = MeasuredMedia::default();
+        let mut sized = Vec::with_capacity(media.len());
+        for media in media.into_values() {
+            let size = self
+                .size(store, &media.id)
+                .or_else(|| elsewhere.get(&media.id).copied());
+            match size {
+                Some(size) if size > MAX_BLOB_BYTES => measured.too_large += 1,
+                Some(size) => {
+                    measured.bytes += size;
+                    sized.push((size, media));
+                }
+                None => measured.missing += 1,
+            }
+        }
+        sized.sort_by(|(a, m), (b, n)| (a, &m.id).cmp(&(b, &n.id)));
+        measured.found = sized.into_iter().map(|(_, media)| media).collect();
+        measured
     }
 
     /// The file and its exact clear length. `None` when this device has no copy that opens from

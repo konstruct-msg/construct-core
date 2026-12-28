@@ -16,6 +16,7 @@ mod history_export;
 mod history_import;
 mod local_media;
 mod opened;
+mod shared_chat;
 
 fn bundle_fields_to_binary(fields: RegistrationBundleFields) -> BinaryKeyBundle {
     BinaryKeyBundle {

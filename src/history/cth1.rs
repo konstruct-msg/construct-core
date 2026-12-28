@@ -55,6 +55,8 @@ pub enum Event {
 pub struct Envelope {
     pub snapshot_id: [u8; 16],
     pub user_id: [u8; 16],
+    /// It announced a shared chat, and the manifest must be of one; of none otherwise.
+    pub shared_chat: bool,
 }
 
 #[derive(Debug)]
@@ -295,11 +297,14 @@ impl Reader {
                     return Err(HistoryFailure::Malformed);
                 }
                 if let Some(env) = &self.envelope
-                    && !(ct_eq(&m.snapshot_id, &env.snapshot_id) & ct_eq(&m.user_id, &env.user_id))
+                    && !(ct_eq(&m.snapshot_id, &env.snapshot_id)
+                        & ct_eq(&m.user_id, &env.user_id)
+                        & (m.shared_chat.is_some() == env.shared_chat))
                 {
                     return Err(HistoryFailure::EnvelopeManifestMismatch);
                 }
                 self.order.phase = m.phase as u8;
+                self.order.shared_chat = m.shared_chat.is_some();
             }
             record_type::MESSAGE => match wire::message_body(&proto)? {
                 Body::Known => {}
@@ -430,11 +435,13 @@ fn rank(ty: u8) -> Option<Rank> {
 /// The required order: one manifest, first; then contacts, chats, peer hints and calls in any
 /// mix; then messages; then reactions; then media; then End. The rank never goes back, so a
 /// reaction before its message is refused rather than silently dropped by a streaming import.
-/// Which of those the stream may carry at all is `manifest.phase`: 1 transcript, 2 media, 3 both.
+/// Which of those the stream may carry at all is `manifest.phase`: 1 transcript, 2 media, 3 both;
+/// and a shared chat no contact, chat, peer hint or call, or its sender could add one to ours.
 #[derive(Debug, Default)]
 struct Order {
     last: Option<Rank>,
     phase: u8,
+    shared_chat: bool,
 }
 
 impl Order {
@@ -451,7 +458,8 @@ impl Order {
         };
         let allowed = match incoming {
             Rank::Manifest => false,
-            Rank::Meta | Rank::Message | Rank::Reaction => self.phase != 2,
+            Rank::Meta => self.phase != 2 && !self.shared_chat,
+            Rank::Message | Rank::Reaction => self.phase != 2,
             Rank::Media => self.phase != 1,
             Rank::End => true,
         };
@@ -520,6 +528,7 @@ impl Writer {
                     return Err(HistoryFailure::Malformed);
                 }
                 self.order.phase = m.phase as u8;
+                self.order.shared_chat = m.shared_chat.is_some();
             }
             record_type::MESSAGE => {
                 if wire::message_body(proto)? == Body::Unset {
@@ -664,6 +673,7 @@ mod tests {
                     .unwrap()
                     .try_into()
                     .unwrap(),
+                shared_chat: false,
             });
             let expected = expect_of(&v);
             for piece in [bytes.len(), 1, 7] {
@@ -687,7 +697,61 @@ mod tests {
             }
             checked += 1;
         }
-        assert_eq!(checked, 17, "the CTH1 vectors did not all run");
+        assert_eq!(checked, 20, "the CTH1 vectors did not all run");
+    }
+
+    /// What the opening announced is what the manifest must be, both ways: a shared chat taken for
+    /// our own history could bring contacts and blocks. Mutation: leave the comparison out.
+    #[test]
+    fn a_shared_chat_and_our_own_history_do_not_pass_for_each_other() {
+        for (name, shared_chat) in [("shared_chat", true), ("manifest_phase_1", false)] {
+            let bytes = vectors::hex_field(&vectors::named(name), "hex");
+            let announced = |shared_chat| Envelope {
+                snapshot_id: [0xaa; 16],
+                user_id: 0x4000_8000_0000_0000_0001_u128.to_be_bytes(),
+                shared_chat,
+            };
+            assert!(read_all(&bytes, Some(announced(shared_chat)), 64).is_ok());
+            assert_eq!(
+                read_all(&bytes, Some(announced(!shared_chat)), 64),
+                Err(HistoryFailure::EnvelopeManifestMismatch),
+                "{name}"
+            );
+        }
+    }
+
+    /// A shared chat has no row but messages and reactions, on the side that writes it too.
+    #[test]
+    fn a_shared_chat_carries_messages_reactions_and_files() {
+        let shared = [manifest(3), vec![wire::tag(14, 2), 0]].concat();
+        for ty in [
+            record_type::CONTACT,
+            record_type::CHAT,
+            record_type::PEER_DEVICE,
+            record_type::CALL,
+        ] {
+            let (mut w, mut out) = (Writer::new(), Vec::new());
+            w.record(record_type::MANIFEST, &shared, &mut out).unwrap();
+            assert_eq!(
+                w.record(ty, &[], &mut out),
+                Err(HistoryFailure::RecordOrder)
+            );
+            // Ours at the reader's end, whoever wrote it.
+            out.push(ty);
+            out.extend_from_slice(&0u64.to_le_bytes());
+            assert_eq!(
+                read_all(&out, None, out.len()),
+                Err(HistoryFailure::RecordOrder)
+            );
+        }
+        let (mut w, mut out) = (Writer::new(), Vec::new());
+        w.record(record_type::MANIFEST, &shared, &mut out).unwrap();
+        w.record(record_type::MESSAGE, &[wire::tag(6, 2), 0], &mut out)
+            .unwrap();
+        w.record(record_type::REACTION, &[], &mut out).unwrap();
+        w.begin_media("m", "", 0, &mut out).unwrap();
+        w.end(&mut out).unwrap();
+        assert!(read_all(&out, None, 5).is_ok());
     }
 
     fn manifest(phase: u8) -> Vec<u8> {
@@ -858,8 +922,8 @@ mod tests {
             Err(HistoryFailure::Malformed)
         );
 
-        // Field 17, length-delimited: a body case from a later version.
-        let future = [wire::tag(1, 2), 1, b'a', 0x8a, 0x01, 0];
+        // Field 18, length-delimited: a body case from a later version.
+        let future = [wire::tag(1, 2), 1, b'a', 0x92, 0x01, 0];
         let events = read_all(&stream(&future), None, 4).unwrap();
         assert_eq!(
             events[1],

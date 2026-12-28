@@ -67,6 +67,8 @@ pub struct MessageRecord {
     pub transcript_language: String,
     pub transcript_generated_at_unix: i64,
     pub suite_id: u32,
+    /// The account that handed the message over as a copy; empty for our own.
+    pub copied_from: Vec<u8>,
     /// A field this version does not know — with no body, a future body case.
     pub has_unknown_fields: bool,
 }
@@ -191,7 +193,7 @@ impl ChatRecord {
 impl MessageRecord {
     pub fn decode(buf: &[u8]) -> Result<Self> {
         let mut r = Self::default();
-        r.has_unknown_fields = read(buf, 1..=16, |number, value| {
+        r.has_unknown_fields = read(buf, 1..=17, |number, value| {
             match (number, value) {
                 (1, Value::Bytes(b)) => r.id = text(b)?,
                 (2, Value::Bytes(b)) => r.from_user_id = b.to_vec(),
@@ -209,6 +211,7 @@ impl MessageRecord {
                 (14, Value::Varint(v)) => r.suite_id = v as u32,
                 (15, Value::Bytes(b)) => r.body = Some(MessageBody::Album(b.to_vec())),
                 (16, Value::Bytes(b)) => r.body = Some(MessageBody::Profile(b.to_vec())),
+                (17, Value::Bytes(b)) => r.copied_from = b.to_vec(),
                 _ => return Ok(false),
             }
             Ok(true)
@@ -240,6 +243,7 @@ impl MessageRecord {
             Some(MessageBody::Profile(b)) => w.always_bytes(16, b),
             _ => {}
         }
+        w.bytes(17, &self.copied_from);
         w.out
     }
 }

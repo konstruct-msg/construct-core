@@ -4,6 +4,8 @@
 //!
 //! The Tauri desktops and the TUI use `construct_store` directly and never see this file.
 
+use crate::history::shared_chat;
+pub use crate::history::shared_chat::RemovedCopy as LocalRemovedCopy;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -164,7 +166,11 @@ mirror!(LocalMessage <=> store::Message {
     edited_at: Option<i64>, reply_to_message_id: Option<String>,
     reply_to_content: Option<String>, transcript_text: Option<String>,
     transcript_language: Option<String>, transcript_generated_at: Option<i64>,
-    past_account: Option<String>,
+    past_account: Option<String>, copied_from: Option<String>,
+});
+
+mirror!(LocalChatCopy <=> store::ChatCopy {
+    from_account: String, messages: u32, first_at: i64, last_at: i64,
 });
 
 mirror!(LocalReaction <=> store::Reaction {
@@ -678,6 +684,16 @@ impl LocalStore {
     }
     pub fn chat_continuations(&self, chat_id: String) -> Result<Vec<LocalChatContinuation>> {
         Ok(all(self.with(|s| s.chat_continuations(&chat_id))?))
+    }
+    pub fn chat_copies(&self, chat_id: String) -> Result<Vec<LocalChatCopy>> {
+        Ok(all(self.with(|s| s.chat_copies(&chat_id))?))
+    }
+    pub fn remove_chat_copy(
+        &self,
+        chat_id: String,
+        from_account: String,
+    ) -> Result<LocalRemovedCopy> {
+        self.with(|s| shared_chat::remove_copy(s, &chat_id, &from_account))
     }
     pub fn chat_of_account(&self, account_id: String) -> Result<Option<LocalChat>> {
         Ok(self

@@ -31,6 +31,10 @@ pub fn chat_continuation_offer(
     continuation::offer(&account_id, &peer_id, past_accounts)
 }
 
+pub fn message_is_closed(past_account: Option<String>, copied_from: Option<String>) -> bool {
+    continuation::is_closed(past_account.as_deref(), copied_from.as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

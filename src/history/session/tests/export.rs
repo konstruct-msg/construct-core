@@ -120,6 +120,7 @@ impl Pair {
                 Next::NeedMedia { media_id } => {
                     export.supply_media(supply(&media_id)).unwrap();
                 }
+                Next::AwaitConsent => panic!("our own history asks nobody"),
                 Next::Done => break,
             }
             let import = import.get_or_insert_with(|| {

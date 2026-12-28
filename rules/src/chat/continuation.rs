@@ -46,6 +46,14 @@ pub fn lines(rows: &[Place], starts: &[Option<Place>], ends_with_chat: bool) -> 
     }
 }
 
+/// Nothing can be done with the message any more but read, forward and delete it here: the chat's
+/// peer is not the account it was exchanged with, or it is a copy a contact handed over, and what we
+/// have now never sent or received it. So no edit, no deletion for all, no resend, no answer and no
+/// reaction.
+pub fn is_closed(past_account: Option<&str>, copied_from: Option<&str>) -> bool {
+    past_account.is_some() || copied_from.is_some()
+}
+
 /// What the card of one account can do about its chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
@@ -74,6 +82,14 @@ pub fn offer(account: &str, peer: &str, past: Vec<String>) -> Offer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mutation: ask for both.
+    #[test]
+    fn a_message_of_another_account_is_closed() {
+        assert!(!is_closed(None, None));
+        assert!(is_closed(Some("old"), None));
+        assert!(is_closed(None, Some("anna")));
+    }
 
     fn at(id: &str) -> Place<'_> {
         Place {

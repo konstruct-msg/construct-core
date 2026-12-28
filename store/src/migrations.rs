@@ -403,6 +403,13 @@ pub(crate) const STEPS: &[&str] = &[
     );
     CREATE INDEX chat_continuations_by_account ON chat_continuations(account_id);
     "#,
+    // 14 — messages a contact handed over from the chat they had with a past account of ours
+    // (construct-docs `decisions/a-contact-hands-over-the-shared-chat.md`). Nothing proves them but
+    // that contact's word, so they stay apart and leave together.
+    r#"
+    ALTER TABLE messages ADD COLUMN copied_from TEXT; -- the account whose copy it is; NULL: ours
+    CREATE INDEX messages_copied ON messages(chat_id, copied_from) WHERE copied_from IS NOT NULL;
+    "#,
 ];
 
 pub(crate) const VERSION: i64 = STEPS.len() as i64;

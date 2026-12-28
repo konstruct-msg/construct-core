@@ -60,6 +60,7 @@ fn message(id: &str, order_key: &str) -> LocalMessage {
         transcript_language: None,
         transcript_generated_at: None,
         past_account: None,
+        copied_from: None,
     }
 }
 
@@ -538,6 +539,7 @@ fn the_history_projection_crosses() {
         transcript_language: None,
         transcript_generated_at: None,
         past_account: None,
+        copied_from: None,
     };
     let HistoryMessageExport::Record { record, media } =
         history_export_message(row, own.into(), Some(peer.into()))

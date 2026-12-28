@@ -105,6 +105,9 @@ namespace construct_core {
     /// `peer_id` now and was with `past_accounts` before (`chat_continuations`).
     ChatContinuationOffer chat_continuation_offer(
         string account_id, string peer_id, sequence<string> past_accounts);
+    /// The message can only be read, forwarded and deleted on this device (`LocalMessage.past_account`,
+    /// `copied_from`): no edit, no deletion for all, no resend, no answer, no reaction.
+    boolean message_is_closed(string? past_account, string? copied_from);
 
     /// Waits in milliseconds between attempts of a media transfer, not before the first attempt.
     sequence<u64> media_retry_delays_ms(MediaTransferDirection direction);
@@ -145,6 +148,15 @@ namespace construct_core {
     /// The check code in a scanned text (`device_check_qr`); null when it is not one. Then fetch our
     /// account's devices and call `check_own_device`.
     DeviceCheckCode? read_device_check_qr(string text);
+    /// The code of a contact who waits for the chat with their past account (`take_chat_qr`); null
+    /// when it is not one. Then `history_share_chat`.
+    TakeChatCode? read_take_chat_qr(string text);
+    /// What `history_share_chat` would send, for the person to decide: ask before the camera opens.
+    /// No messages: there is nothing to hand over. Arguments as there.
+    [Throws=HistoryExportError]
+    SharedChatSize shared_chat_size(LocalStore store, bytes user_id, string chat_id, bytes media_key, string? blob_cache, sequence<HistoryMediaElsewhere> elsewhere);
+    /// How many bytes to read for `HistoryExport.accept_consent`.
+    u32 history_consent_len();
     /// Flow B, on the new device: our link QR carried `secret`, and the device that let us in answered
     /// with `proof`. `account`: every device the directory lists for us now. The pins to keep, that
     /// device among them; null when no device listed made the proof: keep the pins there are, and
@@ -2570,6 +2582,25 @@ interface OrchestratorCore {
     [Throws=HistoryExportError]
     HistoryExport history_export(LocalStore store, bytes user_id, boolean to_file, HistoryContents contents, HistoryTarget target, bytes media_key, string? blob_cache, sequence<HistoryMediaElsewhere> elsewhere);
 
+    /// The code this device shows a contact who kept the chat with our past account. A new secret in
+    /// every one; keep the text while the code is on the screen, and give it to `history_take_chat`.
+    /// It goes to nobody else, the server least of all. LocalKeysUnavailable before a hybrid key.
+    [Throws=HistoryError]
+    string take_chat_qr();
+    /// Take the chat the contact `from_account` had with a past account of ours, over the local
+    /// network: they scanned `code`. `accept_sender` takes the devices the directory lists for them,
+    /// and nothing is written before the person said yes (`AwaitConsent`). One import for one
+    /// connection; the same code serves the next. The rest as in `history_import`.
+    [Self=ByArc, Throws=HistoryImportError]
+    HistoryImport history_take_chat(LocalStore store, bytes user_id, string from_account, string code, bytes media_key, string? blob_cache, i64 now_ms);
+    /// Hand over what the chat `chat_id` exchanged with past accounts of the person it is with now
+    /// (`continue_chat`), over the local network. `target`: the device and the fingerprint of the
+    /// code scanned from them, the latter as `pins`, and every device the directory lists for the
+    /// chat's peer; `code_secret` is the code's. UnknownReceiver: the code is not theirs. The rest as
+    /// in `history_export`.
+    [Throws=HistoryExportError]
+    HistoryExport history_share_chat(LocalStore store, bytes user_id, string chat_id, boolean with_media, HistoryTarget target, bytes code_secret, bytes media_key, string? blob_cache, sequence<HistoryMediaElsewhere> elsewhere);
+
     // High-level helpers to avoid duplicating message construction in every client.
     // These match the domain-separated formats used for SPK/Kyber-SPK hybrid signatures
     // and the hybrid<->classic identity binding cross-signature.
@@ -2795,6 +2826,33 @@ dictionary HistoryKnownKeys {
     bytes hybrid_public;
 };
 
+/// A device that waits for a chat, as its code names it (`take_chat_qr`).
+dictionary TakeChatCode {
+    string device_id;
+    bytes fingerprint;
+    bytes secret;
+};
+
+/// What handing a chat over sends. The times are the messages' own, in milliseconds.
+dictionary SharedChatSize {
+    u64 messages;
+    i64 first_message_ms;
+    i64 last_message_ms;
+    u64 media;
+    u64 media_bytes;
+};
+
+/// The chat a contact hands over, in their words: what the person is shown before they take it.
+dictionary SharedChatOffer {
+    string from_account;
+    /// The accounts of ours the chat was with, as the contact says: nothing proves it.
+    sequence<string> past_accounts;
+    u64 messages;
+    u64 media_bytes;
+    i64 first_message_ms;
+    i64 last_message_ms;
+};
+
 /// A device of the account as the code it shows names it (`device_check_qr`).
 dictionary DeviceCheckCode {
     string device_id;
@@ -2850,6 +2908,9 @@ interface HistoryStatus {
     NeedMore();
     /// Fetch the keys of `sender_device_id` from our own account's directory, then `accept`.
     AwaitKeys(string sender_device_id);
+    /// Only in `history_take_chat`. Show the person `HistoryImport.offer()`. Yes: write
+    /// `HistoryImport.consent()` back and go on. No: `end_of_input()` and close the connection.
+    AwaitConsent();
     /// A verified skip: nothing follows.
     Skipped();
     /// Ended with End and EOF. Commit.
@@ -2919,6 +2980,11 @@ interface HistoryImport {
     /// over the network; nothing for a file or a skip.
     [Throws=HistoryImportError]
     bytes? accept_sender(sequence<OfferedPeerDevice> account);
+    /// What the contact hands over, from `AwaitConsent` on; null in any other import.
+    SharedChatOffer? offer();
+    /// The person takes the chat: the bytes to write back. An error unless `AwaitConsent`.
+    [Throws=HistoryImportError]
+    bytes consent();
     /// After `Done` or `Skipped`, at the actual end of the input. A transfer cut short is an error;
     /// call it when the person cancels too: it drops the half of a file in progress.
     [Throws=HistoryImportError]
@@ -2930,7 +2996,7 @@ interface HistoryImport {
 [Error]
 interface HistoryImportError {
     Protocol(HistoryError reason);
-    /// Our account lists no device with the id the transfer names.
+    /// Our account, or the contact's, lists no device with the id the transfer names.
     UnknownSender();
     StoreClosed();
     /// The store or a media file could not be written: most likely the disk is full.
@@ -2999,6 +3065,10 @@ interface HistoryExportStep {
     Write(bytes data);
     /// Read `history_reply_len()` bytes and pass them to `accept_reply`.
     AwaitReply();
+    /// Only in `history_share_chat`: the person is shown what they are given, and nothing of it is
+    /// sent yet. Read `history_consent_len()` bytes, for as long as they think, and pass them to
+    /// `accept_consent`. A connection that ends instead is a no.
+    AwaitConsent();
     /// Pass this file, one of `elsewhere`, to `supply_media`.
     NeedMedia(string media_id);
     /// Everything is written.
@@ -3012,6 +3082,8 @@ interface HistoryExport {
     HistoryExportStep next();
     [Throws=HistoryExportError]
     void accept_reply(bytes reply);
+    [Throws=HistoryExportError]
+    void accept_consent(bytes consent);
     /// The whole file in the clear; null when it is gone.
     [Throws=HistoryExportError]
     void supply_media(bytes? bytes);
@@ -3022,8 +3094,10 @@ interface HistoryExport {
 [Error]
 interface HistoryExportError {
     Protocol(HistoryError reason);
-    /// Our account lists no such device.
+    /// Our account, or the contact's, lists no such device.
     UnknownReceiver();
+    /// The chat exchanged nothing with an account it was with before.
+    NothingToShare();
     StoreClosed();
     /// The store or a media file could not be read.
     Storage();
@@ -3666,6 +3740,24 @@ dictionary LocalMessage {
     /// since (`continue_chat`); null for the chat's peer. Not editable, resendable or answerable:
     /// what the chat sends goes to its peer, who never had this message.
     string? past_account = null;
+    /// The contact who handed this message over as a copy: they exchanged it with a past account of
+    /// ours, and only their word says so. Mark it with their name. Null for our own.
+    /// `message_is_closed` holds for it.
+    string? copied_from = null;
+};
+
+/// What one contact handed over into a chat. Times in milliseconds.
+dictionary LocalChatCopy {
+    string from_account;
+    u32 messages;
+    i64 first_at;
+    i64 last_at;
+};
+
+dictionary LocalRemovedCopy {
+    u32 messages;
+    /// The media its messages named and no other message or note does: delete their files.
+    sequence<string> media;
 };
 
 dictionary LocalReaction {
@@ -4057,6 +4149,13 @@ interface LocalStore {
     /// The accounts the chat was with before, the earliest continuation first.
     [Throws=LocalStoreError]
     sequence<LocalChatContinuation> chat_continuations(string chat_id);
+    /// Whose copies the chat holds (`LocalMessage.copied_from`), the earliest message first.
+    [Throws=LocalStoreError]
+    sequence<LocalChatCopy> chat_copies(string chat_id);
+    /// Takes the whole copy out again, reactions included. Then set the chat's preview from its last
+    /// message.
+    [Throws=LocalStoreError]
+    LocalRemovedCopy remove_chat_copy(string chat_id, string from_account);
     /// The chat to show for an account: its own, or the one that went on from it with another
     /// account. Then `peer_id` is another: a message arriving from `account_id` does not go there
     /// (`chat_for_peer`), and nothing is sent there for it.

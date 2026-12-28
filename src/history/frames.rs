@@ -61,6 +61,37 @@ pub mod transfer_type {
     pub const BACKUP: u8 = 0x01;
     pub const HISTORY: u8 = 0x02;
     pub const HISTORY_SKIPPED: u8 = 0x03;
+    pub const SHARED_CHAT: u8 = 0x04;
+}
+
+/// What an opening offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offer {
+    /// The history of the account both devices are of.
+    History,
+    /// A signed answer that this device sends no history. Nothing follows.
+    Skipped,
+    /// One chat, to another person's device: the one we had with a past account of theirs.
+    SharedChat,
+}
+
+impl Offer {
+    fn of(transfer_type: u8) -> Result<Self, HistoryFailure> {
+        match transfer_type {
+            transfer_type::HISTORY => Ok(Self::History),
+            transfer_type::HISTORY_SKIPPED => Ok(Self::Skipped),
+            transfer_type::SHARED_CHAT => Ok(Self::SharedChat),
+            _ => Err(HistoryFailure::Malformed),
+        }
+    }
+
+    fn transfer_type(self) -> u8 {
+        match self {
+            Self::History => transfer_type::HISTORY,
+            Self::Skipped => transfer_type::HISTORY_SKIPPED,
+            Self::SharedChat => transfer_type::SHARED_CHAT,
+        }
+    }
 }
 
 /// A device's raw 16-byte id — `device_id::derive_device_id_bytes`, under the name the
@@ -86,7 +117,7 @@ impl Prefix {
             return Err(HistoryFailure::Malformed);
         }
         let transfer_type = bytes[37];
-        if !(transfer_type::BACKUP..=transfer_type::HISTORY_SKIPPED).contains(&transfer_type) {
+        if !(transfer_type::BACKUP..=transfer_type::SHARED_CHAT).contains(&transfer_type) {
             return Err(HistoryFailure::Malformed);
         }
         let payload_len = u64::from_le_bytes(bytes[38..46].try_into().expect("8 bytes"));
@@ -121,7 +152,7 @@ impl From<CutShort> for HistoryFailure {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opening {
     pub sender_eph: [u8; 32],
-    pub skipped: bool,
+    pub offer: Offer,
     pub payload_len: u64,
     pub sender_identity: [u8; 32],
     pub sender_hybrid: Vec<u8>,
@@ -139,13 +170,13 @@ impl Opening {
             return Err(HistoryFailure::Malformed);
         }
         let prefix = Prefix::parse(&bytes[..PREFIX_LEN])?;
-        if prefix.version != CTT1_V2 || prefix.transfer_type == transfer_type::BACKUP {
+        if prefix.version != CTT1_V2 {
             return Err(HistoryFailure::Malformed);
         }
         let mut c = ByteReader::new(&bytes[PREFIX_LEN..]);
         let o = Self {
             sender_eph: prefix.sender_eph,
-            skipped: prefix.transfer_type == transfer_type::HISTORY_SKIPPED,
+            offer: Offer::of(prefix.transfer_type)?,
             payload_len: prefix.payload_len,
             sender_identity: c.array()?,
             sender_hybrid: c.take(HYBRID_PUBLIC)?.to_vec(),
@@ -164,18 +195,10 @@ impl Opening {
     /// mandatory, so there is no history frame without one.
     fn check_kem_shape(&self) -> Result<(), HistoryFailure> {
         let zero = self.kem_ct.iter().all(|&b| b == 0);
-        if self.skipped != zero {
+        if (self.offer == Offer::Skipped) != zero {
             return Err(HistoryFailure::Malformed);
         }
         Ok(())
-    }
-
-    fn transfer_type(&self) -> u8 {
-        if self.skipped {
-            transfer_type::HISTORY_SKIPPED
-        } else {
-            transfer_type::HISTORY
-        }
     }
 
     /// The tagged transcript the sender signs.
@@ -190,7 +213,7 @@ impl Opening {
         m.extend_from_slice(&self.receiver_device_id);
         m.extend_from_slice(&self.receiver_kyber_key_id.to_le_bytes());
         m.extend_from_slice(&self.kem_ct);
-        m.push(self.transfer_type());
+        m.push(self.offer.transfer_type());
         m.extend_from_slice(&self.payload_len.to_le_bytes());
         m
     }
@@ -208,7 +231,7 @@ impl Opening {
         out.extend_from_slice(CTT1_MAGIC);
         out.push(CTT1_V2);
         out.extend_from_slice(&self.sender_eph);
-        out.push(self.transfer_type());
+        out.push(self.offer.transfer_type());
         out.extend_from_slice(&self.payload_len.to_le_bytes());
         out.extend_from_slice(&self.sender_identity);
         out.extend_from_slice(&self.sender_hybrid);
@@ -521,6 +544,37 @@ mod tests {
             check_signature(&offering.hybrid_public, untagged, &o.signature),
             Err(HistoryFailure::SignatureInvalid)
         );
+    }
+
+    /// What is offered is the type byte, and it is signed: an offer of our own history does not turn
+    /// into one of a shared chat on the way.
+    #[test]
+    fn the_shared_chat_opening_vector_verifies_as_that_and_nothing_else() {
+        let (offering, _, local) = keys();
+        let bytes = vectors::hex_field(&vectors::named("ctt1_v2_opening_shared_chat"), "hex");
+        let o = Opening::parse(&bytes).unwrap();
+        assert_eq!(o.offer, Offer::SharedChat);
+        assert_eq!(o.to_bytes().unwrap(), bytes);
+        let verdict = |o: &Opening| verify_opening(o, &local, &offering, &Pins::DirectoryOnly);
+        assert_eq!(verdict(&o), Ok(()));
+        for (ty, offer) in [
+            (transfer_type::HISTORY, Some(Offer::History)),
+            (transfer_type::HISTORY_SKIPPED, None), // a skip has no KEM ciphertext
+            (transfer_type::BACKUP, None),
+            (0, None),
+            (5, None),
+        ] {
+            let mut turned = bytes.clone();
+            turned[37] = ty;
+            match (Opening::parse(&turned), offer) {
+                (Ok(o), Some(offer)) => {
+                    assert_eq!(o.offer, offer);
+                    assert_eq!(verdict(&o), Err(HistoryFailure::SignatureInvalid));
+                }
+                (Err(f), None) => assert_eq!(f, HistoryFailure::Malformed, "{ty}"),
+                (parsed, _) => panic!("{ty}: {parsed:?}"),
+            }
+        }
     }
 
     #[test]

@@ -6,6 +6,11 @@
 //! chunk = [4] sealed_len LE  [12] nonce  [≤ 65536] ChaCha20-Poly1305(plaintext)  [16] tag
 //!         nonce = chunk index LE ‖ 8 zero bytes; AAD = snapshot_id ‖ user_id ‖ index LE
 //! EOF   = [4] 0x00000000
+//!
+//! A shared chat, between two people's devices, also takes the secret of the receiver's code, and
+//! the receiver answers the first record before anything follows it:
+//! key     = HKDF-SHA256(ecdh ‖ kem_ss ‖ secret, "construct_shared_chat_v1", snapshot_id)
+//! consent = HKDF-SHA256(key, "construct_shared_chat_consent_v1", snapshot_id)            32 bytes
 //! ```
 //!
 //! The AAD is on every chunk, not only the first, so a chunk spliced from another stream or moved
@@ -51,11 +56,41 @@ pub fn channel_key(
     salt: Salt,
     snapshot_id: &[u8; 16],
 ) -> Zeroizing<[u8; 32]> {
-    let mut ikm = Zeroizing::new(Vec::with_capacity(ecdh.len() + kem_shared_secret.len()));
-    ikm.extend_from_slice(ecdh);
-    ikm.extend_from_slice(kem_shared_secret);
+    derive(&[ecdh, kem_shared_secret], salt.bytes(), snapshot_id)
+}
+
+const SHARED_CHAT_SALT: &[u8] = b"construct_shared_chat_v1";
+const CONSENT_SALT: &[u8] = b"construct_shared_chat_consent_v1";
+pub const CONSENT_LEN: usize = 32;
+
+/// The key of a shared chat: whoever has not seen the receiver's code does not derive it, with the
+/// server's help or without.
+pub fn shared_chat_key(
+    ecdh: &[u8],
+    kem_shared_secret: &[u8],
+    code_secret: &[u8; 32],
+    snapshot_id: &[u8; 16],
+) -> Zeroizing<[u8; 32]> {
+    derive(
+        &[ecdh, kem_shared_secret, code_secret],
+        SHARED_CHAT_SALT,
+        snapshot_id,
+    )
+}
+
+/// What the receiver writes back once the person takes the chat.
+pub fn consent(shared_chat_key: &[u8; 32], snapshot_id: &[u8; 16]) -> Zeroizing<[u8; CONSENT_LEN]> {
+    derive(&[shared_chat_key], CONSENT_SALT, snapshot_id)
+}
+
+fn derive(ikm: &[&[u8]], salt: &[u8], snapshot_id: &[u8; 16]) -> Zeroizing<[u8; 32]> {
+    // Sized ahead: a growing buffer would leave a copy of the secret behind.
+    let mut joined = Zeroizing::new(Vec::with_capacity(ikm.iter().map(|part| part.len()).sum()));
+    for part in ikm {
+        joined.extend_from_slice(part);
+    }
     let mut key = Zeroizing::new([0u8; 32]);
-    Hkdf::<Sha256>::new(Some(salt.bytes()), &ikm)
+    Hkdf::<Sha256>::new(Some(salt), &joined)
         .expand(snapshot_id, key.as_mut())
         .expect("32 bytes is a valid HKDF-SHA256 length");
     key
@@ -300,6 +335,18 @@ mod tests {
         );
         assert_eq!(nearby.to_vec(), hex("nearby_key"));
         assert_eq!(file.to_vec(), hex("file_key"));
+    }
+
+    /// Mutations: leave the secret out; take it first; answer with the key itself.
+    #[test]
+    fn a_shared_chats_key_and_its_answer_are_the_vectors() {
+        let v = crate::history::vectors::named("channel_key_shared_chat");
+        let hex = |k: &str| crate::history::vectors::hex_field(&v, k);
+        let snapshot: [u8; 16] = hex("snapshot_id").try_into().unwrap();
+        let secret: [u8; 32] = hex("secret").try_into().unwrap();
+        let key = shared_chat_key(&hex("ecdh"), &hex("kem_shared_secret"), &secret, &snapshot);
+        assert_eq!(key.to_vec(), hex("shared_chat_key"));
+        assert_eq!(consent(&key, &snapshot).to_vec(), hex("consent"));
     }
 
     #[test]
