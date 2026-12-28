@@ -134,6 +134,7 @@ pub struct AccountKeyStep {
     pub ask: Vec<String>,
     pub request: Option<Vec<u8>>,
     pub unknown: Vec<String>,
+    pub outdated: Vec<String>,
 }
 
 impl AccountKeyStep {
@@ -145,6 +146,7 @@ impl AccountKeyStep {
             ask: step.ask,
             request: step.wanted.map(Into::into),
             unknown: step.unknown,
+            outdated: step.outdated,
         }
     }
 }

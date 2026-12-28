@@ -3205,6 +3205,9 @@ dictionary AccountKeyStep {
     /// Listed for our account, and nothing says they are ours: the person compares their code
     /// (`check_own_device`), or takes them off.
     sequence<string> unknown;
+    /// Listed with an empty `hybrid_public`: the app there is too old to hold the key. No code can be
+    /// compared with it; the person updates it, or takes it off.
+    sequence<string> outdated;
 };
 
 dictionary AccountKeyTaken {
