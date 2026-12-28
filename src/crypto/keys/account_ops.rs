@@ -2,6 +2,7 @@
 
 use super::KeyManager;
 use crate::cfe::CfeError;
+use crate::crypto::account_key::code::account_code;
 use crate::crypto::account_key::held::{Keyring, NotTaken, OwnAccount, Step, ThisDevice, Upload};
 use crate::crypto::{CryptoProvider, Error, Result, SecretBytes};
 
@@ -37,6 +38,11 @@ impl<P: CryptoProvider> KeyManager<P> {
         body: &[u8],
     ) -> std::result::Result<Option<Vec<u8>>, NotTaken> {
         self.account_keyring.take(account, from, body)
+    }
+
+    /// See `code::account_code`: of the key held here.
+    pub(crate) fn account_code(&self, account_id: &str) -> Option<String> {
+        account_code(account_id, &self.account_keyring.held()?.offered())
     }
 
     pub(crate) fn answer_account_key_request(

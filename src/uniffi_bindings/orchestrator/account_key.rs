@@ -1,12 +1,11 @@
 use super::super::account_key::{
     AccountKeyRefused, AccountKeyReplacement, AccountKeyStep, AccountKeyTaken, AccountKeyUpload,
     ContactAccountListing, ContactJudgement, OfferedAccountDevice, OfferedAccountKey,
-    OwnAccountListing,
+    OwnAccountListing, keep_known, read_known,
 };
 use super::super::error::{CryptoError, operation_failed, serialization_failed};
 
 use super::OrchestratorCore;
-use crate::crypto::account_key::trust::PeerTrust;
 use crate::history::pins::Pins;
 use crate::orchestration::Orchestrator;
 use crate::orchestration::orchestrator::account_key::{ContactListing, OwnListing};
@@ -110,15 +109,16 @@ impl OrchestratorCore {
         .map_err(operation_failed)
     }
 
+    pub fn own_account_code(&self, account_id: String) -> Option<String> {
+        let orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        orch.own_account_code(&account_id)
+    }
+
     pub fn judge_contact_account(
         &self,
         contact: ContactAccountListing,
     ) -> Result<ContactJudgement, CryptoError> {
-        let known = match &contact.known {
-            Some(kept) => PeerTrust::import_cfe(kept)
-                .map_err(|e| serialization_failed("contact account trust", e))?,
-            None => PeerTrust::default(),
-        };
+        let known = read_known(contact.known.as_deref())?;
         let devices: Vec<_> = contact
             .devices
             .iter()
@@ -133,10 +133,7 @@ impl OrchestratorCore {
             trusted: &contact.trusted_device_ids,
             known: &known,
         });
-        let known = judgement
-            .trust
-            .export_cfe()
-            .map_err(|e| serialization_failed("contact account trust", e))?;
+        let known = keep_known(&judgement.trust)?;
         Ok(ContactJudgement::new(judgement, known))
     }
 }

@@ -12,12 +12,14 @@
 //!
 //! - in the first generation, every device the platform already trusts, except those the person was
 //!   warned about;
-//! - after the key was replaced, **only the devices the new key signed**. That is what replacing it
-//!   is for: a stolen device stays in the lists of whoever knew it, and its certificates stop
-//!   counting.
+//! - after the key was replaced, or the person checked its code ([`PeerTrust::check`]), **only the
+//!   devices the key signed**. That is what replacing it is for: a stolen device stays in the lists
+//!   of whoever knew it, and its certificates stop counting. And a key that was false until now
+//!   leaves its devices in the same lists.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::code::account_code;
 use super::{AccountKey, FIRST_GENERATION, Fingerprint, device_message, fingerprint};
 use crate::cfe::{self, CfeAccountMemberV1, CfeError, CfeMessageType, CfePeerAccountTrustV1};
 use crate::crypto::device_certificate::{
@@ -57,6 +59,9 @@ pub struct PeerTrust {
     key: Option<(u32, Fingerprint)>,
     /// Devices this key signed, seen with their signatures.
     members: BTreeMap<String, [u8; 32]>,
+    /// The key came in place of another, or by its code: nobody is known but by it, in the first
+    /// generation too.
+    alone: bool,
     /// Devices the person was warned about. The platform's own list has them as known, because
     /// copies still go to them; nothing they sign is evidence.
     warned: BTreeSet<String>,
@@ -83,6 +88,7 @@ impl PeerTrust {
                         hybrid: hybrid.to_vec().into(),
                     })
                     .collect(),
+                alone: self.alone,
                 warned: self.warned.iter().cloned().collect(),
                 warned_key: self.warned_key.map_or(Vec::new(), |k| k.to_vec()).into(),
             },
@@ -98,6 +104,7 @@ impl PeerTrust {
         // A generation without its key, or a key of none, would let any key pass for this one.
         if key.map_or(0, |(generation, _)| generation) != record.generation
             || (key.is_some() && record.generation < FIRST_GENERATION)
+            || (key.is_none() && record.alone)
         {
             return Err(malformed());
         }
@@ -108,9 +115,32 @@ impl PeerTrust {
                 .iter()
                 .map(|m| Ok((m.device_id.clone(), hash(&m.hybrid)?)))
                 .collect::<Result<_, CfeError>>()?,
+            alone: record.alone,
             warned: record.warned.into_iter().collect(),
             warned_key: optional(&record.warned_key)?,
         })
+    }
+
+    /// The person compared `code` with what the contact reads off their own screen, and `key` is the
+    /// key it is of: the account's from now on, whatever was held, whichever generation. The one way
+    /// past [`KeyVerdict::Replaced`], [`KeyVerdict::Unproven`] and [`KeyVerdict::Outdated`] when no
+    /// phrase speaks for the key. Then judge again: whom the key did not sign is an alarm.
+    ///
+    /// By the code and not by "yes": the listing may have changed while the two were comparing.
+    /// `None`: it has.
+    pub fn check(&self, account_id: &str, key: &OfferedKey<'_>, code: &str) -> Option<Self> {
+        if account_code(account_id, key)? != code {
+            return None;
+        }
+        let checked = Some((key.generation, fingerprint(key.public)));
+        let mut trust = self.clone();
+        if trust.key != checked {
+            trust.members.clear();
+        }
+        trust.key = checked;
+        trust.alone = true;
+        trust.warned_key = None;
+        Some(trust)
     }
 }
 
@@ -146,9 +176,9 @@ pub enum KeyVerdict {
     /// judged by the chain, which raises what there is to raise.
     Unproven,
     /// Not taken: another key than the one we hold, and the phrase does not say it is theirs. An
-    /// alarm.
+    /// alarm, until the person checks its code ([`PeerTrust::check`]).
     Replaced,
-    /// Not taken, ever: older than the one we hold.
+    /// Not taken on anybody's word: older than the one we hold. Only by its code.
     Outdated,
     Malformed,
 }
@@ -203,6 +233,7 @@ pub fn judge_contact(
     {
         if *verdict != KeyVerdict::Held {
             trust.members.clear();
+            trust.alone = trust.key.is_some();
         }
         trust.key = Some((key.generation, fingerprint(key.public)));
         for member in signed_members(contact.account_id, key.generation, key.public, offered) {
@@ -371,7 +402,7 @@ fn signed_members<'a>(
 
 /// The devices the chain may start from.
 fn anchors(trusted: &[TrustedDevice], trust: &PeerTrust) -> Vec<TrustedDevice> {
-    let first_key = trust.generation().is_none_or(|g| g == FIRST_GENERATION);
+    let first_key = !trust.alone && trust.generation().is_none_or(|g| g == FIRST_GENERATION);
     let mut anchors: BTreeMap<String, Option<[u8; 32]>> = trusted
         .iter()
         .filter(|t| first_key && !trust.warned.contains(&t.device_id))

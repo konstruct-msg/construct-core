@@ -163,6 +163,17 @@ namespace construct_core {
     /// have the person compare a check code.
     bytes? check_approver(bytes secret, bytes proof, sequence<OfferedPeerDevice> account, bytes? pins);
 
+    // A contact's account key, checked by its code (decisions/a-checked-code-brings-the-new-key.md).
+    /// The code of the key the server gives for a contact, to compare with the one they read off
+    /// their own screen (`own_account_code`): by voice or in person, never in the chat itself. Null:
+    /// it is no key.
+    string? contact_account_code(string account_id, OfferedAccountKey key);
+    /// The person compared `code`, as shown, and it is the same. `known`: `ContactJudgement.known`;
+    /// the new one to keep. Then `judge_contact_account` at once: a device the key did not sign is an
+    /// alarm. OperationFailed: `key` is not the one the code was shown for; show the code again.
+    [Throws=CryptoError]
+    bytes take_checked_contact_key(bytes? known, string account_id, OfferedAccountKey key, string code);
+
     /// The recipient's devices the answers to one message's copies name
     /// (`recipient_active_devices`), the last that names any winning, sorted; empty when none did.
     sequence<string> device_set_named(sequence<sequence<string>> answers);
@@ -2539,6 +2550,10 @@ interface OrchestratorCore {
     [Throws=CryptoError]
     ContactJudgement judge_contact_account(ContactAccountListing contact);
 
+    /// Our own code, to read to a contact: six groups of five digits, of the key this device holds.
+    /// Null while it holds none.
+    string? own_account_code(string account_id);
+
     // ── Operations with this device's own keys ───────────────────────────────
     // The platform asks for the operation, never for the key. Each replaced a platform reading
     // the secret out (`get_signing_key_bytes`, `get_identity_key_bytes`, a Keychain copy) and
@@ -3388,9 +3403,10 @@ interface AccountKeyVerdict {
     Restored();
     /// Not taken, for now: nothing known speaks for it. The devices are judged by certificates.
     Unproven();
-    /// Not taken: another key, and nobody known speaks for it. In `alarms` the first time.
+    /// Not taken: another key, and nobody known speaks for it. In `alarms` the first time; the way
+    /// out is `take_checked_contact_key`.
     Replaced();
-    /// Not taken: older than the one known.
+    /// Not taken: older than the one known. `take_checked_contact_key` takes this one too.
     Outdated();
     Malformed();
 };

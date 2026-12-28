@@ -1,3 +1,4 @@
+use super::code::account_code;
 use super::trust::*;
 use super::*;
 use crate::cfe::{
@@ -363,6 +364,24 @@ fn a_held_key_lets_in_the_devices_it_signed() {
     assert_eq!(judged.key, Some(KeyVerdict::Held));
     assert!(judged.devices[..3].iter().all(believed));
     assert_eq!(judged.alarms, [device_alarm(&rogue)]);
+}
+
+/// The first key we see of an account known before takes nobody's place: a device it did not sign,
+/// for its app is an old one, is known as it was.
+///
+/// Mutation: any key taken leaves only its own devices.
+#[test]
+fn a_first_key_leaves_the_devices_known_before_it() {
+    let (phone, old_app) = (TestDevice::new(1), TestDevice::new(3));
+    let own = key(1, 7);
+    let listed = [Listed::bare(&phone).holds(&own), Listed::bare(&old_app)];
+    let judged = Known::by(&[&phone, &old_app]).judge(Some((&own, None)), &listed);
+    assert_eq!(
+        judged.key,
+        Some(KeyVerdict::VouchedByDevice { by: phone.id() })
+    );
+    assert_eq!(judged.devices[1], DeviceVerdict::Pinned);
+    assert_eq!(judged.alarms, []);
 }
 
 /// The answer without the key, once its signatures were seen, changes nothing.
@@ -745,6 +764,199 @@ fn a_new_key_is_random_and_of_the_generation_asked_for() {
     assert!(AccountKey::generate(0).is_err());
 }
 
+/// A key the server made was taken on first sight, with a device of its own. The phrase then brings
+/// the account's real first key: of what came with the forged one nothing stays believed.
+///
+/// Mutation: in the first generation every device the platform has counts, whatever key it came by.
+#[test]
+fn what_a_forged_first_key_brought_goes_with_it() {
+    let (phone, rogue) = (TestDevice::new(1), TestDevice::new(9));
+    let (forged, own) = (key(1, 99), key(1, 7));
+    let mut known = Known::default();
+    let first = [Listed::bare(&rogue).holds(&forged)];
+    let judged = known.judge(Some((&forged, None)), &first);
+    assert_eq!(judged.key, Some(KeyVerdict::FirstOfAccount));
+    known.keep(&judged, &first);
+
+    let signed = root(&own, PHRASE);
+    let listed = [Listed::bare(&phone).holds(&own), Listed::bare(&rogue)];
+    let judged = known
+        .with_address()
+        .judge(Some((&own, Some(&signed))), &listed);
+    assert_eq!(judged.key, Some(KeyVerdict::Restored));
+    assert_eq!(judged.alarms, [device_alarm(&rogue)]);
+}
+
+// ── The code ─────────────────────────────────────────────────────────────────
+
+fn code(key: &AccountKey) -> String {
+    account_code(ACCOUNT, &key.offered()).unwrap()
+}
+
+impl Known {
+    fn check(&mut self, key: &AccountKey, code: &str) -> bool {
+        let checked = self.trust.check(ACCOUNT, &key.offered(), code);
+        let taken = checked.is_some();
+        self.trust = checked.unwrap_or_else(|| self.trust.clone());
+        taken
+    }
+}
+
+/// The contact replaced the key and nothing we know proves it. The two compare the code, and from
+/// then on their new devices come in silently, as before.
+///
+/// Mutations: the key is taken and the old one's members stay; the alarm for the key comes again.
+#[test]
+fn a_checked_code_ends_the_alarm() {
+    let (phone, mac, tablet) = (TestDevice::new(1), TestDevice::new(2), TestDevice::new(3));
+    let (old, new) = (key(1, 7), key(2, 8));
+    let mut known = Known::by(&[&phone]);
+    let before = [Listed::bare(&phone).holds(&old)];
+    known.keep(&known.judge(Some((&old, None)), &before), &before);
+
+    let after = [Listed::bare(&phone), Listed::bare(&mac).holds(&new)];
+    let judged = known.judge(Some((&new, None)), &after);
+    assert_eq!(judged.key, Some(KeyVerdict::Replaced));
+    assert_eq!(judged.alarms, [Alarm::AccountKey, device_alarm(&mac)]);
+    known.keep(&judged, &after);
+
+    assert!(known.check(&new, &code(&new)));
+    let judged = known.judge(Some((&new, None)), &after);
+    assert_eq!(judged.key, Some(KeyVerdict::Held));
+    // The phone was the old key's, and the new one did not sign it: stolen, for all we know.
+    assert_eq!(judged.devices[0], DeviceVerdict::Unvouched);
+    assert!(believed(&judged.devices[1]));
+    assert_eq!(judged.alarms, [device_alarm(&phone)]);
+    known.keep(&judged, &after);
+
+    let next = [
+        Listed::bare(&mac).holds(&new),
+        Listed::bare(&tablet).holds(&new),
+    ];
+    let judged = known.judge(Some((&new, None)), &next);
+    assert!(judged.devices.iter().all(believed));
+    assert_eq!(judged.alarms, []);
+
+    // The key given up comes back in the listing: not taken, and it brings nobody.
+    let judged = known.judge(Some((&old, None)), &before);
+    assert_eq!(judged.key, Some(KeyVerdict::Outdated));
+    assert!(!believed(&judged.devices[0]));
+}
+
+/// Mutations: the code is not looked at; it is of the key alone, without its generation or account.
+#[test]
+fn a_code_is_of_one_key_one_generation_and_one_account() {
+    let own = key(1, 7);
+    let shown = code(&own);
+    let same_key_later = key(2, 7);
+    let mut known = Known::default();
+    for other in [&key(1, 8), &same_key_later] {
+        assert!(!known.check(other, &shown));
+    }
+    assert!(!known.check(&own, ""));
+    assert_eq!(known.trust, PeerTrust::default());
+    assert_ne!(account_code("another", &own.offered()).unwrap(), shown);
+    assert!(known.check(&own, &shown));
+    assert_eq!(known.trust.generation(), Some(1));
+}
+
+/// The server's own key was taken on first sight, under a number no real one reaches. The code is
+/// the way back, and what came with that key does not outlive it.
+///
+/// Mutations: a lower generation is refused; the first generation's devices are believed for having
+/// been known.
+#[test]
+fn a_checked_code_undoes_a_forged_first_key() {
+    let (phone, rogue) = (TestDevice::new(1), TestDevice::new(9));
+    let own = key(1, 7);
+    for forged in [key(1, 99), key(u32::MAX, 99)] {
+        let mut known = Known::default();
+        let first = [Listed::bare(&rogue).holds(&forged)];
+        known.keep(&known.judge(Some((&forged, None)), &first), &first);
+
+        assert!(known.check(&own, &code(&own)));
+        let listed = [Listed::bare(&phone).holds(&own), Listed::bare(&rogue)];
+        let judged = known.judge(Some((&own, None)), &listed);
+        assert_eq!(judged.key, Some(KeyVerdict::Held));
+        assert!(believed(&judged.devices[0]));
+        assert_eq!(judged.alarms, [device_alarm(&rogue)]);
+    }
+}
+
+/// No key was held, and a device the server gave at the start is on the platform's list: it was
+/// never warned about, so only the checked key can tell.
+#[test]
+fn a_checked_first_key_does_not_believe_what_was_known_before_it() {
+    let (phone, rogue, old_app) = (TestDevice::new(1), TestDevice::new(9), TestDevice::new(3));
+    let own = key(1, 7);
+    let mut known = Known::by(&[&rogue]);
+    let listed = [
+        Listed::bare(&phone).holds(&own),
+        Listed::bare(&rogue),
+        Listed::bare(&old_app).linked_by(&phone),
+    ];
+    let judged = known.judge(Some((&own, None)), &listed);
+    assert_eq!(judged.key, Some(KeyVerdict::Unproven));
+    assert_eq!(judged.devices[1], DeviceVerdict::Pinned);
+    known.keep(&judged, &listed);
+
+    assert!(known.check(&own, &code(&own)));
+    let judged = known.judge(Some((&own, None)), &listed);
+    let ok: Vec<_> = judged.devices.iter().map(believed).collect();
+    assert_eq!(ok, [true, false, true]);
+    assert_eq!(judged.alarms, [device_alarm(&rogue)]);
+}
+
+/// Checking the key already held forgets nobody it signed: the answer without the key is the same.
+#[test]
+fn checking_the_held_key_keeps_its_devices() {
+    let (phone, mac) = (TestDevice::new(1), TestDevice::new(2));
+    let own = key(1, 7);
+    let mut known = Known::by(&[&phone]);
+    let listed = [
+        Listed::bare(&phone).holds(&own),
+        Listed::bare(&mac).signed(&own),
+    ];
+    known.keep(&known.judge(Some((&own, None)), &listed), &listed);
+    assert!(known.check(&own, &code(&own)));
+    let judged = known.judge(None, &[Listed::bare(&phone), Listed::bare(&mac)]);
+    assert_eq!(judged.devices, [const { DeviceVerdict::Pinned }; 2]);
+
+    // The key was refused once and is held now. Refused again, it is told again.
+    let next = key(1, 8);
+    for _ in 0..2 {
+        let judged = known.judge(Some((&next, None)), &listed);
+        assert_eq!(judged.alarms, [Alarm::AccountKey]);
+        known.keep(&judged, &listed);
+        assert!(known.check(&own, &code(&own)));
+    }
+}
+
+/// What is no key has no code: one for each of them would be one they share.
+#[test]
+fn what_is_no_key_has_no_code() {
+    let own = key(1, 7);
+    let of = |account: &str, generation, public| {
+        let key = OfferedKey {
+            generation,
+            public,
+            root: None,
+        };
+        account_code(account, &key)
+    };
+    assert!(of(ACCOUNT, 1, own.public()).is_some());
+    let long = "a".repeat(usize::from(u16::MAX) + 1);
+    for (account, generation, public) in [
+        ("", 1, own.public()),
+        (&*long, 1, own.public()),
+        (ACCOUNT, 0, own.public()),
+        (ACCOUNT, 1, &own.public()[1..]),
+        (ACCOUNT, 1, &[]),
+    ] {
+        assert_eq!(of(account, generation, public), None);
+    }
+}
+
 #[test]
 fn a_key_is_whole_seeds_of_a_generation() {
     let read = |generation, len| AccountKey::from_seeds(generation, SecretBytes::new(vec![7; len]));
@@ -761,8 +973,9 @@ fn a_key_is_whole_seeds_of_a_generation() {
 #[test]
 fn a_damaged_trust_record_is_refused() {
     use crate::cfe::{CfeAccountMemberV1, CfePeerAccountTrustV1};
-    let read = |generation, key: usize, member: usize, warned: usize| {
+    let read_alone = |generation, key: usize, member: usize, warned: usize, alone| {
         let record = CfePeerAccountTrustV1 {
+            alone,
             generation,
             key: vec![1; key].into(),
             members: vec![CfeAccountMemberV1 {
@@ -775,6 +988,12 @@ fn a_damaged_trust_record_is_refused() {
         let bytes = cfe::encode(CfeMessageType::PeerAccountTrust, &record).unwrap();
         PeerTrust::import_cfe(&bytes)
     };
+    let read = |g, key, member, warned| read_alone(g, key, member, warned, false);
+    let alone = read_alone(1, 32, 32, 0, true).unwrap();
+    assert_ne!(alone, read(1, 32, 32, 0).unwrap());
+    let again = PeerTrust::import_cfe(&alone.export_cfe().unwrap()).unwrap();
+    assert_eq!(again, alone);
+    assert!(read_alone(0, 0, 32, 0, true).is_err());
     for (generation, key, warned) in [(1, 32, 32), (2, 32, 0), (0, 0, 32)] {
         let trust = read(generation, key, 32, warned).unwrap();
         let again = PeerTrust::import_cfe(&trust.export_cfe().unwrap()).unwrap();
@@ -818,6 +1037,8 @@ fn pinned_vectors() {
         hash(listed.signs_account.as_deref().unwrap()),
         hash(&signed.signature),
         hex::encode(cfe::encode(CfeMessageType::AccountKey, &handed).unwrap()),
+        code(&own),
+        code(&key(2, 7)),
     ];
     assert_eq!(
         got,
@@ -834,7 +1055,9 @@ fn pinned_vectors() {
                 "4346010600000000750000007522443f83a367656e01a57365656473c440{}a461646472c420{}",
                 "07".repeat(SEEDS_LEN),
                 "09".repeat(32)
-            )
+            ),
+            "66531 21024 07384 01881 48512 60164",
+            "41167 36282 95361 49514 17786 38843",
         ]
     );
 }
