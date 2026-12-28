@@ -97,6 +97,16 @@ ignore = [
     # REMOVE THIS IGNORE when blind-rsa-signatures builds against rsa >= 0.10.0 and the pin
     # in construct-veil-protocol/Cargo.toml goes.
     "RUSTSEC-2023-0071",
+
+    # RUSTSEC-2026-0620 (2026-12-28): curve25519-dalek, wrong points from the AVX-512 backend.
+    # FIXED in the 4.1.4 we lock (released 2026-12-26; read in its source: `negate_lazy` in
+    # src/backend/vector/ifma/field.rs subtracts from 32p, issue #934). The advisory still lists
+    # only ">= 5.1.0" as patched, and 5.x comes with ed25519-dalek 3 and x25519-dalek 3. 4.1.3 was
+    # not hit either: 4.x compiles that backend only on nightly, we build on stable.
+    # This holds while Cargo.lock says 4.1.4 or later: the ignore would hide a step back.
+    # Same entry in construct-veil/.cargo/audit.toml.
+    # REMOVE THIS IGNORE when the advisory lists 4.1.4 as patched.
+    "RUSTSEC-2026-0620",
 ]
 
 # Allow informational warnings (unmaintained crates)
