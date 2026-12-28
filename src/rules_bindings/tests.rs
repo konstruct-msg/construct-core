@@ -1263,3 +1263,34 @@ fn the_pauses_of_the_stream_link_are_drawn() {
     assert!(drawn.len() > 10, "{drawn:?}");
     assert!(drawn.iter().all(|ms| (700..1_300).contains(ms)));
 }
+
+/// The suspension crosses the bridge and is kept: every argument reaches the rule, every kind
+/// stays its own, and the bytes are a CFE envelope of its type. Mutations that redden it: swap two
+/// arms of `OutgoingKind`; drop the trailer; write another type; start from a new state.
+#[test]
+fn account_suspension_crosses_the_bridge_and_is_kept() {
+    use OutgoingKind::*;
+    let allowed = |s: &AccountSuspension| {
+        [Words, Call, TakeBack, Upkeep, OwnDevices].map(|kind| s.allows(kind))
+    };
+
+    let state = AccountSuspension::new();
+    assert!(!state.refused(9, None));
+    assert_eq!(allowed(&state), [true; 5]);
+    assert!(state.refused(9, Some("1".into())));
+    assert_eq!(allowed(&state), [false, false, true, true, true]);
+
+    let kept = state.to_bytes().unwrap();
+    assert_eq!(
+        crate::cfe::decode(&kept).unwrap().msg_type,
+        crate::cfe::CfeMessageType::AccountSuspension
+    );
+    let again = AccountSuspension::from_bytes(kept);
+    assert!(!again.allows(Words), "a restart lifts nothing");
+    assert!(again.trust_level(3));
+    assert!(again.allows(Words));
+    assert!(again.trust_level(6));
+    assert!(!again.allows(Words));
+
+    assert!(AccountSuspension::from_bytes(b"not an envelope".to_vec()).allows(Words));
+}

@@ -43,6 +43,8 @@ pub enum CfeMessageType {
     PrivacyPassWallet = 0x64,
     /// Delivery receipts not sent yet, or refused (`construct_rules::receiving::owed_receipts::OwedReceipts`).
     OwedReceipts = 0x65,
+    /// Whether the account is suspended (`construct_rules::account::suspension::Suspension`).
+    AccountSuspension = 0x66,
 
     // One client's own state, 0x68–0x6F: what a single client keeps and no other reads. Listed
     // here so every persisted format has one registry (rule 6, `rules-from-the-first-year`).
@@ -81,6 +83,7 @@ impl CfeMessageType {
             0x63 => Self::IntakePublished,
             0x64 => Self::PrivacyPassWallet,
             0x65 => Self::OwedReceipts,
+            0x66 => Self::AccountSuspension,
             0x68 => Self::ClientAuthSession,
             0x69 => Self::ClientBlockWishes,
             0x6A => Self::ClientStickerState,
@@ -741,6 +744,7 @@ mod tests {
             (0x63, IntakePublished),
             (0x64, PrivacyPassWallet),
             (0x65, OwedReceipts),
+            (0x66, AccountSuspension),
             (0x68, ClientAuthSession),
             (0x69, ClientBlockWishes),
             (0x6A, ClientStickerState),

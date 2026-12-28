@@ -102,6 +102,20 @@ pub fn decode_block_wishes(kept: &[u8]) -> contacts::block_sync::Wishes {
     })
 }
 
+/// Whether the account is suspended, as bytes to keep.
+pub fn encode_suspension(state: &account::suspension::Suspension) -> Result<Vec<u8>, CfeError> {
+    cfe::encode(CfeMessageType::AccountSuspension, state)
+}
+
+/// What was kept, or not suspended when the bytes do not read: the client asks the server on its
+/// next stream anyway, and a person must not be kept from writing over a broken file.
+pub fn decode_suspension(kept: &[u8]) -> account::suspension::Suspension {
+    cfe::decode_as(kept, CfeMessageType::AccountSuspension).unwrap_or_else(|e| {
+        tracing::warn!(target: "rules", "kept account suspension does not read, starting open: {e}");
+        account::suspension::Suspension::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
