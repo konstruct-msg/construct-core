@@ -94,6 +94,9 @@ pub struct Step {
     pub wanted: Option<Fingerprint>,
     /// Listed for our account, and nothing says they are ours.
     pub unknown: Vec<String>,
+    /// Listed with no hybrid key: the app there is from before it. The device can neither be signed
+    /// nor compared by a code, so nothing is said of it but that its app is to be updated.
+    pub outdated: Vec<String>,
 }
 
 impl Step {
@@ -104,6 +107,7 @@ impl Step {
             ask: Vec::new(),
             wanted: None,
             unknown: Vec::new(),
+            outdated: Vec::new(),
         }
     }
 }
@@ -169,6 +173,23 @@ impl Keyring {
     /// What this device does about the account key now. Changes the keyring when it makes a key or
     /// the server confirms one.
     pub fn step(&mut self, account: &OwnAccount<'_>, me: &ThisDevice<'_>) -> Result<Step> {
+        // The rest of the account does not wait for an old app.
+        let (current, old): (Vec<_>, Vec<_>) = account
+            .devices
+            .iter()
+            .partition(|m| !m.device.keys.hybrid_public.is_empty());
+        let account = OwnAccount {
+            devices: &current,
+            ..*account
+        };
+        let mut step = self.step_of(&account, me)?;
+        if step.standing != Standing::NotListed {
+            step.outdated = old.iter().map(|m| m.device.device_id.into()).collect();
+        }
+        Ok(step)
+    }
+
+    fn step_of(&mut self, account: &OwnAccount<'_>, me: &ThisDevice<'_>) -> Result<Step> {
         let believed = believed(account);
         if !believed.contains(&me.id) {
             return Ok(Step::at(Standing::NotListed));

@@ -228,6 +228,18 @@ fn the_account_key_crosses_the_bridge() {
     assert_eq!(step.standing, AccountKeyStanding::Held);
     assert_eq!((step.upload, step.request), (None, None));
 
+    // A device whose app is from before the hybrid key.
+    let mut with_an_old_app = server.own(&phone, &[&phone]);
+    let mut old = server.devices(&[&phone]).remove(0);
+    old.device.device_id = "0b".repeat(16);
+    old.device.keys.hybrid_public = vec![];
+    with_an_old_app.devices.push(old);
+    let step = phone.core.account_key_step(with_an_old_app).unwrap();
+    assert_eq!(
+        (step.unknown, step.outdated),
+        (vec![], vec!["0b".repeat(16)])
+    );
+
     // A contact met the account by its phone.
     let first = server.contact(None, &[], None, &[&phone]);
     assert_eq!(first.key, Some(AccountKeyVerdict::FirstOfAccount));

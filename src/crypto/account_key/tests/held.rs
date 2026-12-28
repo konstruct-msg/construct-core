@@ -20,6 +20,8 @@ struct Member {
     certificate: Option<Vec<u8>>,
     signed_by_account: Option<Vec<u8>>,
     signs_account: Option<Vec<u8>>,
+    /// Its app is from before the hybrid key: the server has none for it.
+    old_app: bool,
 }
 
 impl Server {
@@ -38,7 +40,13 @@ impl Server {
             certificate: linked_by.map(|by| TestDevice::new(by).vouch(&device)),
             signed_by_account: None,
             signs_account: None,
+            old_app: false,
         });
+    }
+
+    fn add_old_app(&mut self, seed: u8) {
+        self.add(seed, None);
+        self.listed.last_mut().unwrap().old_app = true;
     }
 
     /// Whether it was taken.
@@ -95,7 +103,15 @@ impl Server {
             .map(|(member, (device, id))| OfferedMember {
                 device: OfferedDevice {
                     device_id: id,
-                    keys: device.keys(),
+                    keys: if member.old_app {
+                        DeviceKeys {
+                            hybrid_public: &[],
+                            hybrid_binding: &[],
+                            ..device.keys()
+                        }
+                    } else {
+                        device.keys()
+                    },
                     certificate: member.certificate.as_deref(),
                 },
                 signed_by_account: member.signed_by_account.as_deref(),
@@ -688,4 +704,66 @@ fn the_keyring_reads_back_as_it_was_written() {
     };
     let damaged = cfe::encode(CfeMessageType::AccountKeyring, &damaged).unwrap();
     assert!(Keyring::import_cfe(&damaged).is_err());
+}
+
+/// A device whose app is from before the hybrid key can neither be signed nor checked by a code: the
+/// account gets its key without it, and the person is told to update it, not to compare it.
+/// Mutations: it stops the making; it is named among the unknown; nobody is told.
+#[test]
+fn an_old_app_does_not_keep_the_account_from_its_key() {
+    let mut server = Server::with(&[PHONE]);
+    server.add_old_app(PAD);
+    let mut phone = Own::new(PHONE, &[]).with_address();
+    let made = phone.step(&server);
+    assert_eq!(
+        (made.standing, made.outdated),
+        (Standing::Made, hexes(&[PAD]))
+    );
+    let step = phone.settle(&mut server);
+    assert_eq!(step.standing, Standing::Held);
+    assert_eq!((step.unknown, step.outdated), (vec![], hexes(&[PAD])));
+    assert_eq!(server.listed[1].signed_by_account, None);
+
+    // It gets no key, and cannot stay when the key is replaced.
+    let (_, public) = phone.held().unwrap();
+    assert_eq!(phone.answer(&server, PAD, &fingerprint(&public)), None);
+    assert!(phone.replace(&server, PHRASE, &[PAD]).is_err());
+
+    // Updated, it is a device like any other: nothing says it is ours until a code does.
+    server.listed[1].old_app = false;
+    let step = phone.settle(&mut server);
+    assert_eq!((step.unknown, step.outdated), (hexes(&[PAD]), vec![]));
+    phone.codes.push(PAD);
+    let step = phone.settle(&mut server);
+    assert_eq!((step.unknown, step.outdated), (vec![], vec![]));
+    assert!(server.listed[1].signed_by_account.is_some());
+}
+
+/// Nobody asks an old app for the key, though the phrase would let anybody hand it over; and it
+/// does not stand in for the devices that could.
+/// Mutation: ask every device listed.
+#[test]
+fn an_old_app_is_not_asked_for_the_key() {
+    let (mut server, phone, _) = two_with_the_key();
+    server.add_old_app(PAD);
+    let root = server.seen(&phone, |account| phone.keyring.root(PHRASE, account));
+    server.put(PHONE, &root.unwrap().unwrap());
+    server.add(PLANTED, None);
+    let mut fresh = Own::new(PLANTED, &[]).with_address();
+    let step = fresh.step(&server);
+    assert_eq!(step.standing, Standing::Waiting);
+    assert_eq!(
+        (step.ask, step.outdated),
+        (hexes(&[PHONE, MAC]), hexes(&[PAD]))
+    );
+}
+
+/// The app was just updated and the server does not have its hybrid key yet.
+#[test]
+fn a_device_listed_without_its_hybrid_key_waits_for_the_listing() {
+    let mut server = Server::default();
+    server.add_old_app(PHONE);
+    let step = Own::new(PHONE, &[]).step(&server);
+    assert_eq!((step.standing, step.upload), (Standing::NotListed, None));
+    assert!(step.outdated.is_empty());
 }
