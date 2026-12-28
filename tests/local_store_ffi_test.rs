@@ -622,6 +622,51 @@ fn a_continued_chat_crosses_the_boundary() {
     assert!(undo().unwrap().is_none());
 }
 
+/// Chats joined on one device are joined on the other, and the two stop writing. Mutation: take
+/// nothing, or never settle.
+#[test]
+fn joined_chats_reach_the_other_device() {
+    const OLD: &str = "14f28d31-0c4e-4b7a-9f3e-2a5d6c7b8e90";
+    const NEW: &str = "7d0a9b1c-3e2f-4a5b-8c6d-9e0f1a2b3c4d";
+    let device = || {
+        let store = LocalStore::in_memory(KEY.to_vec()).unwrap();
+        for account in [OLD, NEW] {
+            store.upsert_contact(contact(account)).unwrap();
+            store
+                .upsert_chat(LocalChat {
+                    id: format!("chat {account}"),
+                    peer_id: account.into(),
+                    last_message_text: None,
+                    last_message_time: None,
+                    is_pinned: false,
+                    unread_count: 0,
+                })
+                .unwrap();
+        }
+        store
+    };
+    let (phone, mac) = (device(), device());
+    phone
+        .continue_chat(format!("chat {OLD}"), NEW.into(), 5)
+        .unwrap();
+    let body = phone.chat_joins_to_send().unwrap().unwrap();
+    mac.take_chat_joins(body.clone()).unwrap();
+    phone.chat_joins_sent(body).unwrap();
+
+    let chats = mac.chats().unwrap();
+    assert_eq!(chats.len(), 1);
+    assert_eq!(chats[0].peer_id, NEW);
+    assert_eq!(phone.chat_joins_to_send().unwrap(), None);
+    assert_eq!(mac.chat_joins_to_send().unwrap(), None);
+
+    for damaged in [
+        mac.take_chat_joins(vec![0xff]).map(drop),
+        mac.chat_joins_sent(vec![0xff]),
+    ] {
+        assert!(matches!(damaged, Err(LocalStoreError::Malformed)));
+    }
+}
+
 /// The call log crosses the boundary: recorded, listed newest first, one entry deleted, cleared.
 #[test]
 fn the_call_log_crosses_the_boundary() {

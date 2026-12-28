@@ -410,6 +410,21 @@ pub(crate) const STEPS: &[&str] = &[
     ALTER TABLE messages ADD COLUMN copied_from TEXT; -- the account whose copy it is; NULL: ours
     CREATE INDEX messages_copied ON messages(chat_id, copied_from) WHERE copied_from IS NOT NULL;
     "#,
+    // 15 — what the person last said about each account a chat was with, as all their devices hold
+    // it (construct-docs `decisions/joined-chats-reach-own-devices.md`). `chat_continuations` is
+    // what became of the chats of this device; this is known also where there is no chat. An
+    // account that was in two chats keeps the later word.
+    r#"
+    CREATE TABLE chat_joins (
+        past_account TEXT PRIMARY KEY NOT NULL,
+        next_account TEXT,                       -- NULL: the two are separate again
+        revision     INTEGER NOT NULL,           -- how many times it was changed, from 1
+        continued_at INTEGER NOT NULL            -- ms since the epoch; 0 when separate
+    );
+    INSERT INTO chat_joins (past_account, next_account, revision, continued_at)
+        SELECT account_id, next_account_id, 1, max(continued_at) FROM chat_continuations
+        GROUP BY account_id;
+    "#,
 ];
 
 pub(crate) const VERSION: i64 = STEPS.len() as i64;
@@ -454,4 +469,36 @@ pub(crate) fn run(conn: &mut Connection) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Joins from before the list are its first words; an account in two chats keeps the later.
+    /// Mutation: `min(continued_at)`.
+    #[test]
+    fn chats_joined_before_the_list_are_in_it() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for step in &STEPS[..14] {
+            conn.execute_batch(step).unwrap();
+        }
+        conn.execute_batch(
+            "PRAGMA user_version = 14;
+             PRAGMA foreign_keys = OFF;
+             INSERT INTO chat_continuations VALUES
+                 ('c1', 'old', 'new', 60), ('c2', 'old', 'other', 50), ('c1', 'older', 'old', 10);",
+        )
+        .unwrap();
+        run(&mut conn).unwrap();
+        let rows: Vec<(String, String, u32, i64)> = conn
+            .prepare("SELECT * FROM chat_joins ORDER BY past_account")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let row = |past: &str, next: &str, at| (past.to_owned(), next.to_owned(), 1, at);
+        assert_eq!(rows, [row("old", "new", 60), row("older", "old", 10)]);
+    }
 }

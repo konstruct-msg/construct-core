@@ -245,6 +245,18 @@ pub(super) fn chat_row(row: &Row<'_>) -> rusqlite::Result<Chat> {
     })
 }
 
+/// A placeholder contact for an account there is no row for. Whether it was added.
+pub(super) fn ensure_contact_in(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    let contact = Contact {
+        id: id.to_owned(),
+        ..Default::default()
+    };
+    Ok(conn.execute(
+        &format!("{CONTACT_INSERT} ON CONFLICT(id) DO NOTHING"),
+        contact_params(&contact).as_slice(),
+    )? > 0)
+}
+
 /// A new chat with `peer_id`, who has none, and a placeholder contact if there is no row for them.
 /// The chat's id, and whether the contact was added.
 pub(super) fn open_chat_in(
@@ -252,14 +264,7 @@ pub(super) fn open_chat_in(
     peer_id: &str,
     pin: bool,
 ) -> rusqlite::Result<(String, bool)> {
-    let contact = Contact {
-        id: peer_id.to_owned(),
-        ..Default::default()
-    };
-    let added = conn.execute(
-        &format!("{CONTACT_INSERT} ON CONFLICT(id) DO NOTHING"),
-        contact_params(&contact).as_slice(),
-    )? > 0;
+    let added = ensure_contact_in(conn, peer_id)?;
     let chat_id = uuid::Uuid::new_v4().to_string();
     conn.execute(
         "INSERT INTO chats (id, peer_id, is_pinned) VALUES (?1, ?2, ?3)",

@@ -726,7 +726,8 @@ fn is_kept(plaintext: &[u8]) -> bool {
             ControlType::DeliveryReceipt
             | ControlType::ContactCard
             | ControlType::Profile
-            | ControlType::ReadSync => true,
+            | ControlType::ReadSync
+            | ControlType::ChatJoins => true,
             ControlType::Heartbeat
             | ControlType::SessionPing
             | ControlType::SessionReady

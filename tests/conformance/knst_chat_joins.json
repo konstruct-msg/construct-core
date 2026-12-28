@@ -1,0 +1,441 @@
+{
+  "_doc": "CONTENT_TYPE_CHAT_JOINS (130). A record is [past, next or null, revision, continued_at_ms] with names from `accounts`. decode: a ChatJoins payload and how it reads. stands: of two records of one account, the one that stands. went_on: whom each account went on with; in a circle the smallest past account counts as separate. take: what is held after a list came, and whether the receiver answers with its own. Checked by check_chat_joins.py. Decision: construct-docs decisions/joined-chats-reach-own-devices.md.",
+  "accounts": {
+    "a": "14f28d31-0c4e-4b7a-9f3e-2a5d6c7b8e90",
+    "b": "7d0a9b1c-3e2f-4a5b-8c6d-9e0f1a2b3c4d",
+    "c": "a3f1c2d4-5b6e-4f70-8a91-b2c3d4e5f607",
+    "d": "f4e2d3c5-6c7f-4081-9ba2-c3d4e5f60718"
+  },
+  "decode": [
+    {
+      "name": "joined_and_separate",
+      "records": [
+        [
+          "a",
+          "b",
+          1,
+          1766880000000
+        ],
+        [
+          "c",
+          null,
+          2,
+          0
+        ]
+      ],
+      "payload": "0a2d0a1014f28d310c4e4b7a9f3e2a5d6c7b8e9012107d0a9b1c3e2f4a5b8c6d9e0f1a2b3c4d18012080f08492b6330a140a10a3f1c2d45b6e4f708a91b2c3d4e5f6071802"
+    },
+    {
+      "name": "empty",
+      "records": [],
+      "payload": ""
+    }
+  ],
+  "stands": [
+    {
+      "name": "greater_revision",
+      "one": [
+        "a",
+        "b",
+        2,
+        1
+      ],
+      "other": [
+        "a",
+        "c",
+        1,
+        9
+      ],
+      "stands": [
+        "a",
+        "b",
+        2,
+        1
+      ]
+    },
+    {
+      "name": "greater_revision_joined_over_separate",
+      "one": [
+        "a",
+        null,
+        1,
+        0
+      ],
+      "other": [
+        "a",
+        "b",
+        2,
+        1
+      ],
+      "stands": [
+        "a",
+        "b",
+        2,
+        1
+      ]
+    },
+    {
+      "name": "equal_separate_over_joined",
+      "one": [
+        "a",
+        "b",
+        3,
+        1
+      ],
+      "other": [
+        "a",
+        null,
+        3,
+        0
+      ],
+      "stands": [
+        "a",
+        null,
+        3,
+        0
+      ]
+    },
+    {
+      "name": "equal_smaller_next",
+      "one": [
+        "a",
+        "c",
+        1,
+        1
+      ],
+      "other": [
+        "a",
+        "b",
+        1,
+        9
+      ],
+      "stands": [
+        "a",
+        "b",
+        1,
+        9
+      ]
+    },
+    {
+      "name": "equal_but_the_date",
+      "one": [
+        "a",
+        "b",
+        1,
+        9
+      ],
+      "other": [
+        "a",
+        "b",
+        1,
+        1
+      ],
+      "stands": [
+        "a",
+        "b",
+        1,
+        1
+      ]
+    },
+    {
+      "name": "the_last_number_can_still_be_undone",
+      "one": [
+        "a",
+        "b",
+        4294967295,
+        1
+      ],
+      "other": [
+        "a",
+        null,
+        4294967295,
+        0
+      ],
+      "stands": [
+        "a",
+        null,
+        4294967295,
+        0
+      ]
+    }
+  ],
+  "went_on": [
+    {
+      "name": "a_line",
+      "records": [
+        [
+          "a",
+          "b",
+          1,
+          1
+        ],
+        [
+          "b",
+          "c",
+          1,
+          1
+        ]
+      ],
+      "went_on": {
+        "a": "b",
+        "b": "c"
+      }
+    },
+    {
+      "name": "two_into_one",
+      "records": [
+        [
+          "a",
+          "c",
+          1,
+          1
+        ],
+        [
+          "b",
+          "c",
+          1,
+          1
+        ]
+      ],
+      "went_on": {
+        "a": "c",
+        "b": "c"
+      }
+    },
+    {
+      "name": "separate",
+      "records": [
+        [
+          "a",
+          null,
+          2,
+          0
+        ],
+        [
+          "b",
+          "c",
+          1,
+          1
+        ]
+      ],
+      "went_on": {
+        "b": "c"
+      }
+    },
+    {
+      "name": "a_circle_of_two",
+      "records": [
+        [
+          "a",
+          "b",
+          1,
+          1
+        ],
+        [
+          "b",
+          "a",
+          1,
+          1
+        ]
+      ],
+      "went_on": {
+        "b": "a"
+      }
+    },
+    {
+      "name": "a_circle_of_three",
+      "records": [
+        [
+          "b",
+          "d",
+          1,
+          1
+        ],
+        [
+          "c",
+          "b",
+          1,
+          1
+        ],
+        [
+          "d",
+          "c",
+          1,
+          1
+        ]
+      ],
+      "went_on": {
+        "c": "b",
+        "d": "c"
+      }
+    },
+    {
+      "name": "a_line_into_a_circle",
+      "records": [
+        [
+          "a",
+          "b",
+          1,
+          1
+        ],
+        [
+          "b",
+          "c",
+          1,
+          1
+        ],
+        [
+          "c",
+          "b",
+          1,
+          1
+        ]
+      ],
+      "went_on": {
+        "a": "b",
+        "c": "b"
+      }
+    }
+  ],
+  "take": [
+    {
+      "name": "nothing_new",
+      "held": [
+        [
+          "a",
+          "b",
+          1,
+          1
+        ]
+      ],
+      "received": [
+        [
+          "a",
+          "b",
+          1,
+          1
+        ]
+      ],
+      "after": [
+        [
+          "a",
+          "b",
+          1,
+          1
+        ]
+      ],
+      "answers": false
+    },
+    {
+      "name": "both_empty",
+      "held": [],
+      "received": [],
+      "after": [],
+      "answers": false
+    },
+    {
+      "name": "they_know_more",
+      "held": [],
+      "received": [
+        [
+          "a",
+          "b",
+          1,
+          1
+        ]
+      ],
+      "after": [
+        [
+          "a",
+          "b",
+          1,
+          1
+        ]
+      ],
+      "answers": false
+    },
+    {
+      "name": "they_know_less",
+      "held": [
+        [
+          "a",
+          "b",
+          1,
+          1
+        ]
+      ],
+      "received": [],
+      "after": [
+        [
+          "a",
+          "b",
+          1,
+          1
+        ]
+      ],
+      "answers": true
+    },
+    {
+      "name": "theirs_is_older",
+      "held": [
+        [
+          "a",
+          null,
+          2,
+          0
+        ]
+      ],
+      "received": [
+        [
+          "a",
+          "b",
+          1,
+          1
+        ]
+      ],
+      "after": [
+        [
+          "a",
+          null,
+          2,
+          0
+        ]
+      ],
+      "answers": true
+    },
+    {
+      "name": "each_knows_something",
+      "held": [
+        [
+          "a",
+          "b",
+          1,
+          1
+        ]
+      ],
+      "received": [
+        [
+          "c",
+          "d",
+          1,
+          1
+        ]
+      ],
+      "after": [
+        [
+          "a",
+          "b",
+          1,
+          1
+        ],
+        [
+          "c",
+          "d",
+          1,
+          1
+        ]
+      ],
+      "answers": true
+    }
+  ]
+}
