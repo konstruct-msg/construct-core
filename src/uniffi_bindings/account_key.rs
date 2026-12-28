@@ -1,8 +1,12 @@
 //! The account's key as it crosses the FFI: what the server lists, and what comes of it.
 
 use super::device::{OfferedPeerDevice, PeerDeviceVerdict};
+use super::error::{CryptoError, operation_failed, serialization_failed};
+use crate::crypto::account_key::code::account_code;
 use crate::crypto::account_key::held::{self, NotTaken, Step, Upload};
-use crate::crypto::account_key::trust::{self, Judgement, OfferedKey, OfferedMember, Root};
+use crate::crypto::account_key::trust::{
+    self, Judgement, OfferedKey, OfferedMember, PeerTrust, Root,
+};
 
 /// The phrase over an account key. UDL `dictionary AccountKeyRoot`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,4 +246,31 @@ impl ContactJudgement {
             known,
         }
     }
+}
+
+pub(super) fn read_known(kept: Option<&[u8]>) -> Result<PeerTrust, CryptoError> {
+    kept.map_or(Ok(PeerTrust::default()), PeerTrust::import_cfe)
+        .map_err(|e| serialization_failed("contact account trust", e))
+}
+
+pub(super) fn keep_known(trust: &PeerTrust) -> Result<Vec<u8>, CryptoError> {
+    trust
+        .export_cfe()
+        .map_err(|e| serialization_failed("contact account trust", e))
+}
+
+pub fn contact_account_code(account_id: String, key: OfferedAccountKey) -> Option<String> {
+    account_code(&account_id, &key.view())
+}
+
+pub fn take_checked_contact_key(
+    known: Option<Vec<u8>>,
+    account_id: String,
+    key: OfferedAccountKey,
+    code: String,
+) -> Result<Vec<u8>, CryptoError> {
+    let checked = read_known(known.as_deref())?
+        .check(&account_id, &key.view(), &code)
+        .ok_or_else(|| operation_failed("the code is of another key"))?;
+    keep_known(&checked)
 }

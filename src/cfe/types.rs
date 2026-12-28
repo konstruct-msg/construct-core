@@ -513,6 +513,9 @@ pub struct CfePeerAccountTrustV1 {
     pub key: ByteBuf,
     #[serde(rename = "members")]
     pub members: Vec<CfeAccountMemberV1>,
+    /// Nobody is believed but by this key.
+    #[serde(rename = "alone", default)]
+    pub alone: bool,
     #[serde(rename = "warned")]
     pub warned: Vec<String>,
     /// Empty: none.

@@ -12,11 +12,12 @@
 //! | root | the recovery phrase | this key belongs to this address |
 //!
 //! Whom to believe is decided in [`trust`]; how a device comes by the key and what it does with it,
-//! in [`held`]. The key changes only with the twelve words, and then
+//! in [`held`]; what two people compare to know that they see one key, in [`code`]. The key changes only with the twelve words, and then
 //! its **generation** goes up by one; a lower one is never taken back.
 //!
 //! Decision: `construct-docs/decisions/the-account-key-is-made-passed-and-replaced.md`.
 
+pub mod code;
 pub mod held;
 pub mod trust;
 
@@ -76,6 +77,15 @@ impl AccountKey {
 
     pub fn fingerprint(&self) -> Fingerprint {
         fingerprint(&self.public)
+    }
+
+    /// As the server would list it, with no phrase.
+    pub fn offered(&self) -> trust::OfferedKey<'_> {
+        trust::OfferedKey {
+            generation: self.generation,
+            public: &self.public,
+            root: None,
+        }
     }
 
     /// "This device is mine." The caller has made sure it is ([`trust::judge_own`]); here only that

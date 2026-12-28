@@ -1,10 +1,11 @@
 use super::{named_core, pq_bundle};
 use crate::{
     AccountKeyRefused, AccountKeyRoot, AccountKeyStanding, AccountKeyUpload, AccountKeyVerdict,
-    ContactAccountListing, ContactAlarm, ContactJudgement, DeviceCertKeys, DeviceLinkEvidence,
-    DeviceLinkQr, OfferedAccountDevice, OfferedAccountKey, OfferedPeerDevice, OrchestratorCore,
-    OwnAccountListing, PeerDeviceVerdict, check_approver, create_orchestrator_core_from_keys,
-    device_join_request_qr, new_device_link_secret, read_device_link_qr, recovery_public_key,
+    ContactAccountListing, ContactAlarm, ContactJudgement, CryptoError, DeviceCertKeys,
+    DeviceLinkEvidence, DeviceLinkQr, OfferedAccountDevice, OfferedAccountKey, OfferedPeerDevice,
+    OrchestratorCore, OwnAccountListing, PeerDeviceVerdict, check_approver, contact_account_code,
+    create_orchestrator_core_from_keys, device_join_request_qr, new_device_link_secret,
+    read_device_link_qr, recovery_public_key, take_checked_contact_key,
 };
 use std::sync::Arc;
 
@@ -405,6 +406,51 @@ fn a_contacts_alarm_crosses_the_bridge_once() {
         known: Some(known[1..].to_vec()),
     });
     assert!(judged.is_err());
+}
+
+/// The two compare the code of a key nothing speaks for, and the contact's device is known again.
+/// Mutations: our code is of the listed key and not the held one; `known` is dropped or not kept.
+#[test]
+fn a_checked_code_crosses_the_bridge() {
+    let (before, now) = (App::new(), App::new());
+    let account_of = |app: &App| {
+        let mut server = Server::default();
+        server.list(app, None);
+        let step = || app.core.account_key_step(server.own(app, &[app])).unwrap();
+        let made = step();
+        assert_eq!(app.core.own_account_code(ACCOUNT.into()), None);
+        server.put(app, made.upload.unwrap());
+        app.core.account_key_step(server.own(app, &[app])).unwrap();
+        server
+    };
+    let known = account_of(&before)
+        .contact(None, &[], None, &[&before])
+        .known;
+    let server = account_of(&now);
+    let seen = server.contact(None, &[&before], Some(known), &[&now]);
+    assert_eq!(seen.key, Some(AccountKeyVerdict::Replaced));
+
+    let read_out = now.core.own_account_code(ACCOUNT.into()).unwrap();
+    let key = server.key.clone().unwrap();
+    let shown = contact_account_code(ACCOUNT.into(), key.clone()).unwrap();
+    assert_eq!(shown, read_out);
+    let take = |known: Vec<u8>, code: String| {
+        take_checked_contact_key(Some(known), ACCOUNT.into(), key.clone(), code)
+    };
+    let of_another = before.core.own_account_code(ACCOUNT.into()).unwrap();
+    assert!(matches!(
+        take(seen.known.clone(), of_another),
+        Err(CryptoError::OperationFailed { .. })
+    ));
+    assert!(matches!(
+        take(vec![1], shown.clone()),
+        Err(CryptoError::SerializationFailed { .. })
+    ));
+    let checked = take(seen.known, shown).unwrap();
+    let seen = server.contact(None, &[&before], Some(checked), &[&now]);
+    assert_eq!(seen.key, Some(AccountKeyVerdict::Held));
+    assert_eq!(seen.alarms, []);
+    assert!(matches!(seen.devices[0], PeerDeviceVerdict::Pinned));
 }
 
 /// Mutation: swap two arms.

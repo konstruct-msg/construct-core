@@ -127,6 +127,11 @@ impl Orchestrator {
             .sign_account_key_with_phrase(mnemonic, &listing.account(&[]))
     }
 
+    /// The code of the key this device holds, never of what the server says it is.
+    pub fn own_account_code(&self, account_id: &str) -> Option<String> {
+        self.lifecycle.keys().account_code(account_id)
+    }
+
     /// See `judge_contact`. Each device the platform trusts is held to the hybrid key pinned for it
     /// here, as in `judge_peer_devices`.
     pub fn judge_contact_account(&self, listing: &ContactListing<'_>) -> Judgement {
