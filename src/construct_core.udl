@@ -441,6 +441,57 @@ enum DeviceRefusalKind {
     "NotFound",
 };
 
+/// What a send is for; every send names one (`AccountSuspension.allows`).
+enum OutgoingKind {
+    /// What a person says or shows to another: a message with anything in it, a forward, an edit, a
+    /// reaction, a profile, a request to connect, a copy of a message still owed to a device.
+    "Words",
+    /// Beginning a call or answering one. Ask before an incoming call rings.
+    "Call",
+    /// Deleting one's own message for the other side.
+    "TakeBack",
+    /// So that the account goes on receiving, or to end what was begun: receipts, an answer to a
+    /// message that did not open and the message sent again for one, the contact card, a
+    /// heartbeat, hanging up or declining.
+    "Upkeep",
+    /// To the account's own devices.
+    "OwnDevices",
+};
+
+/// Whether the operator suspended this account, and what it may still send, one rule for every
+/// client (construct-rules `account::suspension`,
+/// decisions/a-ban-closes-every-door-that-knows-the-account.md). The server refuses what reaches
+/// another person, except a sealed send: it names no account, so the client closes that door. The
+/// platform keeps `to_bytes` with the account's other state and wipes it with the account. Ask
+/// `SentinelService.GetTrustStatus` each time the message stream opens: an account that only writes
+/// in chats already begun is never refused, and nothing else lifts a suspension. Since 0.135.
+interface AccountSuspension {
+    /// Not suspended.
+    constructor();
+
+    /// As it was kept. Bytes that do not read are "not suspended" (the reason is logged).
+    [Name=from_bytes]
+    constructor(bytes kept);
+
+    /// A call was refused: the gRPC status code and the first value of the
+    /// `construct-account-refusal` trailer. Whether the refusal says the account is suspended:
+    /// show that, not "try again later". Never the status text, and neither renew the session nor
+    /// erase anything over it.
+    boolean refused(u32 status_code, string? trailer);
+
+    /// `GetTrustStatus` answered with this `trust_level`. Whether the state changed. Not called
+    /// when the call failed.
+    boolean trust_level(i32 level);
+
+    /// Whether this may be sent now. False: a message is failed, not queued; for `Words` the input
+    /// field gives way to why, and where to write.
+    boolean allows(OutgoingKind outgoing);
+
+    /// The state to keep.
+    [Throws=CryptoError]
+    bytes to_bytes();
+};
+
 /// How a transcript's day header names its day.
 [Remote]
 enum TranscriptDayLabel {
