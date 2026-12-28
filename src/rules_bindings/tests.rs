@@ -78,7 +78,14 @@ fn linking_crosses_the_bridge() {
             })
     );
     let hybrid = vec![8u8; 64];
-    let request = device_join_request_qr(identity.clone(), hybrid.clone(), s("n"), s("p")).unwrap();
+    let request = device_join_request_qr(
+        identity.clone(),
+        hybrid.clone(),
+        secret.clone(),
+        s("n"),
+        s("p"),
+    )
+    .unwrap();
     assert!(
         read_device_link_qr(request)
             == Some(DeviceLinkQr::JoinRequest {
@@ -87,6 +94,7 @@ fn linking_crosses_the_bridge() {
                 fingerprint: Some(
                     crate::history::discovery::qr_fingerprint(&identity, &hybrid).into()
                 ),
+                secret: Some(secret.clone()),
                 name: s("n"),
                 platform: s("p"),
             })
@@ -96,7 +104,12 @@ fn linking_crosses_the_bridge() {
         let short = vec![1u8; short];
         assert!(device_link_offer_qr(s("t"), None, short.clone()).is_err());
         assert!(device_link_offer_qr(s("t"), Some(short.clone()), secret.clone()).is_err());
-        assert!(device_join_request_qr(short, hybrid.clone(), s("n"), s("p")).is_err());
+        for (identity, secret) in [(&short, &secret), (&identity, &short)] {
+            let (identity, secret) = (identity.clone(), secret.clone());
+            assert!(
+                device_join_request_qr(identity, hybrid.clone(), secret, s("n"), s("p")).is_err()
+            );
+        }
     }
     assert_eq!(device_sign_in_message(s("id"), 12), b"id12".to_vec());
 

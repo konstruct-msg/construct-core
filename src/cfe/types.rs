@@ -11,10 +11,14 @@ pub enum CfeMessageType {
     OtpkBundle = 0x03,
     // 0x04 was a registration bundle nothing ever wrote. Do not reuse the number.
     OrchestratorState = 0x05,
-    /// The account's own key (`CfeAccountKeyV1`): secret, the same on every device of the account.
+    /// The account's own key as one of our devices hands it to another (`CfeAccountKeyHandedV1`).
+    /// Secret; it travels inside a session between the two.
     AccountKey = 0x06,
     /// What a contact's account is believed by (`CfePeerAccountTrustV1`). Public values only.
     PeerAccountTrust = 0x07,
+    /// The account key as a device keeps it, with one the server has not confirmed
+    /// (`CfeAccountKeyringV1`).
+    AccountKeyring = 0x08,
 
     // Post-Quantum
     /// The core's ML-KEM-1024 prekeys (`CfeKyberPrekeysV1`). Reserved since the start and
@@ -68,6 +72,7 @@ impl CfeMessageType {
             0x05 => Self::OrchestratorState,
             0x06 => Self::AccountKey,
             0x07 => Self::PeerAccountTrust,
+            0x08 => Self::AccountKeyring,
             0x20 => Self::KyberPrivateKeys,
             0x44 => Self::MlsStore,
             0x60 => Self::MailboxGapNotice,
@@ -451,7 +456,20 @@ pub struct CfeOtpkBundleV1 {
 
 // ── The account key ───────────────────────────────────────────────────────────
 
-/// `crypto::account_key::AccountKey`. msg_type = `AccountKey` (0x06).
+/// `crypto::account_key::held::Keyring::answer`. msg_type = `AccountKey` (0x06).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CfeAccountKeyHandedV1 {
+    #[serde(rename = "gen")]
+    pub generation: u32,
+    /// Ed25519 seed (32) ‖ ML-DSA-65 seed (32).
+    #[serde(rename = "seeds")]
+    pub seeds: SecretBytes,
+    /// The account's address, when the device that hands the key knows it.
+    #[serde(rename = "addr", default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<ByteBuf>,
+}
+
+/// One `crypto::account_key::AccountKey` of a `CfeAccountKeyringV1`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CfeAccountKeyV1 {
     #[serde(rename = "gen")]
@@ -459,6 +477,17 @@ pub struct CfeAccountKeyV1 {
     /// Ed25519 seed (32) ‖ ML-DSA-65 seed (32).
     #[serde(rename = "seeds")]
     pub seeds: SecretBytes,
+}
+
+/// `crypto::account_key::held::Keyring`. msg_type = `AccountKeyring` (0x08).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CfeAccountKeyringV1 {
+    /// The key the server listed as the account's.
+    #[serde(rename = "held", default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<CfeAccountKeyV1>,
+    /// Made here, not listed by the server yet.
+    #[serde(rename = "pending", default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<CfeAccountKeyV1>,
 }
 
 /// A device an account key signed, and the SHA-256 of its hybrid key.
@@ -703,6 +732,7 @@ mod tests {
             (0x05, OrchestratorState),
             (0x06, AccountKey),
             (0x07, PeerAccountTrust),
+            (0x08, AccountKeyring),
             (0x20, KyberPrivateKeys),
             (0x44, MlsStore),
             (0x60, MailboxGapNotice),

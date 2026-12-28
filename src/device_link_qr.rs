@@ -6,9 +6,10 @@
 //!   under (construct-docs `decisions/devices-of-an-account-sign-each-other.md`); it never goes to
 //!   the server.
 //! - Flow B, shown by the new device:
-//!   `konstruct://link-to-me?id=<device id>&pubkey=<base64>&fp=<hex>&name=…&platform=…` — `fp`
-//!   names the new device's keys, the hybrid one included; the account's device vouches for exactly
-//!   those.
+//!   `konstruct://link-to-me?id=<device id>&pubkey=<base64>&fp=<hex>&s=<hex>&name=…&platform=…` —
+//!   `fp` names the new device's keys, the hybrid one included; the account's device vouches for
+//!   exactly those. `s` is a secret as in Flow A, the other way: the account's device proves *its*
+//!   keys under it, and the new device knows who let it in (`history::trust::approver`).
 //! - The check code, shown by any device of the account: `konstruct://check?id=<device id>&fp=<hex>`
 //!   — the device that scans it believes its history from then on (`history::trust::check`). It is
 //!   public: it lets nobody in.
@@ -36,11 +37,13 @@ pub enum LinkQr {
         fingerprint: Option<[u8; 32]>,
         secret: Option<[u8; 32]>,
     },
-    /// Flow B. Without `fingerprint` the device is let in, unvouched.
+    /// Flow B. Without `fingerprint` the device is let in, unvouched; without `secret`, from an
+    /// older build, there is nothing to prove ours under.
     JoinRequest {
         device_id: String,
         identity_public: [u8; 32],
         fingerprint: Option<[u8; 32]>,
+        secret: Option<[u8; 32]>,
         name: String,
         platform: String,
     },
@@ -62,14 +65,16 @@ pub fn offer(token: &str, fingerprint: Option<&[u8; 32]>, secret: &[u8; 32]) -> 
 pub fn join_request(
     identity_public: &[u8; 32],
     hybrid_public: &[u8],
+    secret: &[u8; 32],
     name: &str,
     platform: &str,
 ) -> String {
     format!(
-        "{JOIN_REQUEST}id={}&pubkey={}&fp={}&name={}&platform={}",
+        "{JOIN_REQUEST}id={}&pubkey={}&fp={}&s={}&name={}&platform={}",
         derive_device_id(identity_public),
         escape(&STANDARD.encode(identity_public)),
         hex::encode(qr_fingerprint(identity_public, hybrid_public)),
+        hex::encode(secret),
         escape(name),
         escape(platform),
     )
@@ -123,6 +128,7 @@ pub fn read(text: &str) -> Option<LinkQr> {
         device_id,
         identity_public,
         fingerprint: value(query, "fp").and_then(hex32),
+        secret: value(query, "s").and_then(hex32),
         name: value(query, "name")?,
         platform: value(query, "platform")?,
     })
@@ -198,7 +204,7 @@ mod tests {
 
     type Key = [u8; 32];
     type Offered = (String, Option<Key>, Option<Key>);
-    type Requested = (String, Key, Option<Key>, String, String);
+    type Requested = (String, Key, Option<Key>, Option<Key>, String, String);
 
     fn offered(text: &str) -> Option<Offered> {
         match read(text)? {
@@ -217,9 +223,17 @@ mod tests {
                 device_id,
                 identity_public,
                 fingerprint,
+                secret,
                 name,
                 platform,
-            } => Some((device_id, identity_public, fingerprint, name, platform)),
+            } => Some((
+                device_id,
+                identity_public,
+                fingerprint,
+                secret,
+                name,
+                platform,
+            )),
             LinkQr::Offer { .. } => None,
         }
     }
@@ -244,9 +258,9 @@ mod tests {
         let id = derive_device_id(&identity());
         let print = hex::encode(qr_fingerprint(&identity(), &hybrid));
         assert_eq!(
-            join_request(&identity(), &hybrid, "Max's Mac М", "android"),
+            join_request(&identity(), &hybrid, &secret(), "Max's Mac М", "android"),
             format!(
-                "konstruct://link-to-me?id={id}&pubkey={}%2B%2F8%3D&fp={print}&name=Max%27s%20Mac%20%D0%9C&platform=android",
+                "konstruct://link-to-me?id={id}&pubkey={}%2B%2F8%3D&fp={print}&s={SECRET}&name=Max%27s%20Mac%20%D0%9C&platform=android",
                 "%2B%2F%2B%2F".repeat(10)
             )
         );
@@ -271,13 +285,14 @@ mod tests {
     #[test]
     fn a_name_survives_the_trip() {
         for name in ["Pixel & Co", "a+b=c 100%", "100%25", "Максим’s", ""] {
-            let text = join_request(&identity(), &[7; 64], name, "ios");
+            let text = join_request(&identity(), &[7; 64], &secret(), name, "ios");
             assert_eq!(
                 requested(&text),
                 Some((
                     derive_device_id(&identity()),
                     identity(),
                     Some(qr_fingerprint(&identity(), &[7; 64])),
+                    Some(secret()),
                     name.into(),
                     "ios".into()
                 ))
@@ -291,8 +306,11 @@ mod tests {
         let id = derive_device_id(&identity());
         let key = STANDARD.encode(identity());
         let text = format!("konstruct://link-to-me?id={id}&pubkey={key}&name=5%&platform=ios");
-        let (_, got, fingerprint, name, _) = requested(&text).unwrap();
-        assert_eq!((got, fingerprint, name.as_str()), (identity(), None, "5%"));
+        let (_, got, fingerprint, secret, name, _) = requested(&text).unwrap();
+        assert_eq!(
+            (got, fingerprint, secret, name.as_str()),
+            (identity(), None, None, "5%")
+        );
     }
 
     /// Mutations that redden it: take a shorter key; read non-hex as zero.
@@ -347,7 +365,7 @@ mod tests {
         );
         assert!(read(&text).is_none());
         for other in [
-            join_request(&identity(), &hybrid, "a", "ios"),
+            join_request(&identity(), &hybrid, &secret(), "a", "ios"),
             offer("t", Some(&fp()), &secret()),
             format!("konstruct://check?id={id}"),
             format!("konstruct://check?id=&fp={print}"),
@@ -361,7 +379,7 @@ mod tests {
     /// The approver pins this key under this id. Mutation that reddens it: take any id.
     #[test]
     fn an_id_that_is_not_the_keys_own_is_refused() {
-        let text = join_request(&identity(), &[7; 64], "a", "ios");
+        let text = join_request(&identity(), &[7; 64], &secret(), "a", "ios");
         let other = derive_device_id(&[1; 32]);
         let swapped = text.replace(&derive_device_id(&identity()), &other);
         assert!(read(&text).is_some());

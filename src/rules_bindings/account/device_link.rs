@@ -35,6 +35,7 @@ pub enum DeviceLinkQr {
         device_id: String,
         identity_public: Vec<u8>,
         fingerprint: Option<Vec<u8>>,
+        secret: Option<Vec<u8>>,
         name: String,
         platform: String,
     },
@@ -56,6 +57,7 @@ pub fn device_link_offer_qr(
 pub fn device_join_request_qr(
     identity_public: Vec<u8>,
     hybrid_public: Vec<u8>,
+    secret: Vec<u8>,
     name: String,
     platform: String,
 ) -> Result<String, CryptoError> {
@@ -63,6 +65,7 @@ pub fn device_join_request_qr(
     Ok(device_link_qr::join_request(
         identity_public,
         &hybrid_public,
+        key32(&secret)?,
         &name,
         &platform,
     ))
@@ -83,12 +86,14 @@ pub fn read_device_link_qr(text: String) -> Option<DeviceLinkQr> {
             device_id,
             identity_public,
             fingerprint,
+            secret,
             name,
             platform,
         } => DeviceLinkQr::JoinRequest {
             device_id,
             identity_public: identity_public.into(),
             fingerprint: fingerprint.map(Into::into),
+            secret: secret.map(Into::into),
             name,
             platform,
         },

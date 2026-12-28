@@ -8,10 +8,15 @@
 //! only, from the device that linked to the one it linked, so a device linked through a second one
 //! refuses the first until it is shown its code (TODO 465).
 
-use crate::crypto::device_certificate::{DeviceVerdict, OfferedDevice};
+#[cfg(feature = "store")]
+use crate::crypto::device_certificate::DeviceVerdict;
+use crate::crypto::device_certificate::{
+    LinkEvidence, OfferedDevice, TrustedDevice, evidence_holds, hybrid_pin,
+};
 
 use super::HistoryFailure;
 use super::discovery::qr_fingerprint;
+#[cfg(feature = "store")]
 use super::frames::KnownKeys;
 use super::pins::Pins;
 use super::session::DeviceKeys;
@@ -24,6 +29,7 @@ use crate::device_link_qr::CheckCode;
 ///
 /// A device that is neither pinned nor vouched for gets the held pins, and the frame check refuses
 /// it by those: `QrPinMismatch` against other devices, `QrPinAbsent` against none.
+#[cfg(feature = "store")]
 pub(super) fn believe(
     keys: &dyn DeviceKeys,
     device: &str,
@@ -33,16 +39,9 @@ pub(super) fn believe(
     let Some(at) = account.iter().position(|d| d.device_id == device) else {
         return Ok(None);
     };
-    let fingerprint =
-        |d: &OfferedDevice<'_>| qr_fingerprint(d.keys.identity_public, d.keys.hybrid_public);
-    let own = qr_fingerprint(&keys.identity_public()?, &keys.hybrid_public()?);
-    let trusted: Vec<String> = account
-        .iter()
-        .filter(|d| {
-            let shown = fingerprint(d);
-            shown == own || held.names(&shown)
-        })
-        .map(|d| d.device_id.to_owned())
+    let trusted: Vec<String> = named(keys, account, held)?
+        .into_iter()
+        .map(|d| d.device_id)
         .collect();
     // A certificate and nothing else: with nobody trusted the judge calls every device the first
     // of its account, and that is the directory's word again.
@@ -61,6 +60,34 @@ pub(super) fn believe(
         held.clone()
     };
     Ok(Some((known, pin)))
+}
+
+fn fingerprint(device: &OfferedDevice<'_>) -> [u8; 32] {
+    qr_fingerprint(device.keys.identity_public, device.keys.hybrid_public)
+}
+
+/// The devices of `account` a code named to this one, and this one: where the certificates start.
+/// Each with the hybrid key it is listed with, which is the one the code named.
+///
+/// # Errors
+/// This device's own keys are not at hand.
+pub fn named(
+    keys: &dyn DeviceKeys,
+    account: &[OfferedDevice<'_>],
+    held: &Pins,
+) -> Result<Vec<TrustedDevice>, HistoryFailure> {
+    let own = qr_fingerprint(&keys.identity_public()?, &keys.hybrid_public()?);
+    Ok(account
+        .iter()
+        .filter(|device| {
+            let shown = fingerprint(device);
+            shown == own || held.names(&shown)
+        })
+        .map(|device| TrustedDevice {
+            device_id: device.device_id.to_owned(),
+            hybrid_pin: Some(hybrid_pin(device.keys.hybrid_public)),
+        })
+        .collect())
 }
 
 /// What a check code another device showed comes to.
@@ -93,12 +120,30 @@ pub fn check(
     let Some(listed) = account.iter().find(|d| d.device_id == code.device_id) else {
         return Ok(Checked::NotListed);
     };
-    let fingerprint = qr_fingerprint(listed.keys.identity_public, listed.keys.hybrid_public);
-    Ok(if fingerprint == code.fingerprint {
+    let listed = fingerprint(listed);
+    Ok(if listed == code.fingerprint {
         Checked::Known {
-            pins: held.with(fingerprint),
+            pins: held.with(listed),
         }
     } else {
         Checked::OtherKeys
     })
+}
+
+/// Our own code let us in (Flow B), and the device that scanned it answered the secret in it with
+/// `proof` over its keys: which one of `account` it was. Without this the new device knew its
+/// approver by the directory alone.
+///
+/// `None`: no device listed made the proof. The server withheld it, or answers for the approver.
+pub fn approver(
+    secret: &[u8],
+    proof: &[u8],
+    account: &[OfferedDevice<'_>],
+    held: Pins,
+) -> Option<Vec<[u8; 32]>> {
+    let evidence = LinkEvidence::QrSecret { secret, proof };
+    let device = account
+        .iter()
+        .find(|d| evidence_holds(&d.keys, &evidence))?;
+    Some(held.with(fingerprint(device)))
 }

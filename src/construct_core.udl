@@ -136,14 +136,20 @@ namespace construct_core {
     [Throws=CryptoError]
     string device_link_offer_qr(string token, bytes? fingerprint, bytes secret);
     /// The Flow B code of the device that holds these keys: its id and fingerprint follow from them.
-    /// InvalidKeyData unless `identity_public` is 32 bytes.
+    /// `secret`: `new_device_link_secret`, kept until `check_approver`. InvalidKeyData unless
+    /// `identity_public` and `secret` are 32 bytes.
     [Throws=CryptoError]
-    string device_join_request_qr(bytes identity_public, bytes hybrid_public, string name, string platform);
+    string device_join_request_qr(bytes identity_public, bytes hybrid_public, bytes secret, string name, string platform);
     /// The link code in a scanned or opened text; null when it is not one.
     DeviceLinkQr? read_device_link_qr(string text);
     /// The check code in a scanned text (`device_check_qr`); null when it is not one. Then fetch our
     /// account's devices and call `check_own_device`.
     DeviceCheckCode? read_device_check_qr(string text);
+    /// Flow B, on the new device: our link QR carried `secret`, and the device that let us in answered
+    /// with `proof`. `account`: every device the directory lists for us now. The pins to keep, that
+    /// device among them; null when no device listed made the proof: keep the pins there are, and
+    /// have the person compare a check code.
+    bytes? check_approver(bytes secret, bytes proof, sequence<OfferedPeerDevice> account, bytes? pins);
 
     /// The recipient's devices the answers to one message's copies name
     /// (`recipient_active_devices`), the last that names any winning, sorted; empty when none did.
@@ -953,8 +959,9 @@ interface DeviceLinkQr {
     /// unvouched.
     Offer(string token, bytes? fingerprint, bytes? secret);
     /// Flow B, shown by the new device; `device_id` is the one of `identity_public`.
-    /// `fingerprint` null: it is let in, unvouched.
-    JoinRequest(string device_id, bytes identity_public, bytes? fingerprint, string name, string platform);
+    /// `fingerprint` null: it is let in, unvouched. `secret`: approve with `device_link_key_proof`
+    /// over it, so the new device knows who let it in; null: an older code.
+    JoinRequest(string device_id, bytes identity_public, bytes? fingerprint, bytes? secret, string name, string platform);
 };
 
 /// What a device waiting to be let in does now.
@@ -1874,6 +1881,10 @@ interface ControlType {
     ContactCard();
     Profile();
     ReadSync();
+    /// The account key from a device of ours: `take_account_key`. From anybody else it is refused there.
+    AccountKey();
+    /// A device asks for the key its body names: `answer_account_key_request`.
+    AccountKeyRequest();
     /// A number from the silent range (128 up) this build does not know: from a newer version. Drop it.
     Unknown(u8 number);
 };
@@ -2413,13 +2424,54 @@ interface OrchestratorCore {
     [Throws=DeviceCertError]
     bytes issue_device_certificate(DeviceCertKeys subject, DeviceLinkEvidence evidence);
 
-    /// Flow A, on the new device: the answer to the secret in the old device's QR.
+    /// The answer to the secret in the other device's link QR, over our keys: Flow A on the new
+    /// device, Flow B on the one that lets it in.
     [Throws=DeviceCertError]
     bytes device_link_key_proof(bytes secret);
 
     /// One verdict per offered device, in order. `trusted_device_ids`: the devices of the same
     /// account this client already trusts; `offered`: what the server lists for it now.
     sequence<PeerDeviceVerdict> judge_peer_devices(sequence<string> trusted_device_ids, sequence<OfferedPeerDevice> offered);
+
+    // ── The account key (decisions/the-account-key-is-made-passed-and-replaced.md) ──
+    // One key for the account, held by each of its devices. Every answer below is to what the server
+    // lists for the account now: fetch it, ask, act. No timer; a lost step comes again with the next
+    // listing. `keyring` is secret, is kept where the device's keys are, and is saved before anything
+    // that came with it is sent.
+
+    /// The keyring saved last, at launch.
+    [Throws=CryptoError]
+    void import_account_keyring(bytes keyring);
+
+    /// What this device does about the account key now. At launch, after a link, after an upload the
+    /// server took, and when our device list changes.
+    [Throws=CryptoError]
+    AccountKeyStep account_key_step(OwnAccountListing account);
+
+    /// A device of ours handed the key over (`ControlType.AccountKey`). Then `account_key_step`.
+    [Throws=AccountKeyRefused]
+    AccountKeyTaken take_account_key(OwnAccountListing account, string from_device_id, bytes body);
+
+    /// A device asks for the key (`ControlType.AccountKeyRequest`). The body to send it as
+    /// `AccountKey`; null: it is not answered.
+    bytes? answer_account_key_request(OwnAccountListing account, string to_device_id, bytes request);
+
+    /// A new key by the twelve words: a device was lost or stolen. `staying_device_ids` and this one
+    /// are the account's from then on, and the server takes the rest off with the same request.
+    /// OperationFailed: other words, no `address` known, or a device nothing says is ours.
+    [Throws=CryptoError]
+    AccountKeyReplacement replace_account_key(OwnAccountListing account, string mnemonic, sequence<string> staying_device_ids);
+
+    /// The words are at hand: the phrase over the key we hold. Null: the server has it, or lists
+    /// another key than ours.
+    [Throws=CryptoError]
+    AccountKeyUpload? sign_account_key_with_phrase(OwnAccountListing account, string mnemonic);
+
+    /// Whom of a contact's devices to believe, by their account's key where there is one. Takes the
+    /// place of `judge_peer_devices`. SerializationFailed: `known` is damaged; it is not judged as if
+    /// nothing were known.
+    [Throws=CryptoError]
+    ContactJudgement judge_contact_account(ContactAccountListing contact);
 
     // ── Operations with this device's own keys ───────────────────────────────
     // The platform asks for the operation, never for the key. Each replaced a platform reading
@@ -3074,6 +3126,159 @@ interface PeerDeviceVerdict {
     KeyChanged();
     /// The bundle does not hold together.
     Invalid();
+};
+
+/// The recovery phrase over an account key.
+dictionary AccountKeyRoot {
+    bytes recovery_public;
+    bytes signature;
+};
+
+/// The account key the server gives for an account.
+dictionary OfferedAccountKey {
+    u32 generation;
+    bytes public_key;
+    AccountKeyRoot? root;
+};
+
+/// A device the server lists, with both signatures that tie it to the account key.
+dictionary OfferedAccountDevice {
+    OfferedPeerDevice device;
+    bytes? signed_by_account;
+    bytes? signs_account;
+};
+
+/// Our account as the server lists it now, and what this device keeps about it.
+dictionary OwnAccountListing {
+    string account_id;
+    /// Our address: from the words, or from `AccountKeyTaken.address`. Never what the server says it
+    /// is; null when neither brought it.
+    bytes? address;
+    OfferedAccountKey? key;
+    /// Every device listed, this one included.
+    sequence<OfferedAccountDevice> devices;
+    /// As `check_own_device` takes them.
+    bytes? pins;
+};
+
+enum AccountKeyStanding {
+    /// It holds the account's key.
+    "Held",
+    /// It made the first one; the server does not list it yet.
+    "Made",
+    /// The account has a key this device does not hold: it asks the devices in `ask`.
+    "Waiting",
+    /// The account has no key, and this device cannot make one before the person compares a code with
+    /// each device in `unknown`.
+    "NeedsCheck",
+    /// The server lists no key, or another one, where this device holds the account's, and no phrase
+    /// speaks for the change. Tell the person.
+    "Disputed",
+    /// The server does not list this device with its keys yet.
+    "NotListed",
+};
+
+dictionary AccountKeySignature {
+    string device_id;
+    bytes signature;
+};
+
+/// What the server is given about the key. Nothing in it is secret.
+dictionary AccountKeyUpload {
+    u32 generation;
+    bytes public_key;
+    AccountKeyRoot? root;
+    /// The key over each device. In a replacement, exactly the devices that stay.
+    sequence<AccountKeySignature> devices;
+    /// This device over the key.
+    bytes? membership;
+};
+
+dictionary AccountKeyStep {
+    AccountKeyStanding standing;
+    /// Save it before the upload.
+    bytes keyring;
+    AccountKeyUpload? upload;
+    /// The devices to ask for the key, each with `request` as the body (`AccountKeyRequest`).
+    sequence<string> ask;
+    bytes? request;
+    /// Listed for our account, and nothing says they are ours: the person compares their code
+    /// (`check_own_device`), or takes them off.
+    sequence<string> unknown;
+};
+
+dictionary AccountKeyTaken {
+    bytes keyring;
+    /// Our address, when the device handed it over too: keep it if none is known.
+    bytes? address;
+};
+
+dictionary AccountKeyReplacement {
+    /// Save it before the upload: with the key taken by the server and held by nobody, only the
+    /// words would help again.
+    bytes keyring;
+    AccountKeyUpload upload;
+};
+
+[Error]
+enum AccountKeyRefused {
+    "Malformed",
+    /// Not the key the server lists for the account now: fetch the listing and ask again.
+    "NotTheAccounts",
+    /// Neither a device we believe nor the phrase speaks for it.
+    "Unproven",
+    /// It could not be written down.
+    "NotKept",
+};
+
+/// What the server gives for a contact's account, and what this device keeps about them.
+dictionary ContactAccountListing {
+    string account_id;
+    /// Their address, from an invite or a contact card.
+    bytes? address;
+    OfferedAccountKey? key;
+    sequence<OfferedAccountDevice> devices;
+    /// The devices of the account this client already trusts.
+    sequence<string> trusted_device_ids;
+    /// `ContactJudgement.known` from the last time; null the first time.
+    bytes? known;
+};
+
+[Enum]
+interface AccountKeyVerdict {
+    /// The one known.
+    Held();
+    /// Nothing at all was known about the account: trusted on first use.
+    FirstOfAccount();
+    VouchedByDevice(string by);
+    VouchedByPhrase();
+    /// Another key than before, by the phrase: the person restored the account or gave up a device.
+    /// A calm line in the chat.
+    Restored();
+    /// Not taken, for now: nothing known speaks for it. The devices are judged by certificates.
+    Unproven();
+    /// Not taken: another key, and nobody known speaks for it. In `alarms` the first time.
+    Replaced();
+    /// Not taken: older than the one known.
+    Outdated();
+    Malformed();
+};
+
+/// To tell the person, once each.
+[Enum]
+interface ContactAlarm {
+    Device(string device_id);
+    AccountKey();
+};
+
+dictionary ContactJudgement {
+    /// Null: the server gave no key.
+    AccountKeyVerdict? key;
+    /// One per offered device, in order.
+    sequence<PeerDeviceVerdict> devices;
+    sequence<ContactAlarm> alarms;
+    /// Keep it once the alarms are shown: it counts them as raised.
+    bytes known;
 };
 
 [Error]

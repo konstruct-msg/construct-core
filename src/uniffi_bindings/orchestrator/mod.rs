@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::error::CryptoError;
 use super::keys::keys_from_record;
 
+mod account_key;
 mod delivery;
 mod device_keys;
 mod events;

@@ -341,7 +341,12 @@ fn vouching_device(
         .map(|(_, member)| member.device.device_id.to_owned())
 }
 
-fn root_holds(account_id: &str, key: &OfferedKey<'_>, root: &Root<'_>, address: &[u8]) -> bool {
+pub(super) fn root_holds(
+    account_id: &str,
+    key: &OfferedKey<'_>,
+    root: &Root<'_>,
+    address: &[u8],
+) -> bool {
     root.recovery_public.get(..32) == Some(address)
         && super::root_message(account_id, key.generation, key.public)
             .and_then(|m| hybrid_signature::verify(root.recovery_public, &m, root.signature))
@@ -389,7 +394,10 @@ fn anchors(trusted: &[TrustedDevice], trust: &PeerTrust) -> Vec<TrustedDevice> {
 
 /// [`device_certificate::judge`] where believing nobody means nobody is believed, not that the
 /// account is new.
-fn by_chain(anchors: &[TrustedDevice], devices: &[OfferedDevice<'_>]) -> Vec<DeviceVerdict> {
+pub(super) fn by_chain(
+    anchors: &[TrustedDevice],
+    devices: &[OfferedDevice<'_>],
+) -> Vec<DeviceVerdict> {
     let mut verdicts = device_certificate::judge(anchors, devices);
     for verdict in &mut verdicts {
         if *verdict == DeviceVerdict::FirstOfAccount {

@@ -161,15 +161,19 @@ impl Orchestrator {
         trusted_device_ids: &[String],
         offered: &[crate::crypto::device_certificate::OfferedDevice<'_>],
     ) -> Vec<crate::crypto::device_certificate::DeviceVerdict> {
-        use crate::crypto::device_certificate::{TrustedDevice, judge};
-        let trusted: Vec<TrustedDevice> = trusted_device_ids
-            .iter()
-            .map(|id| TrustedDevice {
+        crate::crypto::device_certificate::judge(&self.trusted_devices(trusted_device_ids), offered)
+    }
+
+    pub(super) fn trusted_devices(
+        &self,
+        ids: &[String],
+    ) -> Vec<crate::crypto::device_certificate::TrustedDevice> {
+        ids.iter()
+            .map(|id| crate::crypto::device_certificate::TrustedDevice {
                 device_id: id.clone(),
                 hybrid_pin: self.lifecycle.pinned_hybrid_identity(id).copied(),
             })
-            .collect();
-        judge(&trusted, offered)
+            .collect()
     }
 
     /// Build the canonical X3DH prekey signature message (used for both

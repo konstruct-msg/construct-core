@@ -1,9 +1,14 @@
 use super::trust::*;
 use super::*;
+use crate::cfe::{
+    self, CfeAccountKeyHandedV1, CfeAccountKeyV1, CfeAccountKeyringV1, CfeMessageType,
+};
 use crate::crypto::device_certificate::tests::TestDevice;
 use crate::crypto::device_certificate::{DeviceVerdict, OfferedDevice, TrustedDevice};
 use crate::device_id::derive_device_id_bytes;
 use sha2::{Digest, Sha256};
+
+mod held;
 
 const ACCOUNT: &str = "14f28d31-0000-4000-8000-000000000001";
 const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon \
@@ -741,22 +746,14 @@ fn a_new_key_is_random_and_of_the_generation_asked_for() {
 }
 
 #[test]
-fn the_key_reads_back_as_it_was_written() {
-    let own = key(3, 7);
-    let back = AccountKey::import_cfe(&own.export_cfe().unwrap()).unwrap();
-    assert_eq!(back.generation(), 3);
-    assert_eq!(back.public(), own.public());
-
-    let written = |generation, len| {
-        let seeds = SecretBytes::new(vec![7; len]);
-        let record = CfeAccountKeyV1 { generation, seeds };
-        cfe::encode(CfeMessageType::AccountKey, &record).unwrap()
-    };
-    assert!(AccountKey::import_cfe(&written(1, 64)).is_ok());
+fn a_key_is_whole_seeds_of_a_generation() {
+    let read = |generation, len| AccountKey::from_seeds(generation, SecretBytes::new(vec![7; len]));
+    assert_eq!(read(3, 64).unwrap().public(), key(3, 7).public());
     for (generation, len) in [(0, 64), (1, 32), (1, 63), (1, 96)] {
-        assert!(AccountKey::import_cfe(&written(generation, len)).is_err());
+        assert!(read(generation, len).is_err());
     }
-    assert_eq!(format!("{own:?}"), "AccountKey(generation 3)");
+    // Never the seeds in a log line.
+    assert_eq!(format!("{:?}", key(3, 7)), "AccountKey(generation 3)");
 }
 
 /// What a contact is believed by is kept, or refused whole: half of it would let a key pass for the
@@ -805,6 +802,12 @@ fn pinned_vectors() {
     let signed = root(&own, PHRASE);
     let hash = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
     let id = derive_device_id_bytes(&phone.identity);
+    // What one device hands another: `Keyring::answer`.
+    let handed = CfeAccountKeyHandedV1 {
+        generation: 1,
+        seeds: SecretBytes::new(vec![7; SEEDS_LEN]),
+        address: Some(vec![9; 32].into()),
+    };
     let got = [
         hash(own.public()),
         hex::encode(own.fingerprint()),
@@ -814,7 +817,7 @@ fn pinned_vectors() {
         hash(listed.signed_by_account.as_deref().unwrap()),
         hash(listed.signs_account.as_deref().unwrap()),
         hash(&signed.signature),
-        hex::encode(own.export_cfe().unwrap()),
+        hex::encode(cfe::encode(CfeMessageType::AccountKey, &handed).unwrap()),
     ];
     assert_eq!(
         got,
@@ -828,8 +831,9 @@ fn pinned_vectors() {
             "017f27403cae762b763ec3dc38fb381f1f44276c859dde4d3b996738bcb98f78",
             "ac0de6c1929d091e626525ef5b1d1c3b72b99d66a9821d3238e572e4f627c769",
             &format!(
-                "43460106000000004e0000006ec6e94782a367656e01a57365656473c440{}",
-                "07".repeat(SEEDS_LEN)
+                "4346010600000000750000007522443f83a367656e01a57365656473c440{}a461646472c420{}",
+                "07".repeat(SEEDS_LEN),
+                "09".repeat(32)
             )
         ]
     );

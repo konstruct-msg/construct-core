@@ -28,7 +28,6 @@ pub mod pins;
 pub mod project;
 pub mod records;
 pub mod session;
-#[cfg(feature = "store")]
 pub mod trust;
 pub(crate) mod wire;
 

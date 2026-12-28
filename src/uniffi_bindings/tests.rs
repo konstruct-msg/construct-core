@@ -11,6 +11,7 @@ use crate::utils::time::now;
 use super::protocol::{check_bundle_freshness_at, parse_fetched_bundle};
 use super::*;
 
+mod account_key;
 mod history_export;
 mod history_import;
 mod local_media;
