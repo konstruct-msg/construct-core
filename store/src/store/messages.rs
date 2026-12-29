@@ -349,17 +349,19 @@ impl Store {
 
     /// How many messages a chat holds — the activity a contact is ranked by.
     pub fn chat_message_count(&self, chat_id: &str) -> Result<u64> {
-        Ok(self.lock().query_row(
+        let count: i64 = self.lock().query_row(
             "SELECT COUNT(*) FROM messages WHERE chat_id = ?1",
             [chat_id],
             |row| row.get(0),
-        )?)
+        )?;
+        Ok(count.unsigned_abs())
     }
 
     pub fn message_count(&self) -> Result<u64> {
-        Ok(self
+        let count: i64 = self
             .lock()
-            .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))?)
+            .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))?;
+        Ok(count.unsigned_abs())
     }
 
     /// Every message of every chat after `after` — `(order_key, id)`, `None` for the start — in

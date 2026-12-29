@@ -1,6 +1,6 @@
 [package]
 name = "construct-store"
-version = "0.34.0"
+version = "0.35.0"
 authors = ["Construct Team"]
 edition = "2024"
 rust-version = "1.100"
@@ -19,10 +19,11 @@ vendored-openssl = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 aes-gcm = { version = "0.11", features = ["zeroize"] }
 construct-rules = { path = "../rules" }
 rand = "0.8"
-# `links = "sqlite3"` allows one libsqlite3-sys per resolve. 0.32 (libsqlite3-sys 0.30) was held by
-# construct-veil's sqlx until veil 4.0.0; nothing else holds it now. RUSTSEC-2026-0459: a newer
-# libsqlite3-sys alone does not help, its bundled SQLCipher has an affected SQLite (todo 308).
-rusqlite = { version = "0.32", features = ["bundled-sqlcipher"] }
+# `links = "sqlite3"` allows one libsqlite3-sys per resolve. 0.44 is the first whose bundled
+# SQLCipher (4.21.0) has an SQLite with the fix for RUSTSEC-2026-0459 (3.54.0 or later): 0.41 to
+# 0.43 are newer than ours was and still affected. openmls with its post-quantum suites asks for
+# rusqlite 0.41 through `openmls_sqlite_storage`, which we do not use (vault todo 478).
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher"] }
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 zeroize = "1.0"
@@ -30,4 +31,4 @@ zeroize = "1.0"
 [dev-dependencies]
 tempfile = "3"
 # The schema-version test writes `user_version` itself.
-rusqlite = { version = "0.32", features = ["bundled-sqlcipher"] }
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher"] }
