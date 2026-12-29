@@ -670,3 +670,35 @@ fn a_store_without_own_commits_is_written_and_read_as_before() {
     let store = MlsStore::import_cfe(&blob, vec![0; 32], vec![0; 32]).expect("read");
     assert_eq!(store.export_cfe().expect("export"), blob);
 }
+
+/// Every phone with a build before 0.138.0 keeps a store openmls 0.8.1 wrote. Written by core
+/// 0.137.0 (`b728281`): Alice and Bob in epoch 1, his message on its way to her, her commit adding
+/// Carol sent and not answered, Carol waiting for the Welcome. KeyPackages there live 50 years, so
+/// this does not start to fail when 84 days are over.
+#[test]
+fn a_store_written_by_openmls_0_8_1_goes_on_where_it_stopped() {
+    let kept: BTreeMap<String, ByteBuf> =
+        rmp_serde::from_slice(include_bytes!("fixtures/openmls_0_8_1.rmp")).expect("fixture");
+    let bytes = |name: &str| kept[name].to_vec();
+    let store = |name: &str| {
+        MlsStore::import_cfe(
+            &bytes(&format!("{name}.store")),
+            bytes(&format!("{name}.private")),
+            bytes(&format!("{name}.public")),
+        )
+        .expect("import")
+    };
+    let (mut alice, mut bob, mut carol) = (store("alice"), store("bob"), store("carol"));
+    let group = bytes("group");
+
+    let read = alice.decrypt(&group, &bytes("message")).expect("decrypt");
+    assert_eq!(read, b"on its way");
+    // The answer was lost: her own commit comes back from the server, as it was sent.
+    alice.process_commit(&group, &bytes("commit")).expect("own");
+    bob.process_commit(&group, &bytes("commit")).expect("bob");
+    carol.join_from_welcome(&bytes("welcome")).expect("carol");
+
+    everybody_reads_everybody(&mut [&mut alice, &mut bob, &mut carol], &group);
+    let mut alice = restarted(&alice);
+    everybody_reads_everybody(&mut [&mut alice, &mut bob, &mut carol], &group);
+}

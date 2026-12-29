@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "construct-core"
-version = "0.137.0"
+version = "0.138.0"
 authors = ["Construct Team"]
 edition = "2024"
 rust-version = "1.100"
@@ -92,11 +92,11 @@ ml-dsa = "0.1.1"
 # (see [dev-dependencies]). It exposes unvalidated conversions such as
 # `From<KeyPackageIn> for KeyPackage`, which is exactly what a shipped library
 # must not be able to reach.
-openmls = { version = "0.8", optional = true }
-openmls_rust_crypto = { version = "0.5", optional = true }
-openmls_basic_credential = { version = "0.5", optional = true }
+openmls = { version = "0.10", optional = true }
+openmls_rust_crypto = { version = "0.7", optional = true }
+openmls_basic_credential = { version = "0.7", optional = true }
 # The traits openmls does not re-export: signing with the device key, reading its storage.
-openmls_traits = { version = "0.5", optional = true }
+openmls_traits = { version = "0.7", optional = true }
 
 # UniFFI runtime (optional). No `build` feature here: that feature is the bindings generator
 # (uniffi_bindgen, goblin, weedle, toml), which only build.rs needs — see [build-dependencies].
@@ -141,8 +141,8 @@ tempfile = "3"
 # conversions that must stay unreachable from shipped code. resolver = "2" keeps
 # dev-dependency features out of non-test builds, so `--features ios` gets a
 # test-utils-free openmls.
-openmls = { version = "0.8", features = ["test-utils"] }
-openmls_basic_credential = { version = "0.5", features = ["test-utils"] }
+openmls = { version = "0.10", features = ["test-utils"] }
+openmls_basic_credential = { version = "0.7", features = ["test-utils"] }
 hex = "0.4"
 criterion = { version = "0.5", features = ["html_reports"] }
 
