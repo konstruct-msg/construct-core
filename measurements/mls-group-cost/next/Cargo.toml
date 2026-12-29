@@ -1,0 +1,49 @@
+# Task 340: what an MLS group costs. Its own workspace: nothing here reaches a client build, and the
+# core is measured as it ships (no openmls `test-utils`, the release profile below).
+[workspace]
+
+[package]
+name = "mls-cost-next"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+count-alloc = []
+
+[dependencies]
+# No features: only the CFE codec, so both programs write the same blob.
+construct-core = { path = "../../.." }
+openmls = { version = "0.10", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_rust_crypto = { version = "0.7", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_basic_credential = "0.7"
+serde_bytes = "0.11"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+serde_json = "1"
+
+# As construct-core's [profile.release], which a path dependency does not bring along.
+[profile.release]
+opt-level = "z"
+codegen-units = 1
+panic = "abort"
+[profile.release.package.construct-core]
+opt-level = 3
+[profile.release.package.aes]
+opt-level = 3
+[profile.release.package.chacha20]
+opt-level = 3
+[profile.release.package.curve25519-dalek]
+opt-level = 3
+[profile.release.package.keccak]
+opt-level = 3
+[profile.release.package.ml-kem]
+opt-level = 3
+[profile.release.package.poly1305]
+opt-level = 3
+[profile.release.package.polyval]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
+[profile.release.build-override]
+strip = false
