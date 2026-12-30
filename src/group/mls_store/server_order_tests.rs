@@ -2,7 +2,9 @@
 //! The server here does what construct-server's `SubmitCommit` and `FetchCommits` do and no more.
 
 use openmls::group::MlsGroupJoinConfig;
-use openmls::prelude::{LeafNodeParameters, Lifetime, NewSignerBundle};
+use openmls::prelude::{
+    Capabilities, CredentialType, ExtensionType, LeafNodeParameters, Lifetime, NewSignerBundle,
+};
 
 use super::*;
 use serde_bytes::ByteBuf;
@@ -407,6 +409,58 @@ fn add_unchecked(admin: &mut MlsStore, group: &[u8], key_package: &[u8]) -> (Vec
     )
 }
 
+/// By the number and by the size of the keys: an ML-KEM-768 key with an X25519 one behind it.
+#[test]
+fn a_group_and_an_answer_to_an_invite_are_post_quantum() {
+    let (alice, _, group, _) = alice_and_bob();
+    let suite = alice.groups[&group].ciphersuite();
+    assert_eq!(u16::from(suite), 0x0010);
+
+    let answered = answer(&new_store(), &group).key_package;
+    let answered = MlsMessageIn::tls_deserialize_exact(&answered).expect("decode");
+    let MlsMessageBodyIn::KeyPackage(answered) = answered.extract() else {
+        panic!("not a KeyPackage");
+    };
+    let answered = answered
+        .validate(alice.provider.crypto(), ProtocolVersion::Mls10)
+        .expect("valid");
+    assert_eq!(u16::from(answered.ciphersuite()), 0x0010);
+    assert_eq!(answered.hpke_init_key().as_slice().len(), 1184 + 32);
+}
+
+/// A device that agreed with a classical KeyPackage does not get in, and the group is as it was.
+#[test]
+fn a_classical_answer_is_not_added() {
+    let (mut alice, mut bob, group, _) = alice_and_bob();
+    let carol = new_store();
+    let classical = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
+    let consent = Consent::new(&group, &INVITE).and_then(|c| c.extensions());
+    let bundle = KeyPackage::builder()
+        .leaf_node_capabilities(Capabilities::new(
+            None,
+            Some(&[classical, CIPHERSUITE]),
+            Some(&[ExtensionType::Unknown(consent::CONSENT_EXTENSION)]),
+            None,
+            Some(&[CredentialType::Basic]),
+        ))
+        .key_package_extensions(consent.expect("extension"))
+        .build(
+            classical,
+            &carol.provider,
+            &carol.signer,
+            carol.credential(),
+        )
+        .expect("build");
+    let key_package = MlsMessageOut::from(bundle.key_package().clone())
+        .to_bytes()
+        .expect("encode");
+    let carols = signed_for_the_server(&carol, &group, key_package);
+
+    let refused = alice.add_members(&group, &[carols]);
+    assert!(matches!(refused, Err(MlsError::CryptoError(_))));
+    everybody_reads_everybody(&mut [&mut alice, &mut bob], &group);
+}
+
 /// A KeyPackage of `signer` whose credential shows `shown` instead.
 fn key_package_showing(signer: &SignatureKeyPair, shown: Vec<u8>, group: &[u8]) -> Vec<u8> {
     let bundle = KeyPackage::builder()
@@ -798,7 +852,7 @@ fn a_leave_waits_over_a_restart() {
     assert_eq!(waiting, 1);
 }
 
-const KEPT: &str = "src/group/mls_store/fixtures/openmls_0_10.rmp";
+const KEPT: &str = "src/group/mls_store/fixtures/openmls_0_10_suite_0x0010.rmp";
 
 /// Every phone keeps what an earlier OpenMLS wrote. `KEPT` was written by core 0.140.0: Alice and
 /// Bob in epoch 1, his message on its way to her, her commit adding Carol sent and not answered,
@@ -808,7 +862,8 @@ const KEPT: &str = "src/group/mls_store/fixtures/openmls_0_10.rmp";
 #[test]
 fn a_state_written_by_openmls_0_10_goes_on_where_it_stopped() {
     let kept: BTreeMap<String, ByteBuf> =
-        rmp_serde::from_slice(include_bytes!("fixtures/openmls_0_10.rmp")).expect("fixture");
+        rmp_serde::from_slice(include_bytes!("fixtures/openmls_0_10_suite_0x0010.rmp"))
+            .expect("fixture");
     let bytes = |name: &str| kept[name].to_vec();
     let device = |name: &str| {
         let store = construct_store::Store::open_in_memory(&[7; 32]).expect("store");

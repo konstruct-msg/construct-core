@@ -10,7 +10,7 @@
 //!   State persistence: by record in `construct-store` (`records`), a transaction an operation;
 //!   the Ed25519 signer stays outside it.
 //!
-//! Ciphersuite: MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519
+//! Ciphersuite: MLS_128_MLKEM768X25519_AES128GCM_SHA256_Ed25519 (0x0010), of every group
 //! Consent:     an Add carries the added device's agreement to this very group (`consent`)
 //! Credential:  BasicCredential with Ed25519 device identity key
 

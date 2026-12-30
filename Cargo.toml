@@ -1,10 +1,17 @@
 [workspace]
 members = [".", "store", "server-trust", "rules"]
 resolver = "2"
+exclude = ["stubs"]
+
+# openmls's post-quantum feature names a crate that would bring a second, vulnerable SQLite; an
+# empty one that refuses to compile takes its place (why: its Cargo.toml). A patch counts only in
+# the workspace being built: whoever depends on this library with `ios`, `mac` or `android` repeats it.
+[patch.crates-io]
+openmls_sqlite_storage = { path = "stubs/openmls_sqlite_storage" }
 
 [package]
 name = "construct-core"
-version = "0.140.0"
+version = "0.141.0"
 authors = ["Construct Team"]
 edition = "2024"
 rust-version = "1.100"
@@ -92,8 +99,14 @@ ml-dsa = "0.1.1"
 # (see [dev-dependencies]). It exposes unvalidated conversions such as
 # `From<KeyPackageIn> for KeyPackage`, which is exactly what a shipped library
 # must not be able to reach.
-openmls = { version = "0.10", optional = true }
-openmls_rust_crypto = { version = "0.7", optional = true }
+#
+# The post-quantum suites sit behind a feature while their standard is a draft: their numbers may
+# still change, and a group made before the change does not open after it (vault todo 478).
+openmls = { version = "0.10", optional = true, features = ["draft-ietf-mls-pq-ciphersuites"] }
+# Named again: openmls passes it on only under its own `test-utils`, so without this the tests build
+# and the shipped library does not.
+openmls_rust_crypto = { version = "0.7", optional = true, features = ["draft-ietf-mls-pq-ciphersuites"] }
+# Without the feature: for it that is ML-DSA signatures, and ours are Ed25519.
 openmls_basic_credential = { version = "0.7", optional = true }
 # The traits openmls does not re-export: signing with the device key, reading its storage.
 openmls_traits = { version = "0.7", optional = true }

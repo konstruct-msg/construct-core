@@ -34,7 +34,7 @@ use crate::group::mls_error::MlsError;
 use crate::group::records::{Provider, RecordError};
 use crate::store_handle::StoreHandle;
 
-pub const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
+pub const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_MLKEM768X25519_AES128GCM_SHA256_Ed25519;
 
 /// What `SubmitCommit` takes to add members: one commit for those already in the group, one
 /// Welcome for all the new ones.
