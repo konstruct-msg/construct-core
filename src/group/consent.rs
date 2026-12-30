@@ -9,11 +9,13 @@
 
 use openmls::credentials::BasicCredential;
 use openmls::prelude::{
-    Capabilities, Credential, Extension, ExtensionType, Extensions, KeyPackage, UnknownExtension,
+    Capabilities, Credential, CredentialType, Extension, ExtensionType, Extensions, KeyPackage,
+    UnknownExtension,
 };
 use sha2::{Digest, Sha256};
 
 use crate::group::mls_error::MlsError;
+use crate::group::mls_store::CIPHERSUITE;
 
 /// In the range RFC 9420 (17.3) leaves for private use, 0xF000–0xFFFF. The content is fixed:
 /// 16 bytes of group id, 16 bytes of invite id. Another content is another number.
@@ -93,14 +95,15 @@ impl Consent {
     }
 }
 
-/// A leaf that may carry the consent extension has to say it knows it (RFC 9420, 10.1).
+/// A leaf that may carry the consent extension has to say it knows it (RFC 9420, 10.1), and with
+/// it everything else it uses: since openmls 0.10 a list that is not given is empty.
 pub(super) fn capabilities() -> Capabilities {
     Capabilities::new(
         None,
-        None,
+        Some(&[CIPHERSUITE]),
         Some(&[ExtensionType::Unknown(CONSENT_EXTENSION)]),
         None,
-        None,
+        Some(&[CredentialType::Basic]),
     )
 }
 
