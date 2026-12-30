@@ -1294,3 +1294,12 @@ fn account_suspension_crosses_the_bridge_and_is_kept() {
 
     assert!(AccountSuspension::from_bytes(b"not an envelope".to_vec()).allows(Words));
 }
+
+/// An hour after an answer that lacked the key: the routine waits, the missing key does not.
+#[test]
+fn a_missing_server_key_is_asked_for_ahead_of_the_routine() {
+    use crate::rules_bindings::{ServerTrustNeed, server_trust_ask_due};
+    let ask = |need| server_trust_ask_due(need, Some(1_000), 1_000 + 3_600);
+    assert!(!ask(ServerTrustNeed::Routine));
+    assert!(ask(ServerTrustNeed::KeyMissing));
+}

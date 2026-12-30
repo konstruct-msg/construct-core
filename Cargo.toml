@@ -11,7 +11,7 @@ openmls_sqlite_storage = { path = "stubs/openmls_sqlite_storage" }
 
 [package]
 name = "construct-core"
-version = "0.141.1"
+version = "0.142.0"
 authors = ["Construct Team"]
 edition = "2024"
 rust-version = "1.100"
