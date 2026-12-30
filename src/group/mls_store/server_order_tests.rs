@@ -728,7 +728,7 @@ fn a_message_writes_as_much_whatever_other_groups_there_are() {
         "received: {received} alone, {received_of_many} beside 40 groups"
     );
     assert!(
-        sent.max(received) < 100_000,
+        sent.max(received) < 20_000,
         "{sent} sent, {received} received"
     );
 }
