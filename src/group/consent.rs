@@ -19,7 +19,7 @@ use crate::group::mls_store::CIPHERSUITE;
 
 /// In the range RFC 9420 (17.3) leaves for private use, 0xF000–0xFFFF. The content is fixed:
 /// 16 bytes of group id, 16 bytes of invite id. Another content is another number.
-const CONSENT_EXTENSION: u16 = 0xF463;
+pub(super) const CONSENT_EXTENSION: u16 = 0xF463;
 
 const ID_LEN: usize = 16;
 

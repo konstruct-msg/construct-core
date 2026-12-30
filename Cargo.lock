@@ -535,7 +535,7 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
 name = "construct-core"
-version = "0.140.0"
+version = "0.141.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1562,6 +1562,7 @@ dependencies = [
  "hkdf 0.13.0",
  "hpke-rs-crypto",
  "k256",
+ "ml-kem",
  "p256",
  "p384",
  "rand 0.10.3",
@@ -1569,6 +1570,7 @@ dependencies = [
  "rand_core 0.10.1",
  "sha2 0.11.3",
  "subtle",
+ "x-wing",
  "x25519-dalek 3.0.0",
 ]
 
@@ -1783,6 +1785,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "libcrux-ecdsa"
+version = "0.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a73ca9454cf0ceba6e1dda766e88d46723925408c3e74e1473d8e296bc538706"
+dependencies = [
+ "libcrux-p256",
+ "libcrux-p384",
+ "libcrux-secrets",
+ "libcrux-sha2",
+ "rand 0.10.3",
+]
+
+[[package]]
+name = "libcrux-ed25519"
+version = "0.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8944c60d79b54abdc89aeff71afce81599c71e77f05b7e6edeefc513680a1ec5"
+dependencies = [
+ "libcrux-hacl-rs",
+ "libcrux-macros",
+ "libcrux-sha2",
+ "rand_core 0.10.1",
+]
+
+[[package]]
 name = "libcrux-hacl-rs"
 version = "0.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1860,6 +1887,22 @@ checksum = "53ad01308a93d9ba66b6b77b596766a6dd1a38a62eecdfc5337bc0d320a13a2e"
 dependencies = [
  "quote",
  "syn 3.0.12",
+]
+
+[[package]]
+name = "libcrux-ml-dsa"
+version = "0.0.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b00332309ea847bf528a0676c6115b506711fa755a9546949d72291d849b1c5"
+dependencies = [
+ "core-models",
+ "hax-lib 0.4.2",
+ "libcrux-intrinsics",
+ "libcrux-macros",
+ "libcrux-platform",
+ "libcrux-secrets",
+ "libcrux-sha3",
+ "tls_codec 0.5.0",
 ]
 
 [[package]]
@@ -2077,7 +2120,7 @@ dependencies = [
  "module-lattice",
  "pkcs8 0.11.0",
  "rand_core 0.10.1",
- "sha3",
+ "sha3 0.11.0",
 ]
 
 [[package]]
@@ -2156,9 +2199,11 @@ dependencies = [
  "itertools 0.15.0",
  "log",
  "openmls_basic_credential",
+ "openmls_libcrux_crypto",
  "openmls_memory_storage",
  "openmls_rust_crypto",
  "openmls_serialization_helpers",
+ "openmls_sqlite_storage",
  "openmls_test",
  "openmls_traits",
  "rand 0.10.3",
@@ -2179,6 +2224,7 @@ checksum = "be447e7659659971f879830a3f1eb6b3537b308f658dc2d27b54e76961373041"
 dependencies = [
  "ed25519-dalek 3.0.0",
  "getrandom 0.4.2",
+ "ml-dsa",
  "openmls_traits",
  "p256",
  "p384",
@@ -2186,6 +2232,30 @@ dependencies = [
  "serde",
  "tls_codec 0.5.0",
  "zeroize",
+]
+
+[[package]]
+name = "openmls_libcrux_crypto"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5dc00d4a8255058c84d142e88eef14d5285bfb7a5399e01e3ac458ed7cfc590"
+dependencies = [
+ "hpke-rs",
+ "hpke-rs-crypto",
+ "hpke-rs-libcrux",
+ "libcrux-aead",
+ "libcrux-ecdsa",
+ "libcrux-ed25519",
+ "libcrux-hkdf",
+ "libcrux-hmac",
+ "libcrux-hmac-drbg",
+ "libcrux-ml-dsa",
+ "libcrux-sha2",
+ "libcrux-traits",
+ "openmls_memory_storage",
+ "openmls_traits",
+ "rand 0.10.3",
+ "tls_codec 0.5.0",
 ]
 
 [[package]]
@@ -2217,6 +2287,7 @@ dependencies = [
  "hpke-rs",
  "hpke-rs-crypto",
  "hpke-rs-rust-crypto",
+ "ml-dsa",
  "openmls_memory_storage",
  "openmls_traits",
  "p256",
@@ -2241,12 +2312,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "openmls_sqlite_storage"
+version = "0.4.0"
+
+[[package]]
 name = "openmls_test"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "420e515f01d64419a0b63accdce50f57dac36f33d57e48e2b20ee2c7770fb538"
 dependencies = [
+ "openmls_libcrux_crypto",
  "openmls_rust_crypto",
+ "openmls_sqlite_storage",
  "openmls_traits",
  "quote",
  "syn 3.0.12",
@@ -2977,6 +3054,17 @@ checksum = "be176f1a57ce4e3d31c1a166222d9768de5954f811601fb7ca06fc8203905ce1"
 dependencies = [
  "digest 0.11.3",
  "keccak",
+]
+
+[[package]]
+name = "sha3"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
+dependencies = [
+ "digest 0.11.3",
+ "keccak",
+ "sponge-cursor",
 ]
 
 [[package]]
@@ -3951,6 +4039,19 @@ dependencies = [
  "group",
  "hybrid-array",
  "primefield",
+]
+
+[[package]]
+name = "x-wing"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01576e56599d01d75c5efcd5b30fa5de29e776f5a225e43fbf8c92c7302d4c8b"
+dependencies = [
+ "kem",
+ "ml-kem",
+ "sha3 0.12.0",
+ "shake",
+ "x25519-dalek 3.0.0",
 ]
 
 [[package]]

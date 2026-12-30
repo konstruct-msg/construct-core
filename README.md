@@ -32,8 +32,9 @@ per platform. It provides:
 
 **What is not post-quantum.** The above protects the *content* of one-to-one messages. The
 sealed-sender box (who sent a message) and the other sealed boxes are X25519 only; sender
-certificates, Key Transparency tree heads, device and recovery signatures are Ed25519 only; MLS
-uses a classical ciphersuite; Privacy Pass is Ristretto255. Calls (DTLS-SRTP) live outside the
+certificates, Key Transparency tree heads, device and recovery signatures are Ed25519 only, those of
+MLS groups too (their key exchange is hybrid: suite `0x0010`, ML-KEM-768 with X25519, from
+[a draft](https://datatracker.ietf.org/doc/draft-ietf-mls-pq-ciphersuites/)); Privacy Pass is Ristretto255. Calls (DTLS-SRTP) live outside the
 core and are classical too. The full table, with the open items `PQC-1`…`PQC-6`, is in the
 protocol book: [Threat Model — Post-quantum coverage](https://konstruct-msg.github.io/construct-protocol/01-threat-model.html#post-quantum-coverage).
 

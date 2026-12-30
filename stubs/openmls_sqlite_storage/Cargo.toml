@@ -1,0 +1,18 @@
+# Stands in for openmls's own SQLite storage, which this library never uses (it writes MLS records
+# into construct-store). openmls names that crate in its post-quantum feature, so cargo resolves
+# it, and it asks for rusqlite 0.41: two crates that link `sqlite3` cannot be in one build, and
+# 0.41 carries the SQLite of RUSTSEC-2026-0459. See `[patch.crates-io]` in ../../Cargo.toml.
+#
+# Goes when an openmls release no longer pulls the crate in, or asks for the rusqlite we have.
+[package]
+name = "openmls_sqlite_storage"
+version = "0.4.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# The names openmls turns on.
+[features]
+draft-ietf-mls-pq-ciphersuites = []
+extensions-draft = []
+virtual-clients-draft = []
