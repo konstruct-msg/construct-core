@@ -12,7 +12,8 @@ publish = false
 count-alloc = []
 
 [dependencies]
-construct-core = { path = "../../..", features = ["mac"] }
+# The core that was measured, 0.137.0 with openmls 0.8.1: the last to keep all groups in one blob.
+construct-core = { git = "https://github.com/konstruct-msg/construct-core", rev = "b728281e4493", features = ["mac"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand = "0.8"
 serde_json = "1"

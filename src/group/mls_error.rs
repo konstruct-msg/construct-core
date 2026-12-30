@@ -34,6 +34,10 @@ pub enum MlsError {
     #[error("a commit of ours waits for the server's answer")]
     CommitPending,
 
+    /// What the operation changed could not be written, so it did not happen: try it again.
+    #[error("the local store took no write: {0}")]
+    StoreUnavailable(String),
+
     /// Message encryption or decryption failed.
     #[error("encryption/decryption error: {0}")]
     EncryptionError(String),

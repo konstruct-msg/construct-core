@@ -420,3 +420,13 @@ pub struct OpenedMessage {
     pub order_key: String,
     pub own_copy: bool,
 }
+
+/// Names one record of the MLS state (`Store::write_mls_records`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MlsRecordKey {
+    /// Empty: of no group.
+    pub group_id: Vec<u8>,
+    pub kind: u8,
+    /// Which of its kind; empty where a group has one.
+    pub part: Vec<u8>,
+}

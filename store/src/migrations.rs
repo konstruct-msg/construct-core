@@ -425,6 +425,18 @@ pub(crate) const STEPS: &[&str] = &[
         SELECT account_id, next_account_id, 1, max(continued_at) FROM chat_continuations
         GROUP BY account_id;
     "#,
+    // 16 — the state of the MLS groups this device is in, a row for each part (construct-docs
+    // `decisions/mls-state-is-kept-by-record.md`): a message changes one small part of one group,
+    // a commit most of one group, and nothing else is written again.
+    r#"
+    CREATE TABLE mls_records (
+        group_id BLOB NOT NULL,                  -- empty: of no group, as a key package is
+        kind     INTEGER NOT NULL,               -- the core's `group::records::Kind`
+        part     BLOB NOT NULL,                  -- which of its kind; empty when there is one
+        value    BLOB NOT NULL,                  -- CFE
+        PRIMARY KEY (group_id, kind, part)
+    );
+    "#,
 ];
 
 pub(crate) const VERSION: i64 = STEPS.len() as i64;

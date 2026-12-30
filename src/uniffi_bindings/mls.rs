@@ -7,9 +7,16 @@ pub struct MlsStore {
 }
 
 impl MlsStore {
-    pub(super) fn new(signer_private_key: Vec<u8>, signer_public_key: Vec<u8>) -> Self {
+    /// Signs with the given keys — reached only through `OrchestratorCore::open_mls_store`.
+    pub(super) fn open(
+        store: std::sync::Arc<crate::LocalStore>,
+        signer_private_key: Vec<u8>,
+        signer_public_key: Vec<u8>,
+    ) -> Self {
+        let store = std::sync::Arc::new(crate::store_handle::StoreHandle::Platform(store));
         Self {
-            inner: std::sync::Mutex::new(crate::group::MlsStore::new(
+            inner: std::sync::Mutex::new(crate::group::MlsStore::open_in(
+                store,
                 signer_private_key,
                 signer_public_key,
             )),
@@ -18,10 +25,6 @@ impl MlsStore {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, crate::group::MlsStore> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    pub fn generate_key_package(&self) -> Result<Vec<u8>, MlsError> {
-        self.lock().generate_key_package()
     }
 
     pub fn accept_invite(
@@ -83,21 +86,4 @@ impl MlsStore {
     pub fn epoch(&self, group_id: Vec<u8>) -> Result<u64, MlsError> {
         self.lock().epoch(&group_id)
     }
-
-    pub fn export_cfe(&self) -> Result<Vec<u8>, MlsError> {
-        self.lock().export_cfe()
-    }
-}
-
-/// Restore an MlsStore from a CFE blob previously produced by `export_cfe()`, signing with the
-/// given keys — reached only through `OrchestratorCore::import_mls_store`.
-pub(super) fn import_mls_store_cfe(
-    data: Vec<u8>,
-    signer_private_key: Vec<u8>,
-    signer_public_key: Vec<u8>,
-) -> Result<std::sync::Arc<MlsStore>, MlsError> {
-    let store = crate::group::MlsStore::import_cfe(&data, signer_private_key, signer_public_key)?;
-    Ok(std::sync::Arc::new(MlsStore {
-        inner: std::sync::Mutex::new(store),
-    }))
 }

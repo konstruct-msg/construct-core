@@ -26,9 +26,9 @@ pub enum CfeMessageType {
     KyberPrivateKeys = 0x20,
 
     // OpenMLS
-    /// Device-level OpenMLS storage snapshot (all groups + key package
-    /// private material). See `group::MlsStore`.
-    MlsStore = 0x44,
+    // 0x44 was the whole OpenMLS storage in one blob, until 0.140.0. Do not reuse the number.
+    /// One record of the MLS state, as OpenMLS serializes it. See `group::records`.
+    MlsRecord = 0x45,
 
     // Client rules (`construct-rules`), 0x60–0x67: a rule's state as every client keeps it.
     /// The "messages may not have arrived" notice (`construct_rules::receiving::mailbox_gap::Notice`).
@@ -76,7 +76,7 @@ impl CfeMessageType {
             0x07 => Self::PeerAccountTrust,
             0x08 => Self::AccountKeyring,
             0x20 => Self::KyberPrivateKeys,
-            0x44 => Self::MlsStore,
+            0x45 => Self::MlsRecord,
             0x60 => Self::MailboxGapNotice,
             0x61 => Self::FanoutRetryQueue,
             0x62 => Self::ReadSyncState,
@@ -568,54 +568,6 @@ pub struct CfeKyberPrekeysV1 {
     pub next_otpk_id: u32,
 }
 
-// ── OpenMLS store CFE types (0x44) ────────────────────────────────────────────
-
-/// One key/value pair of the OpenMLS `MemoryStorage` snapshot.
-///
-/// Part of `CfeMlsStoreV1`. Keys and values are opaque OpenMLS-internal
-/// encodings (versioned by openmls itself) — we persist them verbatim.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CfeMlsStoreEntryV1 {
-    #[serde(rename = "k")]
-    pub key: ByteBuf,
-    #[serde(rename = "v")]
-    pub value: SecretBytes,
-}
-
-/// Device-level OpenMLS storage snapshot: ALL group states, ratchet secrets
-/// and key-package private material in one blob.
-///
-/// msg_type = `MlsStore` (0x44).
-///
-/// Exported by `group::MlsStore::export_cfe()` after every mutating MLS
-/// operation; the host app persists it in the platform secure store and
-/// restores via `MlsStore::import_cfe()` (device Ed25519 signer is passed
-/// separately — it is never part of the blob).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CfeMlsStoreV1 {
-    /// Schema version — always 1 for this format.
-    #[serde(rename = "ver")]
-    pub version: u8,
-    /// Storage entries, sorted by key for deterministic encoding.
-    #[serde(rename = "entries")]
-    pub entries: Vec<CfeMlsStoreEntryV1>,
-    /// This device's own commits the server has not answered yet, one a group at most. Absent in
-    /// a store written before 0.130.0.
-    #[serde(rename = "own", default, skip_serializing_if = "Vec::is_empty")]
-    pub own_commits: Vec<CfeMlsOwnCommitV1>,
-}
-
-/// Which bytes the pending commit of a group is: OpenMLS keeps the state it leads to, not the
-/// message. Part of `CfeMlsStoreV1`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CfeMlsOwnCommitV1 {
-    #[serde(rename = "g")]
-    pub group_id: ByteBuf,
-    /// SHA-256 of the commit as sent.
-    #[serde(rename = "h")]
-    pub commit_hash: ByteBuf,
-}
-
 // ── Orchestrator State CFE types (0x05) ───────────────────────────────────────
 
 /// A single entry in the ACK deduplication cache snapshot.
@@ -740,7 +692,7 @@ mod tests {
             (0x07, PeerAccountTrust),
             (0x08, AccountKeyring),
             (0x20, KyberPrivateKeys),
-            (0x44, MlsStore),
+            (0x45, MlsRecord),
             (0x60, MailboxGapNotice),
             (0x61, FanoutRetryQueue),
             (0x62, ReadSyncState),

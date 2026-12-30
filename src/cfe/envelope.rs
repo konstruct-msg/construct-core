@@ -15,7 +15,7 @@ pub const CFE_HEADER_LEN: usize = 16;
 /// making the reader allocate multi-MiB buffers before authentication fails.
 pub const MAX_PAYLOAD_LEN: usize = 256 * 1024;
 
-/// Largest payload of a state blob (64 MiB): the orchestrator state, the MLS store, a session
+/// Largest payload of a state blob (64 MiB): the orchestrator state, a record of the MLS state, a session
 /// record and the key stores grow with use and are read back from this device's own secure
 /// store, never from the network. Until 0.54.2 every type shared the 256 KiB cap, and only on
 /// decode: a state blob that grew past it was written without complaint and refused at the
@@ -48,7 +48,7 @@ pub fn max_payload_len(msg_type: CfeMessageType) -> usize {
         | CfeMessageType::OtpkBundle
         | CfeMessageType::OrchestratorState
         | CfeMessageType::KyberPrivateKeys
-        | CfeMessageType::MlsStore => MAX_STATE_PAYLOAD_LEN,
+        | CfeMessageType::MlsRecord => MAX_STATE_PAYLOAD_LEN,
     }
 }
 
@@ -92,11 +92,46 @@ impl Write for EncodeBuffer {
 /// The flags byte is part of the header format but no flag is defined: it is written as zero
 /// and any other value is refused on read.
 pub fn encode<T: Serialize>(msg_type: CfeMessageType, value: &T) -> Result<Vec<u8>, CfeError> {
+    sealed(msg_type, |out| rmp_serde::encode::write_named(out, value))
+}
+
+/// `encode` for a type of another crate, whose byte strings are not marked for serde: without this
+/// each byte of a key would be written as a number of its own. Read with `decode_as`.
+#[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
+pub(crate) fn encode_foreign<T: Serialize + ?Sized>(
+    msg_type: CfeMessageType,
+    value: &T,
+) -> Result<Vec<u8>, CfeError> {
+    sealed(msg_type, |out| write_foreign(out, value))
+}
+
+/// The bytes alone, without an envelope: a name, or an element of a list that has one.
+#[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
+pub(crate) fn foreign_bytes<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, CfeError> {
+    let mut out = EncodeBuffer::default();
+    write_foreign(&mut out, value).map_err(|e| CfeError::SerializeFailed(e.to_string()))?;
+    Ok(out.0)
+}
+
+#[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
+fn write_foreign<T: Serialize + ?Sized>(
+    out: &mut EncodeBuffer,
+    value: &T,
+) -> Result<(), rmp_serde::encode::Error> {
+    let mut serializer = rmp_serde::Serializer::new(out)
+        .with_struct_map()
+        .with_bytes(rmp_serde::config::BytesMode::ForceAll);
+    value.serialize(&mut serializer)
+}
+
+fn sealed(
+    msg_type: CfeMessageType,
+    write: impl FnOnce(&mut EncodeBuffer) -> Result<(), rmp_serde::encode::Error>,
+) -> Result<Vec<u8>, CfeError> {
     let mut out = EncodeBuffer::default();
     out.write_all(&[0; CFE_HEADER_LEN])
         .map_err(|e| CfeError::SerializeFailed(e.to_string()))?;
-    rmp_serde::encode::write_named(&mut out, value)
-        .map_err(|e| CfeError::SerializeFailed(e.to_string()))?;
+    write(&mut out).map_err(|e| CfeError::SerializeFailed(e.to_string()))?;
     let payload_len = out.0.len() - CFE_HEADER_LEN;
     let max = max_payload_len(msg_type);
     if payload_len > max {
@@ -386,7 +421,7 @@ mod tests {
         };
         for msg_type in [
             CfeMessageType::OrchestratorState,
-            CfeMessageType::MlsStore,
+            CfeMessageType::MlsRecord,
             CfeMessageType::SessionState,
             CfeMessageType::PrivateKeys,
             CfeMessageType::OtpkBundle,
