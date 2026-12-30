@@ -2595,13 +2595,9 @@ interface OrchestratorCore {
     [Throws=CryptoError]
     bytes seal_own_recovery_bundle(bytes vault_key, i64 created_at);
 
-    /// A fresh MLS store signing with this device's Ed25519 key.
-    [Throws=MlsError]
-    MlsStore new_mls_store();
-
-    /// An MLS store restored from `MlsStore.export_cfe()`, signing with this device's key.
-    [Throws=MlsError]
-    MlsStore import_mls_store(bytes data);
+    /// The MLS state of this device, kept in `store`, signing with this device's Ed25519 key. One
+    /// at a time: two would each hold their own copy of a group.
+    MlsStore open_mls_store(LocalStore store);
 
     // ── History transfer ─────────────────────────────────────────────────────
     // The whole protocol: CTH1 records, the sealed chunk stream, CTT1 v2 and CTHF. Sans-I/O —
@@ -3589,6 +3585,7 @@ enum MlsError {
     "CommitError",
     "NoConsent",
     "CommitPending",
+    "StoreUnavailable",
     "EncryptionError",
 };
 
@@ -3598,21 +3595,14 @@ enum MlsError {
 /// decrypted by the store that generated the KeyPackage it addresses, so key
 /// package generation, joining and all group operations share this object.
 ///
-/// Persistence contract: after every mutating call, persist `export_cfe()`
-/// in the platform secure store. In particular, persist BEFORE uploading a
-/// generated key package — otherwise an inviter's Welcome will reference
-/// private keys the device no longer holds.
+/// Every call is kept in the local store before it returns, whole or not at all, so what it
+/// returns may be sent at once. `StoreUnavailable`: it could not be written and did not happen.
 interface MlsStore {
-    // No constructor: `OrchestratorCore.new_mls_store` / `import_mls_store` bind the device's
-    // signing key, which never crosses the FFI (it was two constructor arguments until 2026-09-29).
-
-    /// Generate a KeyPackage for publishing (PublishKeyPackage). Writes its
-    /// private material into this store — persist before uploading.
-    [Throws=MlsError]
-    bytes generate_key_package();
+    // No constructor: `OrchestratorCore.open_mls_store` binds the device's signing key, which never
+    // crosses the FFI (it was two constructor arguments until 2026-09-29).
 
     /// Accept an invite: a KeyPackage good for this group and this invite only
-    /// (both ids are the 16 bytes of a UUID). Persist before sending the answer.
+    /// (both ids are the 16 bytes of a UUID).
     /// It can be used for 84 days; the person is asked again after that.
     [Throws=MlsError]
     InviteAcceptance accept_invite(bytes group_id, bytes invite_id);
@@ -3638,7 +3628,7 @@ interface MlsStore {
     bytes decrypt(bytes group_id, bytes ciphertext);
 
     /// Add the devices that accepted, in one commit. The commit is not applied:
-    /// persist, SubmitCommit with `epoch()`, then `confirm_commit` or
+    /// SubmitCommit with `epoch()`, then `confirm_commit` or
     /// `discard_commit`. `NoConsent` if an answer is for another group or
     /// invite; `CommitPending` while an earlier commit waits.
     [Throws=MlsError]
@@ -3678,10 +3668,6 @@ interface MlsStore {
     /// Current MLS epoch. Increments on every commit.
     [Throws=MlsError]
     u64 epoch(bytes group_id);
-
-    /// Snapshot the entire MLS storage as a CFE blob (msg_type 0x44).
-    [Throws=MlsError]
-    bytes export_cfe();
 };
 
 // ============================================================================

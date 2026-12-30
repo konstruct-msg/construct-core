@@ -649,7 +649,7 @@ fn the_own_recovery_bundle_opens_to_this_devices_keys() {
 }
 
 #[test]
-fn an_mls_store_from_the_core_survives_export_and_import() {
+fn an_mls_store_signs_with_the_device_key_and_is_kept_in_the_local_store() {
     use zeroize::Zeroizing;
 
     let (core, _) = named_core();
@@ -661,14 +661,15 @@ fn an_mls_store_from_the_core_survives_export_and_import() {
     );
     assert_eq!(public.as_slice(), keys.vk_pub.as_ref());
 
-    let store = core.new_mls_store().unwrap();
+    let kept = std::sync::Arc::new(crate::LocalStore::in_memory(vec![7; 32]).unwrap());
+    let store = core.open_mls_store(kept.clone());
     let group = store.create_group().unwrap();
-    let blob = store.export_cfe().unwrap();
-    let restored = core.import_mls_store(blob).unwrap();
-    assert_eq!(restored.member_count(group.clone()).unwrap(), 1);
+    drop(store);
+    let again = core.open_mls_store(kept);
+    assert_eq!(again.member_count(group.clone()).unwrap(), 1);
     assert!(
-        restored.encrypt(group, b"x".to_vec()).is_ok(),
-        "the restored store signs with the device key it was bound to"
+        again.encrypt(group, b"x".to_vec()).is_ok(),
+        "it signs with the device key it was bound to"
     );
 }
 

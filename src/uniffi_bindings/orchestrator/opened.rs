@@ -1,11 +1,11 @@
 use super::super::error::CryptoError;
 use super::OrchestratorCore;
 use crate::local_store_bindings::{LocalStore, LocalStoreError};
-#[cfg(test)]
-pub(crate) use crate::orchestration::opened::DISK_IS_FULL;
-use crate::orchestration::opened::InboxStore;
 pub(super) use crate::orchestration::opened::{Late, Opened};
 use crate::orchestration::{Action, IncomingEvent, Orchestrator};
+#[cfg(test)]
+pub(crate) use crate::store_handle::DISK_IS_FULL;
+use crate::store_handle::StoreHandle;
 use std::sync::{Arc, MutexGuard};
 
 fn unavailable(detail: String) -> CryptoError {
@@ -24,7 +24,7 @@ impl OrchestratorCore {
     pub fn keep_opened_in(&self, store: Arc<LocalStore>) {
         // In the order every call takes the two, so none is halfway through.
         let _orch = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        *self.opened() = Opened::kept_in(Arc::new(InboxStore::Platform(store)));
+        *self.opened() = Opened::kept_in(Arc::new(StoreHandle::Platform(store)));
     }
 
     /// The platform handled `message_id`: what it had to write is written.

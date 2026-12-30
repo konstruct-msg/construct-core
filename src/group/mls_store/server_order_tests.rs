@@ -5,6 +5,8 @@ use openmls::group::MlsGroupJoinConfig;
 use openmls::prelude::{LeafNodeParameters, Lifetime, NewSignerBundle};
 
 use super::*;
+use serde_bytes::ByteBuf;
+use std::collections::BTreeMap;
 
 const INVITE: [u8; 16] = [7; 16];
 
@@ -35,20 +37,35 @@ fn new_signer() -> SignatureKeyPair {
 }
 
 fn store_of(signer: &SignatureKeyPair) -> MlsStore {
-    MlsStore::new(signer.private().to_vec(), signer.to_public_vec())
+    let kept = construct_store::Store::open_in_memory(&[7; 32]).expect("store");
+    MlsStore::open(
+        Arc::new(kept),
+        signer.private().to_vec(),
+        signer.to_public_vec(),
+    )
 }
 
 fn new_store() -> MlsStore {
     store_of(&new_signer())
 }
 
+/// The same device after a restart: what it has is what the disk has.
 fn restarted(store: &MlsStore) -> MlsStore {
-    MlsStore::import_cfe(
-        &store.export_cfe().expect("export"),
+    MlsStore::open_in(
+        store.provider.storage().kept_in(),
         store.signer.private().to_vec(),
         store.signer.to_public_vec(),
     )
-    .expect("import")
+}
+
+/// A KeyPackage that answers no invite, as builds before 0.140.0 published them.
+fn catalogue_key_package(store: &MlsStore) -> Vec<u8> {
+    store.build_key_package(KeyPackage::builder()).expect("kp")
+}
+
+fn waits_on_nothing(store: &MlsStore, group: &[u8]) -> bool {
+    let own = store.provider.storage().own_commit(group);
+    own.expect("read").is_none()
 }
 
 fn answer(store: &MlsStore, group: &[u8]) -> InvitedDevice {
@@ -222,7 +239,7 @@ fn anothers_commit_takes_the_place_of_ours() {
         alice.confirm_commit(&group, 2).is_err(),
         "nor by a new name"
     );
-    assert!(alice.own_commits.is_empty());
+    assert!(waits_on_nothing(&alice, &group));
     everybody_reads_everybody(&mut [&mut alice, &mut bob, &mut carol], &group);
 }
 
@@ -244,7 +261,7 @@ fn a_commit_whose_answer_was_lost_is_applied_when_it_comes_back() {
     ));
     catch_up(&mut alice, &group, &server);
     assert_eq!(alice.epoch(&group).expect("epoch"), 2);
-    assert!(alice.own_commits.is_empty());
+    assert!(waits_on_nothing(&alice, &group));
 
     catch_up(&mut bob, &group, &server);
     carol.join_from_welcome(&added.welcome).expect("join");
@@ -267,7 +284,7 @@ fn an_answer_about_another_epoch_changes_nothing() {
 
     alice.confirm_commit(&group, 1).expect("confirm");
     assert_eq!(alice.member_count(&group).expect("count"), 1);
-    assert!(alice.own_commits.is_empty());
+    assert!(waits_on_nothing(&alice, &group));
 }
 
 /// A commit we were refused is not taken for the one that waits now.
@@ -276,7 +293,7 @@ fn a_discarded_commit_is_not_mistaken_for_the_next_one() {
     let (mut alice, _, group, _) = alice_and_bob();
     let first = alice.remove_member(&group, 1).expect("remove");
     alice.discard_commit(&group, 1).expect("discard");
-    assert!(alice.own_commits.is_empty());
+    assert!(waits_on_nothing(&alice, &group));
     alice
         .add_members(&group, &[answer(&new_store(), &group)])
         .expect("add");
@@ -311,7 +328,7 @@ fn an_answer_that_is_not_to_this_invite_is_not_added() {
     let another_group = answer(&bob, &[9; 16]);
     let mut anothers_signature = answer(&bob, &group);
     anothers_signature.consent_signature = answer(&bob, &group).consent_signature;
-    let catalogue = bob.generate_key_package().expect("kp");
+    let catalogue = catalogue_key_package(&bob);
     let from_the_catalogue = signed_for_the_server(&bob, &group, catalogue);
     let elsewhere = bob.accept_invite(&group, &[8; 16]).expect("accept");
     let inside_another_invite = signed_for_the_server(&bob, &group, elsewhere.key_package);
@@ -377,11 +394,13 @@ fn add_unchecked(admin: &mut MlsStore, group: &[u8], key_package: &[u8]) -> (Vec
     let kp = kp
         .validate(admin.provider.crypto(), ProtocolVersion::Mls10)
         .expect("valid for MLS");
-    let held = load_group(&admin.provider, &mut admin.groups, group).expect("group");
-    let (commit, welcome, _) = held
-        .add_members(&admin.provider, &admin.signer, &[kp])
-        .expect("add");
-    held.merge_pending_commit(&admin.provider).expect("merge");
+    let (commit, welcome) = admin
+        .in_group(group, |held, provider, signer| {
+            let (commit, welcome, _) = held.add_members(provider, signer, &[kp]).expect("add");
+            held.merge_pending_commit(provider).expect("merge");
+            Ok((commit, welcome))
+        })
+        .expect("group");
     (
         commit.to_bytes().expect("commit"),
         welcome.to_bytes().expect("welcome"),
@@ -399,7 +418,7 @@ fn key_package_showing(signer: &SignatureKeyPair, shown: Vec<u8>, group: &[u8]) 
         )
         .build(
             CIPHERSUITE,
-            &OpenMlsRustCrypto::default(),
+            &new_store().provider,
             signer,
             CredentialWithKey {
                 credential: BasicCredential::new(shown).into(),
@@ -422,7 +441,7 @@ fn stays_put(member: &mut MlsStore, group: &[u8], commit: &[u8]) -> MlsError {
 #[test]
 fn members_refuse_somebody_who_was_not_asked() {
     let (mut alice, mut bob, group, _) = alice_and_bob();
-    let catalogue = new_store().generate_key_package().expect("kp");
+    let catalogue = catalogue_key_package(&new_store());
     let (commit, _) = add_unchecked(&mut alice, &group, &catalogue);
     assert!(matches!(
         stays_put(&mut bob, &group, &commit),
@@ -477,9 +496,9 @@ fn a_leaf_that_shows_anothers_name_is_refused_by_everybody() {
 
 #[test]
 fn a_member_cannot_hand_their_seat_to_another_device() {
-    let (mut alice, mut bob, group, _) = alice_and_bob();
+    let (alice, mut bob, group, _) = alice_and_bob();
     let other = new_signer();
-    let held = load_group(&alice.provider, &mut alice.groups, &group).expect("group");
+    let mut held = load_group(&alice.provider, &group).expect("group");
     let commit = held
         .self_update_with_new_signer(
             &alice.provider,
@@ -506,8 +525,8 @@ fn a_member_cannot_hand_their_seat_to_another_device() {
 /// MLS lets a stranger with the group's public state commit themselves in.
 #[test]
 fn nobody_joins_by_their_own_commit() {
-    let (mut alice, mut bob, group, _) = alice_and_bob();
-    let info = load_group(&alice.provider, &mut alice.groups, &group)
+    let (alice, mut bob, group, _) = alice_and_bob();
+    let info = load_group(&alice.provider, &group)
         .expect("group")
         .export_group_info(alice.provider.crypto(), &alice.signer, true)
         .expect("info")
@@ -563,7 +582,7 @@ fn an_answer_to_one_group_does_not_open_another() {
 fn a_catalogue_key_package_opens_no_group() {
     let (mut alice, mut bob) = (new_store(), new_store());
     let group = alice.create_group().expect("create");
-    let catalogue = bob.generate_key_package().expect("kp");
+    let catalogue = catalogue_key_package(&bob);
     let (_, welcome) = add_unchecked(&mut alice, &group, &catalogue);
     assert!(matches!(
         bob.join_from_welcome(&welcome),
@@ -581,14 +600,19 @@ fn a_refused_welcome_leaves_the_group_it_imitates_alone() {
         .ciphersuite(CIPHERSUITE)
         .use_ratchet_tree_extension(true)
         .build();
-    let imitation = OpenMlsGroup::new_with_group_id(
-        &mallory.provider,
-        &mallory.signer,
-        &config,
-        GroupId::from_slice(&group),
-        mallory.credential(),
-    )
-    .expect("create");
+    let imitation = mallory
+        .provider
+        .keep(|provider| {
+            Ok(OpenMlsGroup::new_with_group_id(
+                provider,
+                &mallory.signer,
+                &config,
+                GroupId::from_slice(&group),
+                mallory.credential(),
+            )
+            .expect("create"))
+        })
+        .expect("kept");
     mallory.groups.insert(group.clone(), imitation);
     let elsewhere = answer(&bob, &[9; 16]).key_package;
     let (_, welcome) = add_unchecked(&mut mallory, &group, &elsewhere);
@@ -614,7 +638,7 @@ fn a_device_removed_unawares_comes_back_on_a_new_invite() {
     let bobs = answer(&bob, &group);
     add(&mut alice, &group, &mut server, &mut [(&mut bob, bobs)]);
     assert_eq!(bob.epoch(&group).expect("epoch"), 3);
-    assert!(bob.own_commits.is_empty());
+    assert!(waits_on_nothing(&bob, &group));
     everybody_reads_everybody(&mut [&mut alice, &mut bob], &group);
 }
 
@@ -652,43 +676,163 @@ fn a_group_older_than_its_members_answers_still_takes_people_in() {
     everybody_reads_everybody(&mut [&mut alice, &mut bob, &mut carol], &group);
 }
 
-// ── Persisted state ────────────────────────────────────────────────────
-
-/// A store written before 0.130.0 has no `own` field.
-#[test]
-fn a_store_without_own_commits_is_written_and_read_as_before() {
-    #[derive(serde::Serialize)]
-    struct Before {
-        ver: u8,
-        entries: Vec<CfeMlsStoreEntryV1>,
-    }
-    let before = Before {
-        ver: 1,
-        entries: vec![],
-    };
-    let blob = cfe::encode(CfeMessageType::MlsStore, &before).expect("encode");
-    let store = MlsStore::import_cfe(&blob, vec![0; 32], vec![0; 32]).expect("read");
-    assert_eq!(store.export_cfe().expect("export"), blob);
+/// The bytes the last write put on the disk: a checkpoint follows each commit, so the
+/// log holds that commit alone.
+fn last_write(dir: &std::path::Path) -> u64 {
+    std::fs::metadata(dir.join("store.db-wal"))
+        .expect("wal")
+        .len()
 }
 
-/// Every phone with a build before 0.138.0 keeps a store openmls 0.8.1 wrote. Written by core
-/// 0.137.0 (`b728281`): Alice and Bob in epoch 1, his message on its way to her, her commit adding
-/// Carol sent and not answered, Carol waiting for the Welcome. KeyPackages there live 50 years, so
-/// this does not start to fail when 84 days are over.
+/// Bytes put on the disk by one message sent and one received, by a device in `others` more groups.
+fn a_messages_cost(others: usize) -> (u64, u64) {
+    let dir = tempfile::tempdir().expect("dir");
+    let kept = construct_store::Store::open(dir.path().join("store.db"), &[7; 32]).expect("store");
+    let signer = new_signer();
+    let mut alice = MlsStore::open(
+        Arc::new(kept),
+        signer.private().to_vec(),
+        signer.to_public_vec(),
+    );
+    for _ in 0..others {
+        alice.create_group().expect("create");
+    }
+    let (mut bob, mut server) = (new_store(), Server::default());
+    let group = alice.create_group().expect("create");
+    let bobs = answer(&bob, &group);
+    add(&mut alice, &group, &mut server, &mut [(&mut bob, bobs)]);
+
+    // The first message of each side opens its ratchet; the ones after it are the usual ones.
+    everybody_reads_everybody(&mut [&mut alice, &mut bob], &group);
+    let theirs = bob.encrypt(&group, b"hello").expect("encrypt");
+    alice.encrypt(&group, b"hello").expect("encrypt");
+    let sent = last_write(dir.path());
+    alice.decrypt(&group, &theirs).expect("decrypt");
+    (sent, last_write(dir.path()))
+}
+
+/// Until 0.140.0 every message rewrote the state of every group: 3.1 MB with 50 groups of 50
+/// (todo 340). Mutation: write one more record with each change, a snapshot of all the others.
 #[test]
-fn a_store_written_by_openmls_0_8_1_goes_on_where_it_stopped() {
+fn a_message_writes_as_much_whatever_other_groups_there_are() {
+    let (sent, received) = a_messages_cost(0);
+    let (sent_of_many, received_of_many) = a_messages_cost(40);
+    // A bigger table is a deeper tree: a page or two more, however many groups there are.
+    const TWO_PAGES: u64 = 2 * (4096 + 24);
+    assert!(
+        sent_of_many <= sent + TWO_PAGES,
+        "sent: {sent} alone, {sent_of_many} beside 40 groups"
+    );
+    assert!(
+        received_of_many <= received + TWO_PAGES,
+        "received: {received} alone, {received_of_many} beside 40 groups"
+    );
+    assert!(
+        sent.max(received) < 20_000,
+        "{sent} sent, {received} received"
+    );
+}
+
+/// Mutations: put the group back into memory after a failed write; write each record on its own.
+#[test]
+fn what_the_disk_did_not_take_did_not_happen() {
+    use crate::store_handle::DISK_IS_FULL;
+    let (mut alice, mut bob, group, _) = alice_and_bob();
+    let message = alice.encrypt(&group, b"hello").expect("encrypt");
+    let carol = answer(&new_store(), &group);
+
+    DISK_IS_FULL.set(true);
+    let refused = [
+        bob.decrypt(&group, &message).map(drop),
+        bob.add_members(&group, std::slice::from_ref(&carol))
+            .map(drop),
+        bob.create_group().map(drop),
+        bob.accept_invite(&[9; 16], &INVITE).map(drop),
+    ];
+    DISK_IS_FULL.set(false);
+    for one in refused {
+        assert!(matches!(one, Err(MlsError::StoreUnavailable(_))), "{one:?}");
+    }
+
+    // Its key was not spent and no commit waits: both go as if for the first time.
+    assert_eq!(bob.decrypt(&group, &message).expect("again"), b"hello");
+    bob.add_members(&group, &[carol]).expect("no commit waits");
+    let mut bob = restarted(&bob);
+    assert!(
+        bob.decrypt(&group, &message).is_err(),
+        "a key is spent once, on the disk too"
+    );
+}
+
+/// Whoever holds a KeyPackage can write a Welcome with it. A false one must not use it up: the
+/// true one is still to come. Mutation: write what a refused operation changed.
+#[test]
+fn a_false_welcome_does_not_spend_the_answer() {
+    let (mut alice, mut mallory, mut bob) = (new_store(), new_store(), new_store());
+    let group = alice.create_group().expect("create");
+    let of_mallory = mallory.create_group().expect("create");
+    let given = answer(&bob, &group);
+
+    let (_, false_welcome) = add_unchecked(&mut mallory, &of_mallory, &given.key_package);
+    assert!(matches!(
+        bob.join_from_welcome(&false_welcome),
+        Err(MlsError::NoConsent(_))
+    ));
+
+    let added = alice.add_members(&group, &[given]).expect("add");
+    alice.confirm_commit(&group, 0).expect("confirm");
+    let mut bob = restarted(&bob);
+    bob.join_from_welcome(&added.welcome).expect("the true one");
+    everybody_reads_everybody(&mut [&mut alice, &mut bob], &group);
+}
+
+/// A leave is a proposal: it waits beside the group until somebody commits it, over a restart too.
+/// Mutation: keep no order of the proposals.
+#[test]
+fn a_leave_waits_over_a_restart() {
+    let (_, mut bob, group, _) = alice_and_bob();
+    bob.leave_group(&group).expect("leave");
+    let waiting = restarted(&bob)
+        .in_group(&group, |g, _, _| Ok(g.pending_proposals().count()))
+        .expect("group");
+    assert_eq!(waiting, 1);
+}
+
+const KEPT: &str = "src/group/mls_store/fixtures/openmls_0_10.rmp";
+
+/// Every phone keeps what an earlier OpenMLS wrote. `KEPT` was written by core 0.140.0: Alice and
+/// Bob in epoch 1, his message on its way to her, her commit adding Carol sent and not answered,
+/// Carol waiting for the Welcome. The next version of OpenMLS has to go on from there.
+///
+/// It is read as it is here, never written again: a file a later version wrote proves nothing.
+#[test]
+fn a_state_written_by_openmls_0_10_goes_on_where_it_stopped() {
     let kept: BTreeMap<String, ByteBuf> =
-        rmp_serde::from_slice(include_bytes!("fixtures/openmls_0_8_1.rmp")).expect("fixture");
+        rmp_serde::from_slice(include_bytes!("fixtures/openmls_0_10.rmp")).expect("fixture");
     let bytes = |name: &str| kept[name].to_vec();
-    let store = |name: &str| {
-        MlsStore::import_cfe(
-            &bytes(&format!("{name}.store")),
+    let device = |name: &str| {
+        let store = construct_store::Store::open_in_memory(&[7; 32]).expect("store");
+        let records: Vec<(ByteBuf, u8, ByteBuf, ByteBuf)> =
+            rmp_serde::from_slice(&kept[&format!("{name}.records")]).expect("records");
+        let records: Vec<_> = records
+            .into_iter()
+            .map(|(group_id, kind, part, value)| {
+                let key = construct_store::MlsRecordKey {
+                    group_id: group_id.into_vec(),
+                    kind,
+                    part: part.into_vec(),
+                };
+                (key, Some(value))
+            })
+            .collect();
+        store.write_mls_records(&records).expect("write");
+        MlsStore::open(
+            Arc::new(store),
             bytes(&format!("{name}.private")),
             bytes(&format!("{name}.public")),
         )
-        .expect("import")
     };
-    let (mut alice, mut bob, mut carol) = (store("alice"), store("bob"), store("carol"));
+    let (mut alice, mut bob, mut carol) = (device("alice"), device("bob"), device("carol"));
     let group = bytes("group");
 
     let read = alice.decrypt(&group, &bytes("message")).expect("decrypt");
@@ -701,4 +845,69 @@ fn a_store_written_by_openmls_0_8_1_goes_on_where_it_stopped() {
     everybody_reads_everybody(&mut [&mut alice, &mut bob, &mut carol], &group);
     let mut alice = restarted(&alice);
     everybody_reads_everybody(&mut [&mut alice, &mut bob, &mut carol], &group);
+}
+
+/// Writes the state the test above reads, for a new version of OpenMLS or another suite: under a
+/// new name, beside the old one. Its KeyPackages live 50 years.
+#[test]
+#[ignore = "writes a fixture"]
+fn write_the_state_as_this_version_keeps_it() {
+    let long_lived = |store: &MlsStore, group: &[u8]| {
+        let consent = Consent::new(group, &INVITE).and_then(|c| c.extensions());
+        let key_package = store
+            .build_key_package(
+                KeyPackage::builder()
+                    .leaf_node_capabilities(consent::capabilities())
+                    .key_package_extensions(consent.expect("extension"))
+                    .key_package_lifetime(Lifetime::new(50 * 365 * 86_400)),
+            )
+            .expect("kp");
+        signed_for_the_server(store, group, key_package)
+    };
+    let (mut alice, mut bob, carol) = (new_store(), new_store(), new_store());
+    let group = alice.create_group().expect("create");
+    let bobs = long_lived(&bob, &group);
+    let mut server = Server::default();
+    add(&mut alice, &group, &mut server, &mut [(&mut bob, bobs)]);
+    everybody_reads_everybody(&mut [&mut alice, &mut bob], &group);
+    let message = bob.encrypt(&group, b"on its way").expect("encrypt");
+    let carols = long_lived(&carol, &group);
+    let added = alice.add_members(&group, &[carols]).expect("add");
+
+    let mut kept: BTreeMap<String, ByteBuf> = [
+        ("group", group.clone()),
+        ("message", message),
+        ("commit", added.commit),
+        ("welcome", added.welcome),
+    ]
+    .map(|(name, bytes)| (name.to_string(), ByteBuf::from(bytes)))
+    .into();
+    for (name, store) in [("alice", &alice), ("bob", &bob), ("carol", &carol)] {
+        let records: Vec<_> = store
+            .provider
+            .storage()
+            .all(&[&[], &group])
+            .into_iter()
+            .map(|(key, value)| {
+                (
+                    ByteBuf::from(key.group_id),
+                    key.kind,
+                    ByteBuf::from(key.part),
+                    ByteBuf::from(value.to_vec()),
+                )
+            })
+            .collect();
+        let records = rmp_serde::to_vec(&records).expect("encode");
+        kept.insert(format!("{name}.records"), records.into());
+        kept.insert(
+            format!("{name}.private"),
+            store.signer.private().to_vec().into(),
+        );
+        kept.insert(
+            format!("{name}.public"),
+            store.signer.to_public_vec().into(),
+        );
+    }
+    assert!(!std::path::Path::new(KEPT).exists(), "it is there already");
+    std::fs::write(KEPT, rmp_serde::to_vec(&kept).expect("encode")).expect("write");
 }

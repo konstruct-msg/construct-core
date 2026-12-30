@@ -20,6 +20,7 @@ mod invites;
 mod kv;
 mod media;
 mod messages;
+mod mls;
 mod notes;
 mod peer_devices;
 mod photo_outbox;

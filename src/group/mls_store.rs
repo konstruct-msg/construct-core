@@ -1,25 +1,19 @@
 //! Device-level MLS store: one long-lived OpenMLS storage per device.
 //!
-//! OpenMLS persists *everything* through the provider's `StorageProvider`
-//! during every operation: group state, ratchet secrets, and — critically —
-//! the private init/encryption keys of generated KeyPackages (keyed by the
-//! package's hash reference, written by `KeyPackageBuilder::build`). A Welcome
-//! can only be decrypted by the storage that generated the KeyPackage it
-//! addresses, so per-group throwaway providers (the previous `MlsGroup`
-//! wrapper) could create groups but never join one.
+//! OpenMLS persists *everything* through the provider's `StorageProvider` during every operation:
+//! group state, ratchet secrets, and — critically — the private keys of the KeyPackages made here.
+//! A Welcome can only be decrypted by the storage that made the KeyPackage it addresses, so there
+//! is ONE storage for the device, and it is the local store (`records`).
 //!
-//! `MlsStore` therefore owns ONE `OpenMlsRustCrypto` provider for the device:
-//!   - `generate_key_package()` writes private material into it,
-//!   - `join_from_welcome()` finds that material in it,
-//!   - every group is loaded from it by group id (`MlsGroup::load`),
-//!   - `export_cfe()` / `import_cfe()` snapshot the whole storage as a
-//!     versioned CFE blob (`CfeMlsStoreV1`, msg_type 0x44) that the host app
-//!     persists in its secure store, exactly like the other key-state blobs.
+//! An operation is on the disk when it returns: what it changed is written in one transaction, and
+//! an operation that fails, or cannot be written, changes nothing. So whatever it returns may
+//! leave the device at once.
 //!
-//! The Ed25519 signer is NOT part of the blob — it is the device identity
-//! key, owned by the platform key store, and is passed back in on import.
+//! The Ed25519 signer is not kept here: it is the device identity key, owned by the platform key
+//! store.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use openmls::credentials::BasicCredential;
 use openmls::group::{StagedCommit, StagedWelcome};
@@ -31,15 +25,14 @@ use openmls::prelude::{
     Sender, Welcome,
 };
 use openmls_basic_credential::SignatureKeyPair;
-use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::signatures::Signer;
 use openmls_traits::storage::StorageProvider;
-use serde_bytes::ByteBuf;
 use sha2::{Digest, Sha256};
 
-use crate::cfe::{self, CfeMessageType, CfeMlsOwnCommitV1, CfeMlsStoreEntryV1, CfeMlsStoreV1};
 use crate::group::consent::{self, Consent, InviteAcceptance, InvitedDevice};
 use crate::group::mls_error::MlsError;
+use crate::group::records::{Provider, RecordError};
+use crate::store_handle::StoreHandle;
 
 pub const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
 
@@ -53,64 +46,81 @@ pub struct MemberAddition {
 }
 
 pub struct MlsStore {
-    provider: OpenMlsRustCrypto,
+    provider: Provider,
     signer: SignatureKeyPair,
-    /// Working copies of loaded groups. OpenMLS writes every mutation through
-    /// the provider storage, so these are caches, not the source of truth.
+    /// Working copies of loaded groups, each as the store has it.
     groups: HashMap<Vec<u8>, OpenMlsGroup>,
-    /// Hash of the commit each group waits for an answer on. An entry lives exactly as long as
-    /// the group's pending commit.
-    own_commits: BTreeMap<Vec<u8>, Vec<u8>>,
 }
 
-/// Load a group from storage into the working cache (no-op if cached).
-/// Free-standing so callers can split-borrow `provider`/`signer` alongside.
-fn load_group<'a>(
-    provider: &OpenMlsRustCrypto,
-    groups: &'a mut HashMap<Vec<u8>, OpenMlsGroup>,
-    group_id: &[u8],
-) -> Result<&'a mut OpenMlsGroup, MlsError> {
-    if !groups.contains_key(group_id) {
-        let gid = GroupId::from_slice(group_id);
-        let group = OpenMlsGroup::load(provider.storage(), &gid)
-            .map_err(|e| MlsError::SerializationError(format!("load group: {e:?}")))?
-            .ok_or(MlsError::NotAMember)?;
-        groups.insert(group_id.to_vec(), group);
-    }
-    Ok(groups.get_mut(group_id).expect("just inserted"))
+fn load_group(provider: &Provider, group_id: &[u8]) -> Result<OpenMlsGroup, MlsError> {
+    OpenMlsGroup::load(provider.storage(), &GroupId::from_slice(group_id))
+        .map_err(|e| MlsError::SerializationError(format!("load group: {e:?}")))?
+        .ok_or(MlsError::NotAMember)
 }
 
-/// The group whose own commit, made from `epoch`, waits for an answer.
-fn pending_group<'a>(
-    provider: &OpenMlsRustCrypto,
-    groups: &'a mut HashMap<Vec<u8>, OpenMlsGroup>,
-    group_id: &[u8],
-    epoch: u64,
-) -> Result<&'a mut OpenMlsGroup, MlsError> {
-    let group = load_group(provider, groups, group_id)?;
+/// The commit made from `epoch` has to be the one that waits for an answer.
+fn check_pending(group: &OpenMlsGroup, epoch: u64) -> Result<(), MlsError> {
     if group.pending_commit().is_none() || group.epoch().as_u64() != epoch {
         return Err(MlsError::CommitError(format!(
             "no commit of ours waits in epoch {epoch}"
         )));
     }
-    Ok(group)
+    Ok(())
+}
+
+fn unkept(e: RecordError) -> MlsError {
+    MlsError::StoreUnavailable(e.to_string())
 }
 
 impl MlsStore {
     // ── Lifecycle ──────────────────────────────────────────────────────
 
-    /// A fresh store bound to the device's Ed25519 identity keypair.
-    pub fn new(signer_private_key: Vec<u8>, signer_public_key: Vec<u8>) -> Self {
+    /// The MLS state kept in `store`, signing with the device's Ed25519 identity keypair.
+    pub fn open(
+        store: Arc<construct_store::Store>,
+        signer_private_key: Vec<u8>,
+        signer_public_key: Vec<u8>,
+    ) -> Self {
+        Self::open_in(
+            Arc::new(StoreHandle::Native(store)),
+            signer_private_key,
+            signer_public_key,
+        )
+    }
+
+    pub(crate) fn open_in(
+        store: Arc<StoreHandle>,
+        signer_private_key: Vec<u8>,
+        signer_public_key: Vec<u8>,
+    ) -> Self {
         Self {
-            provider: OpenMlsRustCrypto::default(),
+            provider: Provider::new(store),
             signer: SignatureKeyPair::from_raw(
                 CIPHERSUITE.signature_algorithm(),
                 signer_private_key,
                 signer_public_key,
             ),
             groups: HashMap::new(),
-            own_commits: BTreeMap::new(),
         }
+    }
+
+    /// One operation on a group. The copy in memory goes with an operation that failed, and the
+    /// next one reads the group from the disk: the two never differ.
+    fn in_group<T>(
+        &mut self,
+        group_id: &[u8],
+        operation: impl FnOnce(&mut OpenMlsGroup, &Provider, &SignatureKeyPair) -> Result<T, MlsError>,
+    ) -> Result<T, MlsError> {
+        let mut group = match self.groups.remove(group_id) {
+            Some(group) => group,
+            None => load_group(&self.provider, group_id)?,
+        };
+        let signer = &self.signer;
+        let done = self
+            .provider
+            .keep(|provider| operation(&mut group, provider, signer))?;
+        self.groups.insert(group_id.to_vec(), group);
+        Ok(done)
     }
 
     fn credential(&self) -> CredentialWithKey {
@@ -123,16 +133,8 @@ impl MlsStore {
 
     // ── Key packages ───────────────────────────────────────────────────
 
-    /// Generate a KeyPackage for publishing to the server (PublishKeyPackage).
-    /// The private init/encryption keys are written into this store — the
-    /// caller MUST persist the exported CFE blob before uploading the package,
-    /// or an inviter's Welcome will reference keys we no longer hold.
-    pub fn generate_key_package(&self) -> Result<Vec<u8>, MlsError> {
-        self.build_key_package(KeyPackage::builder())
-    }
-
     /// Accept an invite: a KeyPackage for this group and this invite only, and the signature the
-    /// server asks for. Persist the exported blob before sending the answer.
+    /// server asks for.
     ///
     /// An invite has no term of its own; an answer has the KeyPackage's, 84 days. A later Add is
     /// refused and the person is asked again.
@@ -158,9 +160,11 @@ impl MlsStore {
     }
 
     fn build_key_package(&self, builder: KeyPackageBuilder) -> Result<Vec<u8>, MlsError> {
-        let bundle = builder
-            .build(CIPHERSUITE, &self.provider, &self.signer, self.credential())
-            .map_err(|e| MlsError::CryptoError(format!("key package: {e}")))?;
+        let bundle = self.provider.keep(|provider| {
+            builder
+                .build(CIPHERSUITE, provider, &self.signer, self.credential())
+                .map_err(|e| MlsError::CryptoError(format!("key package: {e}")))
+        })?;
 
         MlsMessageOut::from(bundle.key_package().clone())
             .to_bytes()
@@ -179,14 +183,16 @@ impl MlsStore {
             .build();
 
         let group_id = crate::uuid::random().to_vec();
-        let group = OpenMlsGroup::new_with_group_id(
-            &self.provider,
-            &self.signer,
-            &config,
-            GroupId::from_slice(&group_id),
-            self.credential(),
-        )
-        .map_err(|e| MlsError::CryptoError(format!("create group: {e}")))?;
+        let group = self.provider.keep(|provider| {
+            OpenMlsGroup::new_with_group_id(
+                provider,
+                &self.signer,
+                &config,
+                GroupId::from_slice(&group_id),
+                self.credential(),
+            )
+            .map_err(|e| MlsError::CryptoError(format!("create group: {e}")))
+        })?;
 
         self.groups.insert(group_id.clone(), group);
         Ok(group_id)
@@ -209,35 +215,42 @@ impl MlsStore {
             _ => return Err(MlsError::WelcomeError("not a Welcome message".into())),
         };
 
-        // Read before staging: staging spends the KeyPackage.
-        let consent = self.consent_given_for(&welcome)?;
+        let group = self.provider.keep(|provider| {
+            // Read before staging: staging spends the KeyPackage.
+            let consent = self.consent_given_for(&welcome)?;
 
-        // The tree's leaves are not checked for age (RFC 9420, 7.3 leaves it open for a received
-        // tree): a member who has never committed keeps the leaf they joined with, and after its
-        // 84 days nobody new could join the group they are in.
-        //
-        // A state of this group we still hold is replaced: a device removed while it was offline
-        // is never shown the commit that removed it (the server gives nothing older than the one
-        // that let it in), and it has just agreed to this group again.
-        let staged = StagedWelcome::build_from_welcome(&self.provider, &config, welcome)
-            .and_then(|join| join.skip_lifetime_validation().replace_old_group().build())
-            .map_err(|e| MlsError::WelcomeError(format!("stage join: {e}")))?;
+            // The tree's leaves are not checked for age (RFC 9420, 7.3 leaves it open for a
+            // received tree): a member who has never committed keeps the leaf they joined with, and
+            // after its 84 days nobody new could join the group they are in.
+            //
+            // A state of this group we still hold is replaced: a device removed while it was
+            // offline is never shown the commit that removed it (the server gives nothing older
+            // than the one that let it in), and it has just agreed to this group again.
+            let staged = StagedWelcome::build_from_welcome(provider, &config, welcome)
+                .and_then(|join| join.skip_lifetime_validation().replace_old_group().build())
+                .map_err(|e| MlsError::WelcomeError(format!("stage join: {e}")))?;
 
-        if !consent.is_for_group(staged.group_context().group_id().as_slice()) {
-            return Err(MlsError::NoConsent(
-                "the welcome leads into another group".into(),
-            ));
-        }
-        for member in staged.members() {
-            consent::check_credential(&member.credential, &member.signature_key)?;
-        }
+            let group_id = staged.group_context().group_id().clone();
+            if !consent.is_for_group(group_id.as_slice()) {
+                return Err(MlsError::NoConsent(
+                    "the welcome leads into another group".into(),
+                ));
+            }
+            for member in staged.members() {
+                consent::check_credential(&member.credential, &member.signature_key)?;
+            }
 
-        let group = staged
-            .into_group(&self.provider)
-            .map_err(|e| MlsError::WelcomeError(format!("join group: {e}")))?;
+            let group = staged
+                .into_group(provider)
+                .map_err(|e| MlsError::WelcomeError(format!("join group: {e}")))?;
+            provider
+                .storage()
+                .delete_own_commit(group_id.as_slice())
+                .map_err(unkept)?;
+            Ok(group)
+        })?;
 
         let group_id = group.group_id().as_slice().to_vec();
-        self.own_commits.remove(&group_id);
         self.groups.insert(group_id.clone(), group);
         Ok(group_id)
     }
@@ -262,29 +275,30 @@ impl MlsStore {
     // ── Messages ───────────────────────────────────────────────────────
 
     pub fn encrypt(&mut self, group_id: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, MlsError> {
-        let group = load_group(&self.provider, &mut self.groups, group_id)?;
-        group
-            .create_message(&self.provider, &self.signer, plaintext)
-            .map_err(|e| MlsError::EncryptionError(format!("encrypt: {e}")))?
-            .to_bytes()
-            .map_err(|e| MlsError::SerializationError(format!("message encode: {e}")))
+        self.in_group(group_id, |group, provider, signer| {
+            group
+                .create_message(provider, signer, plaintext)
+                .map_err(|e| MlsError::EncryptionError(format!("encrypt: {e}")))?
+                .to_bytes()
+                .map_err(|e| MlsError::SerializationError(format!("message encode: {e}")))
+        })
     }
 
     pub fn decrypt(&mut self, group_id: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, MlsError> {
         let proto = parse_protocol_message(ciphertext)
             .map_err(|e| MlsError::EncryptionError(format!("deserialize: {e}")))?;
 
-        let group = load_group(&self.provider, &mut self.groups, group_id)?;
-        let processed = group
-            .process_message(&self.provider, proto)
-            .map_err(|e| MlsError::EncryptionError(format!("process: {e}")))?;
-
-        match processed.into_content() {
-            openmls::prelude::ProcessedMessageContent::ApplicationMessage(app_msg) => {
-                Ok(app_msg.into_bytes())
+        self.in_group(group_id, |group, provider, _| {
+            let processed = group
+                .process_message(provider, proto)
+                .map_err(|e| MlsError::EncryptionError(format!("process: {e}")))?;
+            match processed.into_content() {
+                openmls::prelude::ProcessedMessageContent::ApplicationMessage(app_msg) => {
+                    Ok(app_msg.into_bytes())
+                }
+                _ => Err(MlsError::EncryptionError("unexpected message type".into())),
             }
-            _ => Err(MlsError::EncryptionError("unexpected message type".into())),
-        }
+        })
     }
 
     // ── Members ────────────────────────────────────────────────────────
@@ -293,7 +307,7 @@ impl MlsStore {
     /// group and the invite its person was sent.
     ///
     /// The commit is **not** applied: this device stays in the epoch it is in until the server
-    /// has answered. Persist, submit it with `epoch()`, then `confirm_commit` or, on a refusal,
+    /// has answered. Submit it with `epoch()`, then `confirm_commit` or, on a refusal,
     /// `discard_commit`; after a refusal the same answers are added again, on the newer epoch.
     pub fn add_members(
         &mut self,
@@ -305,23 +319,24 @@ impl MlsStore {
             key_packages.push(self.accepted_key_package(group_id, device)?);
         }
 
-        let group = load_group(&self.provider, &mut self.groups, group_id)?;
-        if group.pending_commit().is_some() {
-            return Err(MlsError::CommitPending);
-        }
-        let (commit, welcome, _group_info) = group
-            .add_members(&self.provider, &self.signer, &key_packages)
-            .map_err(|e| MlsError::CryptoError(format!("add members: {e}")))?;
+        self.in_group(group_id, |group, provider, signer| {
+            if group.pending_commit().is_some() {
+                return Err(MlsError::CommitPending);
+            }
+            let (commit, welcome, _group_info) = group
+                .add_members(provider, signer, &key_packages)
+                .map_err(|e| MlsError::CryptoError(format!("add members: {e}")))?;
 
-        Ok(MemberAddition {
-            commit: self.remember_own_commit(group_id, commit)?,
-            welcome: welcome
-                .to_bytes()
-                .map_err(|e| MlsError::SerializationError(format!("welcome encode: {e}")))?,
-            key_package_refs: devices
-                .iter()
-                .map(|d| consent::key_package_ref(&d.key_package))
-                .collect(),
+            Ok(MemberAddition {
+                commit: remember_own_commit(provider, group_id, commit)?,
+                welcome: welcome
+                    .to_bytes()
+                    .map_err(|e| MlsError::SerializationError(format!("welcome encode: {e}")))?,
+                key_package_refs: devices
+                    .iter()
+                    .map(|d| consent::key_package_ref(&d.key_package))
+                    .collect(),
+            })
         })
     }
 
@@ -373,25 +388,31 @@ impl MlsStore {
     /// `add_members`.
     pub fn remove_member(&mut self, group_id: &[u8], leaf_index: u32) -> Result<Vec<u8>, MlsError> {
         let leaf = openmls::prelude::LeafNodeIndex::new(leaf_index);
-        let group = load_group(&self.provider, &mut self.groups, group_id)?;
-        if group.pending_commit().is_some() {
-            return Err(MlsError::CommitPending);
-        }
-        let (commit, _, _) = group
-            .remove_members(&self.provider, &self.signer, &[leaf])
-            .map_err(|e| MlsError::CryptoError(format!("remove: {e}")))?;
-        self.remember_own_commit(group_id, commit)
+        self.in_group(group_id, |group, provider, signer| {
+            if group.pending_commit().is_some() {
+                return Err(MlsError::CommitPending);
+            }
+            let (commit, _, _) = group
+                .remove_members(provider, signer, &[leaf])
+                .map_err(|e| MlsError::CryptoError(format!("remove: {e}")))?;
+            remember_own_commit(provider, group_id, commit)
+        })
     }
 
     // ── The server's answer to our commit ──────────────────────────────
 
     /// The server took the commit made from `epoch`: move to the next one.
     pub fn confirm_commit(&mut self, group_id: &[u8], epoch: u64) -> Result<(), MlsError> {
-        pending_group(&self.provider, &mut self.groups, group_id, epoch)?
-            .merge_pending_commit(&self.provider)
-            .map_err(|e| MlsError::CommitError(format!("merge own: {e}")))?;
-        self.own_commits.remove(group_id);
-        Ok(())
+        self.in_group(group_id, |group, provider, _| {
+            check_pending(group, epoch)?;
+            group
+                .merge_pending_commit(provider)
+                .map_err(|e| MlsError::CommitError(format!("merge own: {e}")))?;
+            provider
+                .storage()
+                .delete_own_commit(group_id)
+                .map_err(unkept)
+        })
     }
 
     /// The server refused the commit made from `epoch`: forget it, stay in `epoch`.
@@ -399,49 +420,36 @@ impl MlsStore {
     /// Only on a refusal. With no answer, fetch the group's commits first: if ours is among them
     /// the server took it, and `process_commit` applies it.
     pub fn discard_commit(&mut self, group_id: &[u8], epoch: u64) -> Result<(), MlsError> {
-        pending_group(&self.provider, &mut self.groups, group_id, epoch)?
-            .clear_pending_commit(self.provider.storage())
-            .map_err(|e| MlsError::CommitError(format!("discard own: {e}")))?;
-        self.own_commits.remove(group_id);
-        Ok(())
-    }
-
-    /// OpenMLS cannot open a commit of its own when the server hands it back, so its hash is kept
-    /// to know it by.
-    fn remember_own_commit(
-        &mut self,
-        group_id: &[u8],
-        commit: MlsMessageOut,
-    ) -> Result<Vec<u8>, MlsError> {
-        let commit = commit
-            .to_bytes()
-            .map_err(|e| MlsError::SerializationError(format!("commit encode: {e}")))?;
-        self.own_commits
-            .insert(group_id.to_vec(), commit_hash(&commit));
-        Ok(commit)
+        self.in_group(group_id, |group, provider, _| {
+            check_pending(group, epoch)?;
+            group
+                .clear_pending_commit(provider.storage())
+                .map_err(|e| MlsError::CommitError(format!("discard own: {e}")))?;
+            provider
+                .storage()
+                .delete_own_commit(group_id)
+                .map_err(unkept)
+        })
     }
 
     /// Propose leaving. The returned message must be broadcast; another
     /// member's commit actually removes us.
     pub fn leave_group(&mut self, group_id: &[u8]) -> Result<Vec<u8>, MlsError> {
-        let group = load_group(&self.provider, &mut self.groups, group_id)?;
-        group
-            .leave_group(&self.provider, &self.signer)
-            .map_err(|e| MlsError::CryptoError(format!("leave: {e}")))?
-            .to_bytes()
-            .map_err(|e| MlsError::SerializationError(format!("leave commit: {e}")))
+        self.in_group(group_id, |group, provider, signer| {
+            group
+                .leave_group(provider, signer)
+                .map_err(|e| MlsError::CryptoError(format!("leave: {e}")))?
+                .to_bytes()
+                .map_err(|e| MlsError::SerializationError(format!("leave commit: {e}")))
+        })
     }
 
     pub fn member_count(&mut self, group_id: &[u8]) -> Result<u32, MlsError> {
-        Ok(load_group(&self.provider, &mut self.groups, group_id)?
-            .members()
-            .count() as u32)
+        self.in_group(group_id, |group, _, _| Ok(group.members().count() as u32))
     }
 
     pub fn epoch(&mut self, group_id: &[u8]) -> Result<u64, MlsError> {
-        Ok(load_group(&self.provider, &mut self.groups, group_id)?
-            .epoch()
-            .as_u64())
+        self.in_group(group_id, |group, _, _| Ok(group.epoch().as_u64()))
     }
 
     // ── Commits the server hands out ───────────────────────────────────
@@ -455,105 +463,54 @@ impl MlsStore {
         let proto = parse_protocol_message(commit_bytes)
             .map_err(|e| MlsError::CommitError(format!("deserialize: {e}")))?;
 
-        let group = load_group(&self.provider, &mut self.groups, group_id)?;
-        if self.own_commits.get(group_id) == Some(&commit_hash(commit_bytes)) {
-            group
-                .merge_pending_commit(&self.provider)
-                .map_err(|e| MlsError::CommitError(format!("merge own: {e}")))?;
-            self.own_commits.remove(group_id);
-            return Ok(());
-        }
-        let processed = group
-            .process_message(&self.provider, proto)
-            .map_err(|e| MlsError::CommitError(format!("process: {e}")))?;
-        let sender = processed.sender().clone();
-
-        match processed.into_content() {
-            openmls::prelude::ProcessedMessageContent::StagedCommitMessage(staged) => {
-                check_commit(group, &sender, &staged)?;
+        self.in_group(group_id, |group, provider, _| {
+            let own = provider.storage().own_commit(group_id).map_err(unkept)?;
+            if own == Some(commit_hash(commit_bytes)) {
                 group
-                    .merge_staged_commit(&self.provider, *staged)
-                    .map_err(|e| MlsError::CommitError(format!("merge: {e}")))?;
-                self.own_commits.remove(group_id);
-                Ok(())
+                    .merge_pending_commit(provider)
+                    .map_err(|e| MlsError::CommitError(format!("merge own: {e}")))?;
+                return provider
+                    .storage()
+                    .delete_own_commit(group_id)
+                    .map_err(unkept);
             }
-            _ => Err(MlsError::CommitError("not a commit".into())),
-        }
-    }
+            let processed = group
+                .process_message(provider, proto)
+                .map_err(|e| MlsError::CommitError(format!("process: {e}")))?;
+            let sender = processed.sender().clone();
 
-    // ── Persistence (CFE) ──────────────────────────────────────────────
-
-    /// Snapshot the entire MLS storage (all groups + key package private
-    /// material) as a CFE blob. Call after every mutating operation and
-    /// persist in the platform secure store.
-    pub fn export_cfe(&self) -> Result<Vec<u8>, MlsError> {
-        let values = self
-            .provider
-            .storage()
-            .values
-            .read()
-            .map_err(|_| MlsError::SerializationError("storage lock poisoned".into()))?;
-
-        let mut entries: Vec<CfeMlsStoreEntryV1> = values
-            .iter()
-            .map(|(k, v)| CfeMlsStoreEntryV1 {
-                key: ByteBuf::from(k.clone()),
-                value: crate::crypto::SecretBytes::from(v.clone()),
-            })
-            .collect();
-        entries.sort_by(|a, b| a.key.cmp(&b.key));
-
-        let payload = CfeMlsStoreV1 {
-            version: 1,
-            entries,
-            own_commits: self
-                .own_commits
-                .iter()
-                .map(|(group_id, hash)| CfeMlsOwnCommitV1 {
-                    group_id: ByteBuf::from(group_id.clone()),
-                    commit_hash: ByteBuf::from(hash.clone()),
-                })
-                .collect(),
-        };
-        cfe::encode(CfeMessageType::MlsStore, &payload)
-            .map_err(|e| MlsError::SerializationError(format!("cfe encode: {e}")))
-    }
-
-    /// Restore a store from a CFE blob + the device Ed25519 identity keypair
-    /// (the signer is never part of the blob). Groups load lazily by id.
-    pub fn import_cfe(
-        data: &[u8],
-        signer_private_key: Vec<u8>,
-        signer_public_key: Vec<u8>,
-    ) -> Result<Self, MlsError> {
-        let payload: CfeMlsStoreV1 = cfe::decode_as(data, CfeMessageType::MlsStore)
-            .map_err(|e| MlsError::SerializationError(format!("cfe decode: {e}")))?;
-        if payload.version != 1 {
-            return Err(MlsError::SerializationError(format!(
-                "mls store version {} is not supported (this core reads 1)",
-                payload.version
-            )));
-        }
-
-        let mut store = Self::new(signer_private_key, signer_public_key);
-        store.own_commits = payload
-            .own_commits
-            .into_iter()
-            .map(|c| (c.group_id.into_vec(), c.commit_hash.into_vec()))
-            .collect();
-        {
-            let mut values = store
-                .provider
-                .storage()
-                .values
-                .write()
-                .map_err(|_| MlsError::SerializationError("storage lock poisoned".into()))?;
-            for entry in payload.entries {
-                values.insert(entry.key.into_vec(), entry.value.into_vec());
+            match processed.into_content() {
+                openmls::prelude::ProcessedMessageContent::StagedCommitMessage(staged) => {
+                    check_commit(group, &sender, &staged)?;
+                    group
+                        .merge_staged_commit(provider, *staged)
+                        .map_err(|e| MlsError::CommitError(format!("merge: {e}")))?;
+                    provider
+                        .storage()
+                        .delete_own_commit(group_id)
+                        .map_err(unkept)
+                }
+                _ => Err(MlsError::CommitError("not a commit".into())),
             }
-        }
-        Ok(store)
+        })
     }
+}
+
+/// OpenMLS cannot open a commit of its own when the server hands it back, so its hash is kept to
+/// know it by.
+fn remember_own_commit(
+    provider: &Provider,
+    group_id: &[u8],
+    commit: MlsMessageOut,
+) -> Result<Vec<u8>, MlsError> {
+    let commit = commit
+        .to_bytes()
+        .map_err(|e| MlsError::SerializationError(format!("commit encode: {e}")))?;
+    provider
+        .storage()
+        .put_own_commit(group_id, &commit_hash(&commit))
+        .map_err(unkept)?;
+    Ok(commit)
 }
 
 fn commit_hash(commit: &[u8]) -> Vec<u8> {
@@ -627,8 +584,21 @@ mod tests {
     }
 
     fn make_store() -> MlsStore {
+        let kept = construct_store::Store::open_in_memory(&[7; 32]).expect("store");
         let signer = SignatureKeyPair::new(CIPHERSUITE.signature_algorithm()).expect("keygen");
-        MlsStore::new(signer.private().to_vec(), signer.to_public_vec())
+        MlsStore::open(
+            Arc::new(kept),
+            signer.private().to_vec(),
+            signer.to_public_vec(),
+        )
+    }
+
+    fn restarted(store: &MlsStore) -> MlsStore {
+        MlsStore::open_in(
+            store.provider.storage().kept_in(),
+            store.signer.private().to_vec(),
+            store.signer.to_public_vec(),
+        )
     }
 
     /// Full two-party flow: Alice creates a group, Bob accepts her invite,
@@ -668,31 +638,17 @@ mod tests {
         );
     }
 
-    /// The store must survive a CFE export/import round-trip mid-ratchet:
-    /// restored stores decrypt new messages and keep committing.
+    /// A restart mid-ratchet: the devices go on reading, writing and committing.
     #[test]
-    fn test_store_survives_cfe_roundtrip() {
-        let alice_signer =
-            SignatureKeyPair::new(CIPHERSUITE.signature_algorithm()).expect("keygen");
-        let bob_signer = SignatureKeyPair::new(CIPHERSUITE.signature_algorithm()).expect("keygen");
-        let mut alice = MlsStore::new(
-            alice_signer.private().to_vec(),
-            alice_signer.to_public_vec(),
-        );
-        let bob = MlsStore::new(bob_signer.private().to_vec(), bob_signer.to_public_vec());
+    fn a_group_goes_on_after_a_restart() {
+        let mut alice = make_store();
+        let bob = make_store();
 
         let group_id = alice.create_group().expect("create");
         let bob_answer = answer(&bob, &group_id);
 
-        // Bob persists after accepting (the private init key
-        // must survive until the Welcome arrives — possibly days later).
-        let bob_blob = bob.export_cfe().expect("bob export");
-        let mut bob = MlsStore::import_cfe(
-            &bob_blob,
-            bob_signer.private().to_vec(),
-            bob_signer.to_public_vec(),
-        )
-        .expect("bob import");
+        // The private keys of the answer have to be there when the Welcome comes, days later.
+        let mut bob = restarted(&bob);
 
         let addition = alice.add_members(&group_id, &bob_answer).expect("add bob");
         alice.confirm_commit(&group_id, 0).expect("confirm");
@@ -707,20 +663,8 @@ mod tests {
         );
 
         // Both sides "restart".
-        let alice_blob = alice.export_cfe().expect("alice export");
-        let bob_blob = bob.export_cfe().expect("bob export");
-        let mut alice = MlsStore::import_cfe(
-            &alice_blob,
-            alice_signer.private().to_vec(),
-            alice_signer.to_public_vec(),
-        )
-        .expect("alice import");
-        let mut bob = MlsStore::import_cfe(
-            &bob_blob,
-            bob_signer.private().to_vec(),
-            bob_signer.to_public_vec(),
-        )
-        .expect("bob import");
+        let mut alice = restarted(&alice);
+        let mut bob = restarted(&bob);
 
         assert_eq!(alice.member_count(&group_id).expect("count"), 2);
         assert_eq!(bob.member_count(&group_id).expect("count"), 2);
@@ -750,37 +694,6 @@ mod tests {
         let ct = carol.encrypt(&group_id, b"hi all").expect("encrypt");
         assert_eq!(alice.decrypt(&group_id, &ct).expect("decrypt"), b"hi all");
         assert_eq!(bob.decrypt(&group_id, &ct).expect("decrypt"), b"hi all");
-    }
-
-    #[test]
-    fn a_store_written_by_a_later_layout_is_refused_not_misread() {
-        let later = cfe::encode(
-            CfeMessageType::MlsStore,
-            &CfeMlsStoreV1 {
-                version: 2,
-                entries: vec![],
-                own_commits: vec![],
-            },
-        )
-        .expect("encode");
-        assert!(MlsStore::import_cfe(&later, vec![0u8; 32], vec![0u8; 32]).is_err());
-    }
-
-    #[test]
-    fn test_import_rejects_garbage_and_wrong_type() {
-        assert!(MlsStore::import_cfe(b"not a cfe blob", vec![0u8; 32], vec![0u8; 32]).is_err());
-
-        // A valid CFE envelope of a different msg_type must be rejected.
-        let other = cfe::encode(
-            CfeMessageType::Generic,
-            &CfeMlsStoreV1 {
-                version: 1,
-                entries: vec![],
-                own_commits: vec![],
-            },
-        )
-        .expect("encode");
-        assert!(MlsStore::import_cfe(&other, vec![0u8; 32], vec![0u8; 32]).is_err());
     }
 
     #[test]

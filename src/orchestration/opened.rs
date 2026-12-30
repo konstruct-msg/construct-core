@@ -12,36 +12,12 @@
 
 use crate::orchestration::orchestrator::decrypted_actions;
 use crate::orchestration::{Action, EnvelopeFacts, IncomingEvent, Orchestrator, SecureStoreSlot};
+#[cfg(test)]
+use crate::store_handle::DISK_IS_FULL;
+use crate::store_handle::StoreHandle;
 use construct_store::{OpenedAgain, OpenedMessage, Store};
 use std::collections::HashMap;
 use std::sync::Arc;
-
-/// The Rust client owns its store directly. Mobile bindings hold a wipeable handle.
-pub(crate) enum InboxStore {
-    Native(Arc<Store>),
-    #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
-    Platform(Arc<crate::LocalStore>),
-}
-
-impl InboxStore {
-    fn with<T>(
-        &self,
-        f: impl FnOnce(&Store) -> Result<T, construct_store::StoreError>,
-    ) -> Result<T, String> {
-        match self {
-            Self::Native(store) => f(store).map_err(|e| e.to_string()),
-            #[cfg(any(feature = "ios", feature = "mac", feature = "android"))]
-            Self::Platform(store) => store.with(f).map_err(|e| e.to_string()),
-        }
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// A store that takes no write, for the tests of this thread.
-    pub(crate) static DISK_IS_FULL: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-}
 
 /// One answer of the orchestrator: what is written first, and what leaves after.
 #[derive(Default)]
@@ -85,7 +61,7 @@ impl Answer {
         answer
     }
 
-    fn write(&self, store: &InboxStore) -> Result<(), String> {
+    fn write(&self, store: &StoreHandle) -> Result<(), String> {
         #[cfg(test)]
         if DISK_IS_FULL.get() {
             return Err("full".to_string());
@@ -105,14 +81,14 @@ impl Answer {
 #[derive(Default)]
 pub struct Opened {
     /// `None` until `keep_opened_in`: no message is opened before it.
-    store: Option<Arc<InboxStore>>,
+    store: Option<Arc<StoreHandle>>,
     unwritten: Option<Answer>,
     /// Written, not handed out yet: an answer the platform got an error for.
     written: Vec<Action>,
 }
 
 impl Opened {
-    pub(crate) fn kept_in(store: Arc<InboxStore>) -> Self {
+    pub(crate) fn kept_in(store: Arc<StoreHandle>) -> Self {
         Self {
             store: Some(store),
             ..Self::default()
@@ -121,7 +97,7 @@ impl Opened {
 
     /// The store, for what must not go on without one: a message opened and kept nowhere is lost
     /// with the process, and nothing would say so.
-    fn store(&self) -> Result<&Arc<InboxStore>, String> {
+    fn store(&self) -> Result<&Arc<StoreHandle>, String> {
         self.store
             .as_ref()
             .ok_or_else(|| "none was given (keep_opened_in)".to_string())
@@ -281,7 +257,7 @@ fn split_message_id(frame: &[u8]) -> Option<String> {
 
 /// A kept message as the live path reads it. One this build finds no frame in is let go: no later
 /// launch would read it either.
-fn read_again(store: &InboxStore, message: OpenedMessage) -> Vec<Action> {
+fn read_again(store: &StoreHandle, message: OpenedMessage) -> Vec<Action> {
     let id = message.message_id.clone();
     let actions = decrypted_actions(
         message.contact_id,
@@ -312,7 +288,7 @@ fn hands_out(actions: &[Action], id: &str) -> bool {
 
 impl Opened {
     pub fn new(store: Arc<Store>) -> Self {
-        Self::kept_in(Arc::new(InboxStore::Native(store)))
+        Self::kept_in(Arc::new(StoreHandle::Native(store)))
     }
 
     /// Drive one event, recording its answer before the session or plaintext can leave.

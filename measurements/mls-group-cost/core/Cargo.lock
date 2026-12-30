@@ -448,6 +448,7 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 [[package]]
 name = "construct-core"
 version = "0.137.0"
+source = "git+https://github.com/konstruct-msg/construct-core?rev=b728281e4493#b728281e44931238ae3b4a0d94b648933ebe2a6b"
 dependencies = [
  "aes-gcm 0.11.1",
  "argon2",
@@ -488,6 +489,7 @@ dependencies = [
 [[package]]
 name = "construct-rules"
 version = "0.31.0"
+source = "git+https://github.com/konstruct-msg/construct-core?rev=b728281e4493#b728281e44931238ae3b4a0d94b648933ebe2a6b"
 dependencies = [
  "serde",
  "sha2",
@@ -498,6 +500,7 @@ dependencies = [
 [[package]]
 name = "construct-server-trust"
 version = "0.3.0"
+source = "git+https://github.com/konstruct-msg/construct-core?rev=b728281e4493#b728281e44931238ae3b4a0d94b648933ebe2a6b"
 dependencies = [
  "hex",
  "sha2",
@@ -507,6 +510,7 @@ dependencies = [
 [[package]]
 name = "construct-store"
 version = "0.34.0"
+source = "git+https://github.com/konstruct-msg/construct-core?rev=b728281e4493#b728281e44931238ae3b4a0d94b648933ebe2a6b"
 dependencies = [
  "aes-gcm 0.11.1",
  "construct-rules",

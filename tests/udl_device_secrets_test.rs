@@ -1,7 +1,7 @@
 //! The device's Ed25519 and X25519 secrets do not cross the FFI.
 //!
 //! A platform asks the core for the operation — `sign_with_device_key`, `open_sealed_to_device`,
-//! `device_copy_tag`, `new_mls_store`, `history_file_channel_key`, `seal_own_recovery_bundle` —
+//! `device_copy_tag`, `open_mls_store`, `history_file_channel_key`, `seal_own_recovery_bundle` —
 //! never for the key. Until 2026-09-29 the UDL exported the keys themselves
 //! (`get_signing_key_bytes`, `get_identity_key_bytes`, `signing_key_from_keys`, …) and eight
 //! functions that took them back as arguments, and both platforms used them: iOS kept raw
