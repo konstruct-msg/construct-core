@@ -1342,6 +1342,17 @@ interface FrontAsk {
     NoneDue();
 };
 
+// ── Asking for the server's key delegations (construct-rules `server_trust`) ─────────────────
+
+[Remote]
+enum ServerTrustNeed {
+    /// The connection is up, and nothing is known to be missing.
+    "Routine",
+    /// The core could not check a signature for want of the key: `awaiting_server_key` of a
+    /// receiving open, or the verdict `Unavailable` on a transparency proof.
+    "KeyMissing",
+};
+
 // ── The message stream: opening it and keeping it open (construct-rules `stream_link`) ───────
 
 /// What is so when an event is reported to `StreamLink`.
@@ -1814,6 +1825,12 @@ namespace construct_core {
     /// Which front to ask the server by now, and for which ticket. `fronts`: newest first. How
     /// often to ask is the client's.
     FrontAsk next_front_ask(sequence<HeldFront> fronts, i64 now_s);
+
+    /// Whether to call `ServerTrustService.GetServerTrust` now. `answered_at_s` is the Unix second
+    /// of the last answer, an empty one included, and null when there was none: a failed ask does
+    /// not count. One ask at a time. What came goes to `admit_server_delegations`, and after
+    /// `KeyMissing` the open is tried again once.
+    boolean server_trust_ask_due(ServerTrustNeed need, i64? answered_at_s, i64 now_s);
 
     // ── The key record without a core object ────────────────────────────────
     // What a client needs before it knows its user id, and it needs no core for
