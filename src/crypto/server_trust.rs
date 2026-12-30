@@ -44,9 +44,15 @@ const _: () =
     assert!(construct_server_trust::HYBRID_SIGNATURE_LEN == hybrid_signature::SIGNATURE_LEN);
 
 /// The roots this build trusts, as hex of the 1984-byte hybrid public key: the primary first,
-/// then the backup. Empty until the root ceremony (manual §3.1) — with no root, no delegation is
-/// admitted and nothing verifies, which is why no caller depends on this module yet.
-pub const PINNED_ROOTS: &[&str] = &[];
+/// then the backup. The files are the ones the root ceremony of 2026-12-30 wrote, unchanged, so
+/// they compare byte for byte; the test below holds the fingerprints that are on the paper.
+///
+/// Pinning a root does not by itself change what is accepted: a certificate or tree head without
+/// a hybrid signature is still judged by Ed25519 until `HYBRID_REQUIRED`.
+pub const PINNED_ROOTS: &[&str] = &[
+    include_str!("roots/root-primary.pub"),
+    include_str!("roots/root-backup.pub"),
+];
 
 /// Whether a certificate or tree head without the hybrid signature is refused once roots are
 /// pinned. `false` while servers that sign with Ed25519 alone are still answering; set when every
@@ -153,7 +159,7 @@ impl ServerKeyRing {
         Self::new(
             PINNED_ROOTS
                 .iter()
-                .filter_map(|h| hex::decode(h).ok())
+                .filter_map(|h| hex::decode(h.trim()).ok())
                 .collect(),
         )
     }
@@ -315,6 +321,37 @@ mod tests {
 
     fn cert_body() -> Vec<u8> {
         sender_cert_body("u", "konstruct.cc", &[7; 32], "d", T0 + DAY, T0 + 2 * DAY).unwrap()
+    }
+
+    /// The two pinned roots are the ones on the ceremony's paper, and the ring holds both.
+    ///
+    /// The owner compares these fingerprints with the paper by eye before the merge; after it a
+    /// changed root file, a root that does not decode (`pinned` would drop it in silence) or
+    /// swapped files redden this.
+    #[test]
+    fn the_pinned_roots_are_the_ones_on_paper() {
+        let on_paper = [
+            "fac5 4cb3 2ace a5dd d880 8921 fa71 8bf7 4cf5 8393 aa4a 2378 5156 d996 48f3 ef7f",
+            "8a29 9545 3758 a441 5564 1807 d86a 64b4 3b6b 7a32 a652 2173 d923 18f3 4464 8767",
+        ];
+        let ring = ServerKeyRing::pinned();
+        let pinned: Vec<String> = ring.roots.iter().map(|r| fingerprint(r)).collect();
+        assert_eq!(pinned, on_paper);
+        for root in &ring.roots {
+            assert_eq!(root.len(), hybrid_signature::PUBLIC_KEY_LEN);
+        }
+    }
+
+    /// A build that pins the roots refuses a delegation another root signed.
+    #[test]
+    fn a_strangers_root_is_not_a_pinned_one() {
+        let (stranger_sk, _) = key(1);
+        let (_, server_pk) = key(10);
+        let d = issue_delegation(&stranger_sk, Purpose::KtHead, T0, T0 + DAY, &server_pk).unwrap();
+        assert_eq!(
+            ServerKeyRing::pinned().admit(&d.encode()),
+            Err(TrustError::NotRooted)
+        );
     }
 
     #[test]
